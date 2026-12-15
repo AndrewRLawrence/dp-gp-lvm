@@ -15,7 +15,8 @@ authors:
     given-names: Neill D. F.
 repository-code: "https://github.com/AndrewRLawrence/dp-gp-lvm"
 license: MIT
-version: 1.0.0
+version: 0.1.0a0
+date-released: "2026-12-15"
 keywords:
   - gaussian-process
   - dirichlet-process

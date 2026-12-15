@@ -1,8 +1,9 @@
 # Legacy quirks: review against the papers, fixes, and measured effects
 
-Version 1.0.0 ports the legacy TensorFlow 1.15 code to PyTorch exactly, so the parity tests pass. It keeps seven legacy
-behaviours that are bugs. This document compares each one with the source papers, describes the fix, and gives the
-measured effect of each fix on the results. The next version fixes all seven.
+The first port ([PR #3](https://github.com/AndrewRLawrence/dp-gp-lvm/pull/3), `e494060`) copied the legacy
+TensorFlow 1.15 code to PyTorch exactly, so the parity tests passed. It kept seven legacy behaviours that are bugs.
+This document compares each one with the source papers, describes the fix, and gives the measured effect of each fix
+on the results. Version 0.1.0a0 fixes all seven.
 
 Each fix has a test against the paper formula and an entry under "Fixed" in `CHANGELOG.md`. Each fix also has its own
 commit in [PR #6](https://github.com/AndrewRLawrence/dp-gp-lvm/pull/6). `tests/legacy_reference.py` keeps the legacy
@@ -195,7 +196,7 @@ PR #6 has one commit for each of these steps, in this order.
 
 ### Method
 
-- **Code.** The baseline is the legacy code of version 1.0.0 (`e494060`). "All fixes" is the library of PR #6. Each
+- **Code.** The baseline is the legacy code of the first port (`e494060`). "All fixes" is the library of PR #6. Each
   column "Item N" is the baseline with only that fix. A measurement script makes these columns from the legacy formulas
   in `tests/legacy_reference.py` and the fixed library functions. The tag
   [`legacy-fixes-measurements`](https://github.com/AndrewRLawrence/dp-gp-lvm/tree/legacy-fixes-measurements) keeps

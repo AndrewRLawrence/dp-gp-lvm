@@ -1,6 +1,6 @@
 [project]
 name = "dp-gp-lvm"
-version = "1.0.0"
+version = "0.1.0a0"
 description = "DP-GP-LVM: a Bayesian non-parametric model that learns multivariate dependency structures (ICML 2019)."
 readme = "README.md"
 license = "MIT"
@@ -16,7 +16,7 @@ keywords = [
     "pytorch",
 ]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
