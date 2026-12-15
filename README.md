@@ -50,8 +50,8 @@ uv add "dp-gp-lvm[plot]"
 
 The `plot` extra installs matplotlib for the plot functions. The models do not need it.
 
-The public API is not stable before version 1.0.0. It can change in each `0.X.0` release. The
-[changelog][changelog] gives each change. To get only bug fixes, use `dp-gp-lvm~=0.1.0`.
+This package is an alpha version. The public API is not stable, and it can change in each release. The
+[changelog][changelog] gives each change. To keep the same API, use the exact version: `dp-gp-lvm==0.1.0a0`.
 
 To install the development version from the `main` branch, use the git URL:
 
@@ -264,7 +264,7 @@ maths:
 - The web GUI, the PoseTrack and horse scripts, and the unused models are removed.
 
 The first port ([PR #3][first-port]) kept seven legacy behaviours that are bugs, for example in the predictive
-variance. Version 0.1.0 fixes them. [docs/legacy-quirks.md][legacy-quirks] compares each one with the papers and
+variance. Version 0.1.0a0 fixes them. [docs/legacy-quirks.md][legacy-quirks] compares each one with the papers and
 measures the effect of each fix on the results. [CHANGELOG.md][changelog] lists the fixes under "Fixed".
 `tests/legacy_reference.py` keeps the legacy formulas, so the parity tests still compare them with the legacy code.
 

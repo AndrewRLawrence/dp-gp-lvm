@@ -85,7 +85,8 @@ The versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) a
 - Increase the patch version for a bug fix. In the changelog, give the effect of the fix on the results.
 
 Before version 1.0.0, the public API is not stable. Until then, increase the minor version, not the major version, for
-a change that is not compatible. For example, `0.1.0` becomes `0.2.0`. In the changelog, tell the user what to change.
+a change that is not compatible. For example, `0.1.0` becomes `0.2.0`. After an alpha version, increase only the alpha
+number. For example, `0.1.0a0` becomes `0.1.0a1`. In the changelog, tell the user what to change.
 
 ### Dev builds
 

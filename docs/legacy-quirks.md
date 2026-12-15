@@ -3,7 +3,7 @@
 The first port ([PR #3](https://github.com/AndrewRLawrence/dp-gp-lvm/pull/3), `e494060`) copied the legacy
 TensorFlow 1.15 code to PyTorch exactly, so the parity tests passed. It kept seven legacy behaviours that are bugs.
 This document compares each one with the source papers, describes the fix, and gives the measured effect of each fix
-on the results. Version 0.1.0 fixes all seven.
+on the results. Version 0.1.0a0 fixes all seven.
 
 Each fix has a test against the paper formula and an entry under "Fixed" in `CHANGELOG.md`. Each fix also has its own
 commit in [PR #6](https://github.com/AndrewRLawrence/dp-gp-lvm/pull/6). `tests/legacy_reference.py` keeps the legacy

@@ -570,7 +570,7 @@ wheels = [
 
 [[package]]
 name = "dp-gp-lvm"
-version = "0.1.0"
+version = "0.1.0a0"
 source = { editable = "." }
 default-groups = ["cpu", "dev"]
 dependencies = [

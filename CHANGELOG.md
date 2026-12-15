@@ -6,12 +6,13 @@ This file records the notable changes of each version. The format follows
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-15
+## [0.1.0a0] - 2026-12-15
 
-This is the first release on PyPI. It ports the code from TensorFlow 1.15 to PyTorch, and fixes seven legacy behaviours
-that are bugs. The git tag `legacy-tf1` keeps the legacy version.
+This is the first release on PyPI. It is an alpha version. It ports the code from TensorFlow 1.15 to PyTorch, and
+fixes seven legacy behaviours that are bugs. The git tag `legacy-tf1` keeps the legacy version.
 
-The public API can change in each `0.X.0` release. [CONTRIBUTING.md](CONTRIBUTING.md#versions) gives the version rules.
+The public API is not stable, and it can change in each alpha version. [CONTRIBUTING.md](CONTRIBUTING.md#versions)
+gives the version rules.
 
 Installations from the git URL before this release give the version 1.0.0. That version was never released. "Before"
 in this section refers to the legacy version or to these installations.
@@ -129,5 +130,5 @@ keeps the legacy formulas, and the parity tests compare them with the legacy gol
   paper. Before, a `(D,)` minus `(D, 1)` broadcast made a `(D, D)` term. The fix changes q(X*), the missing-data
   predictions, and the test log-likelihood of DP-GP-LVM.
 
-[Unreleased]: https://github.com/AndrewRLawrence/dp-gp-lvm/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/AndrewRLawrence/dp-gp-lvm/releases/tag/v0.1.0
+[Unreleased]: https://github.com/AndrewRLawrence/dp-gp-lvm/compare/v0.1.0a0...HEAD
+[0.1.0a0]: https://github.com/AndrewRLawrence/dp-gp-lvm/releases/tag/v0.1.0a0
