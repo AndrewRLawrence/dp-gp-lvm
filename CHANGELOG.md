@@ -6,7 +6,7 @@ This file records the notable changes of each version. The format follows
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-16
+## [0.1.0] - 2026-12-15
 
 This is the first release on PyPI. It ports the code from TensorFlow 1.15 to PyTorch, and fixes seven legacy behaviours
 that are bugs. The git tag `legacy-tf1` keeps the legacy version.
