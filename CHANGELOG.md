@@ -6,8 +6,28 @@ This file records the notable changes of each version. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-16
+
+This is the first release on PyPI. It ports the code from TensorFlow 1.15 to PyTorch, and fixes seven legacy behaviours
+that are bugs. The git tag `legacy-tf1` keeps the legacy version.
+
+The public API can change in each `0.X.0` release. [CONTRIBUTING.md](CONTRIBUTING.md#versions) gives the version rules.
+
+Installations from the git URL before this release give the version 1.0.0. That version was never released. "Before"
+in this section refers to the legacy version or to these installations.
+
 ### Added
 
+- The `dp_gp_lvm` package: `DPGPLVM`, `BayesianGPLVM`, `MRD`, `DirichletProcess`, `ARDRBFKernel`, and `fit`.
+- `DPGPLVM(..., expectation="mixture")`: the objective of the legacy T-batched variant.
+- `LegacyAdam` and `optimiser="legacy"`: Adam with the numerics of TensorFlow 1.15.
+- Plot functions for ARD weights, DP assignments, and latent spaces, with the `plot` extra.
+- Experiments with one command-line interface for each experiment.
+- Golden values from the legacy code, and parity tests against them.
+- Unit tests, identity tests from the paper, gradient checks, and smoke tests. Branch coverage is 100%.
+- CI on GitHub Actions for Python 3.12 to 3.15, coverage on Codecov, and Dependabot updates.
+- The `cpu` (default) and `cuda` dependency groups, which select the torch build for development.
+- `CITATION.cff`, `CONTRIBUTING.md`, and `data/README.md`.
 - `optimiser="adam-lbfgs"`: Adam steps for the first fifth of the iterations, then L-BFGS steps
   (`torch.optim.LBFGS` with a strong Wolfe line search) until the objective converges. It uses no new dependency.
   `dp_gp_lvm.optim.minimise` is the optimisation loop of `fit`, `fit_restarts`, and the q(X\*) fit.
@@ -29,6 +49,13 @@ This file records the notable changes of each version. The format follows
 
 ### Changed
 
+- PyTorch replaces TensorFlow 1.15. The models use float64 by default.
+- uv and `pyproject.toml` replace `requirements.txt`. The dependencies use version ranges.
+- The PCA initialisation uses a sorted symmetric eigendecomposition and a fixed sign. The legacy code used ARPACK,
+  which gave random signs. Only the initial values change. A test checks that the column space is the same.
+- The models take a `seed` and use their own random generator. They do not use the global numpy random state.
+- The data sets moved from `src/data_io/data_sets` to `data`.
+- The CMU joint dimensions file is JSON. The legacy file was a pickle.
 - `"adam-lbfgs"` is the default optimiser of `fit`, `fit_restarts`, `optimise_test_latents`, the prediction methods,
   and the experiments. Before, the default was `"adam"`. Thus, trained models and predictions with the default
   settings change. To get the old behaviour, use `optimiser="adam"` or `--optimiser adam`. `optimiser="legacy"` and
@@ -63,6 +90,13 @@ This file records the notable changes of each version. The format follows
   and the fast tests also run against the installed wheel.
 - Dependabot waits 7 days before it proposes a new version. Security updates do not wait.
 
+### Removed
+
+- The TensorFlow 1.15 code, the remi web GUI, and the old test scripts.
+- The PoseTrack and horse experiments. Their data is not in the repository.
+- The unused GP regression, GP-LVM, linear kernel, and stochastic variational inference code.
+- About 125 MB of unused data files.
+
 ### Fixed
 
 These fixes follow the review in [docs/legacy-quirks.md](docs/legacy-quirks.md). The item numbers are the numbers in
@@ -95,42 +129,5 @@ keeps the legacy formulas, and the parity tests compare them with the legacy gol
   paper. Before, a `(D,)` minus `(D, 1)` broadcast made a `(D, D)` term. The fix changes q(X*), the missing-data
   predictions, and the test log-likelihood of DP-GP-LVM.
 
-## [1.0.0] - Unreleased
-
-This version ports the code from TensorFlow 1.15 to PyTorch. The maths stays the same. The git tag `legacy-tf1`
-keeps the legacy version.
-
-### Added
-
-- The `dp_gp_lvm` package: `DPGPLVM`, `BayesianGPLVM`, `MRD`, `DirichletProcess`, `ARDRBFKernel`, and `fit`.
-- `DPGPLVM(..., expectation="mixture")`: the objective of the legacy T-batched variant.
-- `LegacyAdam` and `optimiser="legacy"`: Adam with the numerics of TensorFlow 1.15.
-- Plot functions for ARD weights, DP assignments, and latent spaces, with the `plot` extra.
-- Experiments with one command-line interface for each experiment.
-- Golden values from the legacy code, and parity tests against them.
-- Unit tests, identity tests from the paper, gradient checks, and smoke tests. Branch coverage is 100%.
-- CI on GitHub Actions for Python 3.12 to 3.15, coverage on Codecov, and Dependabot updates.
-- The `cpu` (default) and `cuda` dependency groups, which select the torch build for development.
-- `CITATION.cff`, `CONTRIBUTING.md`, and `data/README.md`.
-
-### Changed
-
-- PyTorch replaces TensorFlow 1.15. The models use float64 by default.
-- uv and `pyproject.toml` replace `requirements.txt`. The dependencies use version ranges.
-- The PCA initialisation uses a sorted symmetric eigendecomposition and a fixed sign. The legacy code used ARPACK,
-  which gave random signs. Only the initial values change. A test checks that the column space is the same.
-- The models take a `seed` and use their own random generator. They do not use the global numpy random state.
-- The data sets moved from `src/data_io/data_sets` to `data`.
-- The CMU joint dimensions file is JSON. The legacy file was a pickle.
-
-### Removed
-
-- The TensorFlow 1.15 code, the remi web GUI, and the old test scripts.
-- The PoseTrack and horse experiments. Their data is not in the repository.
-- The unused GP regression, GP-LVM, linear kernel, and stochastic variational inference code.
-- About 125 MB of unused data files.
-
-### Known issues
-
-The port copies seven legacy behaviours, so the parity tests pass. [docs/legacy-quirks.md](docs/legacy-quirks.md)
-compares each one with the BGP-LVM, MRD, and DP-GP-LVM papers. "Fixed" under "Unreleased" gives the fixes.
+[Unreleased]: https://github.com/AndrewRLawrence/dp-gp-lvm/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/AndrewRLawrence/dp-gp-lvm/releases/tag/v0.1.0

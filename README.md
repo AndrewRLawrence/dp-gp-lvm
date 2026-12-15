@@ -9,7 +9,7 @@
 [![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![ty](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ty/main/assets/badge/v0.json)](https://github.com/astral-sh/ty)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)][license]
 [![Paper](https://img.shields.io/badge/ICML-2019-informational)](https://proceedings.mlr.press/v97/lawrence19a.html)
 
 DP-GP-LVM is a Bayesian non-parametric latent variable model. It finds which observed dimensions share structure.
@@ -49,6 +49,9 @@ uv add "dp-gp-lvm[plot]"
 ```
 
 The `plot` extra installs matplotlib for the plot functions. The models do not need it.
+
+The public API is not stable before version 1.0.0. It can change in each `0.X.0` release. The
+[changelog][changelog] gives each change. To get only bug fixes, use `dp-gp-lvm~=0.1.0`.
 
 To install the development version from the `main` branch, use the git URL:
 
@@ -236,7 +239,7 @@ The test markers are:
 | `experiments` | Runs of each experiment with tiny settings. |
 
 The golden values are in `tests/fixtures/legacy_tf1`. To make them again, start Docker and run
-`./scripts/legacy_golden/run.sh`. Read [CONTRIBUTING.md](CONTRIBUTING.md) for the writing style, the workflow, and
+`./scripts/legacy_golden/run.sh`. Read [CONTRIBUTING.md][contributing] for the writing style, the workflow, and
 the release steps.
 
 The repository has this layout:
@@ -260,15 +263,15 @@ maths:
 - The experiments use one shared command-line interface.
 - The web GUI, the PoseTrack and horse scripts, and the unused models are removed.
 
-Version 1.0.0 kept seven legacy behaviours that are bugs, for example in the predictive variance. The next version
-fixes them. [docs/legacy-quirks.md](docs/legacy-quirks.md) compares each one with the papers and measures the effect
-of each fix on the results. [CHANGELOG.md](CHANGELOG.md) lists the fixes under "Fixed". `tests/legacy_reference.py`
-keeps the legacy formulas, so the parity tests still compare them with the legacy code.
+The first port ([PR #3][first-port]) kept seven legacy behaviours that are bugs, for example in the predictive
+variance. Version 0.1.0 fixes them. [docs/legacy-quirks.md][legacy-quirks] compares each one with the papers and
+measures the effect of each fix on the results. [CHANGELOG.md][changelog] lists the fixes under "Fixed".
+`tests/legacy_reference.py` keeps the legacy formulas, so the parity tests still compare them with the legacy code.
 
 ## Citation
 
 If you use this code, please cite the paper. GitHub also shows a "Cite this repository" button from
-[CITATION.cff](CITATION.cff).
+[CITATION.cff][citation].
 
 ```bibtex
 @InProceedings{dp_gp_lvm,
@@ -290,4 +293,14 @@ If you use this code, please cite the paper. GitHub also shows a "Cite this repo
 
 ## License
 
-The code has the [MIT license](LICENSE). The data sets have their own licences. See [data/README.md](data/README.md).
+The code has the [MIT license][license]. The data sets have their own licences. See [data/README.md][data-readme].
+
+<!-- PyPI also shows this file, and relative links do not work there. Use full URLs. -->
+
+[changelog]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/CHANGELOG.md
+[citation]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/CITATION.cff
+[contributing]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/CONTRIBUTING.md
+[data-readme]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/data/README.md
+[legacy-quirks]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/legacy-quirks.md
+[license]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/LICENSE
+[first-port]: https://github.com/AndrewRLawrence/dp-gp-lvm/pull/3
