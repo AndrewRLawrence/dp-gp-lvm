@@ -31,12 +31,13 @@ def test_array_conversions() -> None:
 
 
 def test_column_scale_gives_one_for_a_constant_column(rng: np.random.Generator) -> None:
-    values = rng.standard_normal((8, 4))
+    values = rng.standard_normal((10, 4))
     values[:, 1] = 0.0
-    # The mean of eight copies of this value has a rounding error, so the standard deviation is not exactly zero.
-    values[:, 2] = np.nextafter(np.log1p(2.0), 0.0)
-    values[:, 3] = -1.0e6 * values[:, 2]
-    assert values.std(axis=0)[2] > 0.0
+    # The sum of ten copies of 0.1 is not 1, so the mean has a rounding error and the standard deviation is not
+    # exactly zero. Use a constant, not the result of a function such as log1p, which can change with the CPU.
+    values[:, 2] = 0.1
+    values[:, 3] = -(2.0**20) * 0.1  # A power of two keeps the rounding error.
+    assert (values.std(axis=0)[2:] > 0.0).all()
     scale = column_scale(values)
     np.testing.assert_allclose(scale, [values[:, 0].std(), 1.0, 1.0, 1.0])
 
