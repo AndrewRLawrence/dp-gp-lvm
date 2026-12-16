@@ -8,15 +8,6 @@ This file records the notable changes of each version. The format follows
 
 ### Added
 
-- `optimiser="adam-lbfgs"`: Adam steps for the first fifth of the iterations, then L-BFGS steps
-  (`torch.optim.LBFGS` with a strong Wolfe line search) until the objective converges. It uses no new dependency.
-  `dp_gp_lvm.optim.minimise` is the optimisation loop of `fit`, `fit_restarts`, and the q(X\*) fit.
-- The experiment option `--optimiser adam-lbfgs`.
-- `fit_restarts` and `Restarts`: train one model for each seed and keep the model with the lowest final objective.
-  The objective is not convex, so restarts make a bad local optimum less likely.
-- The experiment options `--restarts N` and `--model-seed`. The defaults train one model with the legacy seed, as
-  before.
-- The keys `restart_seeds`, `restart_objectives`, and `best_seed` in the `.npz` and `.json` result files.
 - `Kernel`: the base class for a batch of kernels with ARD weights. `hyperparameters` gives the values and
   `select` gives some entries of the batch.
 - `ElementaryKernel`: the base class for a kernel that is not a combination of other kernels. The class is a kernel
@@ -154,11 +145,20 @@ This file records the notable changes of each version. The format follows
 
 ### Changed
 
-- `ARDRBFKernel` does not hold the noise precision. Its arguments are `(ard_weights, signal_variance)`. Before, a
-  third argument gave the noise precision. The noise belongs to the likelihood, not to the kernel. Each model gives
-  the noise precision in its `noise_precision` property, as before. The results of the models do not change.
+These changes are not compatible with version 0.1.0a0. The noise belongs to the likelihood, not to the kernel, so
+`ARDRBFKernel` does not hold the noise precision. The results of the models do not change, and the saved parameters
+have the same names. Change your code as follows:
+
+- `ARDRBFKernel` takes the arguments `(ard_weights, signal_variance)`. Remove the third argument, `noise_precision`.
+- `ARDRBFKernel` has no `noise_precision` attribute. Read the `noise_precision` property of the model. For example,
+  `model.kernel.noise_precision` becomes `model.noise_precision`. `MRD` gives a list with one value for each view.
 - `covariance_matrix` and `covariance_diag` have no `include_noise` argument. To get the covariance of noisy data,
-  add the noise variance to the diagonal.
+  add the noise variance `1 / model.noise_precision` to the diagonal.
+- `ARDRBFKernel.prior_log_likelihood` does not include the noise precision. To get the log density of all
+  hyperparameters, use `model.hyperprior_log_likelihood()`.
+
+These changes are compatible:
+
 - The experiments do not have `"adam-lbfgs"` as the default of `--optimiser`. If the option is not set, `fit`
   selects the optimiser. The results of the default runs do not change.
 - The default of the `optimiser` argument of `fit` and `fit_restarts` is `None`. It selects `"adam-lbfgs"`, as
@@ -167,9 +167,64 @@ This file records the notable changes of each version. The format follows
 - `fit_restarts` uses the `evaluate()` method of a model for the final objective, if the model has this method.
 - `"adam-lbfgs"` makes each gradient contiguous before the L-BFGS step. `torch.optim.LBFGS` cannot read a gradient
   that passed through a transpose.
-- `ARDRBFKernel.prior_log_likelihood` does not include the noise precision. Use `hyperprior_log_likelihood()` of the
-  model for the log density of all hyperparameters.
 
+### Fixed
+
+- `standardise` in `experiments/_common.py` finds a constant column with a tolerance. Before, it compared the standard
+  deviation with zero. The mean of equal values can have a rounding error, so the standard deviation was not always
+  exactly zero, and the function then divided the rounding error by itself. The column became 1 or −1.
+
+## [0.1.0a0] - 2026-12-15
+
+This is the first release on PyPI. It is an alpha version. It ports the code from TensorFlow 1.15 to PyTorch, and
+fixes seven legacy behaviours that are bugs. The git tag `legacy-tf1` keeps the legacy version.
+
+The public API is not stable, and it can change in each alpha version. [CONTRIBUTING.md](CONTRIBUTING.md#versions)
+gives the version rules.
+
+Installations from the git URL before this release give the version 1.0.0. That version was never released. "Before"
+in this section refers to the legacy version or to these installations.
+
+### Added
+
+- The `dp_gp_lvm` package: `DPGPLVM`, `BayesianGPLVM`, `MRD`, `DirichletProcess`, `ARDRBFKernel`, and `fit`.
+- `DPGPLVM(..., expectation="mixture")`: the objective of the legacy T-batched variant.
+- `LegacyAdam` and `optimiser="legacy"`: Adam with the numerics of TensorFlow 1.15.
+- Plot functions for ARD weights, DP assignments, and latent spaces, with the `plot` extra.
+- Experiments with one command-line interface for each experiment.
+- Golden values from the legacy code, and parity tests against them.
+- Unit tests, identity tests from the paper, gradient checks, and smoke tests. Branch coverage is 100%.
+- CI on GitHub Actions for Python 3.12 to 3.15, coverage on Codecov, and Dependabot updates.
+- The `cpu` (default) and `cuda` dependency groups, which select the torch build for development.
+- `CITATION.cff`, `CONTRIBUTING.md`, and `data/README.md`.
+- `optimiser="adam-lbfgs"`: Adam steps for the first fifth of the iterations, then L-BFGS steps
+  (`torch.optim.LBFGS` with a strong Wolfe line search) until the objective converges. It uses no new dependency.
+  `dp_gp_lvm.optim.minimise` is the optimisation loop of `fit`, `fit_restarts`, and the q(X\*) fit.
+- The experiment option `--optimiser adam-lbfgs`.
+- `fit_restarts` and `Restarts`: train one model for each seed and keep the model with the lowest final objective.
+  The objective is not convex, so restarts make a bad local optimum less likely.
+- The experiment options `--restarts N` and `--model-seed`. The defaults train one model with the legacy seed, as
+  before.
+- The keys `restart_seeds`, `restart_objectives`, and `best_seed` in the `.npz` and `.json` result files.
+- The release workflow `.github/workflows/release.yml`. It builds the sdist and the wheel one time, checks them, and
+  publishes the same files with Trusted Publishing and PEP 740 attestations. The repository has no PyPI token.
+  - Each push to `main` uploads the dev build `X.Y.Z.devN` to TestPyPI.
+  - A tag `vX.Y.Z` on `main` uploads the release to PyPI after an approval. Then the workflow makes a GitHub release
+    with the notes from this file.
+  - `CONTRIBUTING.md` gives the version rules and the release checklist.
+- `scripts/ci/release.py`: it gets the version to build, checks that `pyproject.toml`, `CHANGELOG.md`, and
+  `CITATION.cff` agree, checks the files in the wheel and the sdist, and writes the release notes.
+- The `release` dependency group, with twine.
+
+### Changed
+
+- PyTorch replaces TensorFlow 1.15. The models use float64 by default.
+- uv and `pyproject.toml` replace `requirements.txt`. The dependencies use version ranges.
+- The PCA initialisation uses a sorted symmetric eigendecomposition and a fixed sign. The legacy code used ARPACK,
+  which gave random signs. Only the initial values change. A test checks that the column space is the same.
+- The models take a `seed` and use their own random generator. They do not use the global numpy random state.
+- The data sets moved from `src/data_io/data_sets` to `data`.
+- The CMU joint dimensions file is JSON. The legacy file was a pickle.
 - `"adam-lbfgs"` is the default optimiser of `fit`, `fit_restarts`, `optimise_test_latents`, the prediction methods,
   and the experiments. Before, the default was `"adam"`. Thus, trained models and predictions with the default
   settings change. To get the old behaviour, use `optimiser="adam"` or `--optimiser adam`. `optimiser="legacy"` and
@@ -199,6 +254,17 @@ This file records the notable changes of each version. The format follows
 - `train_opt_time` in the experiment result files is the total training time of all restarts. With one restart, the
   value has the same meaning as before.
 - The experiments print the seed of each training run, and the final objective of each restart.
+- The README installs the package from PyPI. The git URL installs the development version.
+- The build of the distributions moves from `ci.yml` to `release.yml`. The check of the files now includes the sdist,
+  and the fast tests also run against the installed wheel.
+- Dependabot waits 7 days before it proposes a new version. Security updates do not wait.
+
+### Removed
+
+- The TensorFlow 1.15 code, the remi web GUI, and the old test scripts.
+- The PoseTrack and horse experiments. Their data is not in the repository.
+- The unused GP regression, GP-LVM, linear kernel, and stochastic variational inference code.
+- About 125 MB of unused data files.
 
 ### Fixed
 
@@ -232,48 +298,5 @@ keeps the legacy formulas, and the parity tests compare them with the legacy gol
   paper. Before, a `(D,)` minus `(D, 1)` broadcast made a `(D, D)` term. The fix changes q(X*), the missing-data
   predictions, and the test log-likelihood of DP-GP-LVM.
 
-This fix is not in that document:
-
-- `standardise` in `experiments/_common.py` finds a constant column with a tolerance. Before, it compared the standard
-  deviation with zero. The mean of equal values can have a rounding error, so the standard deviation was not always
-  exactly zero, and the function then divided the rounding error by itself. The column became 1 or −1.
-
-## [1.0.0] - Unreleased
-
-This version ports the code from TensorFlow 1.15 to PyTorch. The maths stays the same. The git tag `legacy-tf1`
-keeps the legacy version.
-
-### Added
-
-- The `dp_gp_lvm` package: `DPGPLVM`, `BayesianGPLVM`, `MRD`, `DirichletProcess`, `ARDRBFKernel`, and `fit`.
-- `DPGPLVM(..., expectation="mixture")`: the objective of the legacy T-batched variant.
-- `LegacyAdam` and `optimiser="legacy"`: Adam with the numerics of TensorFlow 1.15.
-- Plot functions for ARD weights, DP assignments, and latent spaces, with the `plot` extra.
-- Experiments with one command-line interface for each experiment.
-- Golden values from the legacy code, and parity tests against them.
-- Unit tests, identity tests from the paper, gradient checks, and smoke tests. Branch coverage is 100%.
-- CI on GitHub Actions for Python 3.12 to 3.15, coverage on Codecov, and Dependabot updates.
-- The `cpu` (default) and `cuda` dependency groups, which select the torch build for development.
-- `CITATION.cff`, `CONTRIBUTING.md`, and `data/README.md`.
-
-### Changed
-
-- PyTorch replaces TensorFlow 1.15. The models use float64 by default.
-- uv and `pyproject.toml` replace `requirements.txt`. The dependencies use version ranges.
-- The PCA initialisation uses a sorted symmetric eigendecomposition and a fixed sign. The legacy code used ARPACK,
-  which gave random signs. Only the initial values change. A test checks that the column space is the same.
-- The models take a `seed` and use their own random generator. They do not use the global numpy random state.
-- The data sets moved from `src/data_io/data_sets` to `data`.
-- The CMU joint dimensions file is JSON. The legacy file was a pickle.
-
-### Removed
-
-- The TensorFlow 1.15 code, the remi web GUI, and the old test scripts.
-- The PoseTrack and horse experiments. Their data is not in the repository.
-- The unused GP regression, GP-LVM, linear kernel, and stochastic variational inference code.
-- About 125 MB of unused data files.
-
-### Known issues
-
-The port copies seven legacy behaviours, so the parity tests pass. [docs/legacy-quirks.md](docs/legacy-quirks.md)
-compares each one with the BGP-LVM, MRD, and DP-GP-LVM papers. "Fixed" under "Unreleased" gives the fixes.
+[Unreleased]: https://github.com/AndrewRLawrence/dp-gp-lvm/compare/v0.1.0a0...HEAD
+[0.1.0a0]: https://github.com/AndrewRLawrence/dp-gp-lvm/releases/tag/v0.1.0a0

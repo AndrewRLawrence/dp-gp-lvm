@@ -3,12 +3,13 @@
 [![CI](https://github.com/AndrewRLawrence/dp-gp-lvm/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AndrewRLawrence/dp-gp-lvm/actions/workflows/ci.yml)
 [![Tests](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/AndrewRLawrence/dp-gp-lvm/badges/tests.json)](https://github.com/AndrewRLawrence/dp-gp-lvm/actions/workflows/ci.yml)
 [![Coverage](https://codecov.io/gh/AndrewRLawrence/dp-gp-lvm/graph/badge.svg)](https://codecov.io/gh/AndrewRLawrence/dp-gp-lvm)
+[![PyPI](https://img.shields.io/pypi/v/dp-gp-lvm)](https://pypi.org/project/dp-gp-lvm/)
 ![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14%20%7C%203.15-blue)
 [![PyTorch](https://img.shields.io/badge/PyTorch-2.6%2B-ee4c2c?logo=pytorch&logoColor=white)](https://pytorch.org)
 [![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![ty](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ty/main/assets/badge/v0.json)](https://github.com/astral-sh/ty)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)][license]
 [![Paper](https://img.shields.io/badge/ICML-2019-informational)](https://proceedings.mlr.press/v97/lawrence19a.html)
 
 DP-GP-LVM is a Bayesian non-parametric latent variable model. It finds which observed dimensions share structure.
@@ -42,21 +43,30 @@ with all models.
 
 ## Installation
 
-The package needs Python 3.12, 3.13, 3.14, or 3.15. It is not on PyPI. Install it from GitHub.
+The package needs Python 3.12, 3.13, 3.14, or 3.15. Install it from [PyPI](https://pypi.org/project/dp-gp-lvm/).
 
 With pip:
 
 ```bash
-pip install "dp-gp-lvm[plot] @ git+https://github.com/AndrewRLawrence/dp-gp-lvm"
+pip install "dp-gp-lvm[plot]"
 ```
 
 With uv, in your own project:
 
 ```bash
-uv add "dp-gp-lvm[plot] @ git+https://github.com/AndrewRLawrence/dp-gp-lvm"
+uv add "dp-gp-lvm[plot]"
 ```
 
 The `plot` extra installs matplotlib for the plot functions. The models do not need it.
+
+This package is an alpha version. The public API is not stable, and it can change in each release. The
+[changelog][changelog] gives each change. To keep the same API, use the exact version: `dp-gp-lvm==0.1.0a0`.
+
+To install the development version from the `main` branch, use the git URL:
+
+```bash
+pip install "dp-gp-lvm[plot] @ git+https://github.com/AndrewRLawrence/dp-gp-lvm"
+```
 
 ## Quick start
 
@@ -126,7 +136,7 @@ one sequence, give `sequence_ids` to `GPPrior`. Sequences are then independent i
 
 The lower bound of the paper has a closed form only for the RBF kernel and Gaussian noise. The SVI models do not
 have these two conditions. They keep the distribution of the inducing variables as parameters, and they use samples
-of the latent points. [docs/svi-bound.md](docs/svi-bound.md) gives the lower bound and its relation to the bound of
+of the latent points. [docs/svi-bound.md][svi-bound] gives the lower bound and its relation to the bound of
 the paper.
 
 `SVIDPGPLVM`, `SVIBayesianGPLVM`, and `SVIMRD` take the arguments of `DPGPLVM`, `BayesianGPLVM`, and `MRD`. They also
@@ -372,7 +382,8 @@ The test markers are:
 | `experiments` | Runs of each experiment with tiny settings. |
 
 The golden values are in `tests/fixtures/legacy_tf1`. To make them again, start Docker and run
-`./scripts/legacy_golden/run.sh`. Read [CONTRIBUTING.md](CONTRIBUTING.md) for the writing style and the workflow.
+`./scripts/legacy_golden/run.sh`. Read [CONTRIBUTING.md][contributing] for the writing style, the workflow, and
+the release steps.
 
 The repository has this layout:
 
@@ -396,15 +407,15 @@ maths:
 - The experiments use one shared command-line interface.
 - The web GUI, the PoseTrack and horse scripts, and the unused models are removed.
 
-Version 1.0.0 kept seven legacy behaviours that are bugs, for example in the predictive variance. The next version
-fixes them. [docs/legacy-quirks.md](docs/legacy-quirks.md) compares each one with the papers and measures the effect
-of each fix on the results. [CHANGELOG.md](CHANGELOG.md) lists the fixes under "Fixed". `tests/legacy_reference.py`
-keeps the legacy formulas, so the parity tests still compare them with the legacy code.
+The first port ([PR #3][first-port]) kept seven legacy behaviours that are bugs, for example in the predictive
+variance. Version 0.1.0a0 fixes them. [docs/legacy-quirks.md][legacy-quirks] compares each one with the papers and
+measures the effect of each fix on the results. [CHANGELOG.md][changelog] lists the fixes under "Fixed".
+`tests/legacy_reference.py` keeps the legacy formulas, so the parity tests still compare them with the legacy code.
 
 ## Citation
 
 If you use this code, please cite the paper. GitHub also shows a "Cite this repository" button from
-[CITATION.cff](CITATION.cff).
+[CITATION.cff][citation].
 
 ```bibtex
 @InProceedings{dp_gp_lvm,
@@ -426,4 +437,15 @@ If you use this code, please cite the paper. GitHub also shows a "Cite this repo
 
 ## License
 
-The code has the [MIT license](LICENSE). The data sets have their own licences. See [data/README.md](data/README.md).
+The code has the [MIT license][license]. The data sets have their own licences. See [data/README.md][data-readme].
+
+<!-- PyPI also shows this file, and relative links do not work there. Use full URLs. -->
+
+[changelog]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/CHANGELOG.md
+[citation]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/CITATION.cff
+[contributing]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/CONTRIBUTING.md
+[data-readme]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/data/README.md
+[legacy-quirks]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/legacy-quirks.md
+[license]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/LICENSE
+[first-port]: https://github.com/AndrewRLawrence/dp-gp-lvm/pull/3
+[svi-bound]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/svi-bound.md
