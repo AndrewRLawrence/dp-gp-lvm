@@ -104,9 +104,19 @@ gave a large improvement, and new seeds did not confirm it.
 
 ## Mean functions
 
-All GPs of the package have a zero mean. The SVI models have a constant offset for each observed dimension. A linear
-mean can help the forecast of a sequence with a trend, because a GP prior with a zero mean returns to zero far from the
-data.
+The package has constant and linear mean functions, for the time prior and for the mapping.
+[mean-functions.md](mean-functions.md) describes them. These topics are open:
+
+- **Other basis functions.** A new subclass of `MeanFunction` works with `GPPrior` and the SVI models. A polynomial mean
+  function goes away from the data quickly after the last point, so it needs a reason from the data.
+- **The parts of a seasonal decomposition.** The prior of a latent dimension can be the sum of a trend, a season, and a
+  remainder. The posterior mean of each part has a closed form: the covariance matrix of the part times `μ̄`. The
+  package has no method that returns the parts. The parts add up in the latent space. They do not add up in the data
+  space, because the mapping is not linear.
+- **The DP groups with a linear mean in the mapping.** The training finds the true groups much less frequently than with
+  a zero mean, but the true groups have the better lower bound ([results](mean-functions.md#dp-groups)). Smaller first
+  values of the variances, or a start with a zero mean, are possible solutions. The ideas in
+  [Better optima for the DP groups](#better-optima-for-the-dp-groups) also apply.
 
 ## Long sequences
 

@@ -34,6 +34,40 @@ This file records the notable changes of each version. The format follows
   - q(X) starts as the GP regression on the PCA values with the noise variance `1 / Λ`.
   - `sequence_ids` makes the sequences independent in the prior.
   - The cost of one evaluation of the prior is `O(Q N³)`.
+- Mean functions: `ConstantMean` (an offset) and `LinearMean` (an offset and one slope for each input dimension). The
+  default is a zero mean, which gives the results of before. [docs/mean-functions.md](docs/mean-functions.md) gives the
+  equations and the measured results.
+  - `GPPrior(times, mean_function=LinearMean)` adds a trend to the prior of each latent dimension.
+  - The argument `mean_function` of `BayesianGPLVM`, `MRD`, `DPGPLVM`, and the three SVI models adds a linear part to
+    the mapping from the latent space to the data.
+  - The weights have a Gaussian prior, and the models integrate them out. The lower bound of the collapsed models stays
+    exact. The models learn only the variances of the weights. The DP atoms hold these variances, and each observed
+    dimension has its own weights.
+  - `mean_weights()` gives the posterior mean and variance of the weights of each observed dimension.
+  - `ard_weights` of a model is the sum of the ARD weights of the kernel and the variances of the slopes.
+  - With a mean function, the `bias` of an SVI model is a buffer with a fixed value, not a parameter.
+  - `MeanFunction` is the base class for new mean functions. It is sufficient for `GPPrior` and the SVI models. The
+    collapsed models need a subclass of `PsiMeanFunction`.
+  - These are the results of a study with 12 walks of CMU subject 7 (RBF time kernel, forecast of 16 frames, three
+    seeds). The values are the root mean squared errors of the standardised data. `time` is a linear mean in the
+    `GPPrior`, `mapping` is a linear mean in the model, and the number in parentheses is the number of walks with a
+    lower error than the zero mean.
+
+    | Model | Columns | Zero mean | `time` | `mapping` | Both |
+    |---|---|---|---|---|---|
+    | Bayesian GP-LVM | With a trend | 1.372 | 1.036 (12) | 1.137 (9) | 1.010 (11) |
+    | Bayesian GP-LVM | All | 1.179 | 1.214 (5) | 1.253 (4) | 1.224 (5) |
+    | DP-GP-LVM | With a trend | 1.092 | 0.887 (12) | 1.013 (8) | 0.785 (11) |
+    | DP-GP-LVM | All | 1.146 | 1.155 (4) | 1.135 (7) | 1.196 (4) |
+
+  - A linear time mean helps the columns with a trend, but not the mean error of all columns. With a periodic part in
+    the time kernel, it has no clear effect. On a walk without a strong trend, it made the forecast worse.
+  - Do not use a linear mean in the mapping to find the DP groups. On 40 synthetic data sets with nonlinear functions,
+    the mean adjusted Rand index of the groups was 0.50 with a zero mean and 0.15 with a linear mean. The true groups
+    have the better lower bound, but the training does not find them.
+- `ARDRBFKernel.psi_1_times_input`: the expected product of the cross-covariance and the latent input.
+- The experiment options `--mean-function` and `--time-mean`. `experiments.cmu_dynamics` also gives the errors of the
+  columns with a trend, and the errors of one straight line for each column.
 - `predict_from_inputs(test_inputs)` for the three models: the prediction of all observed dimensions at new inputs
   of a `GPPrior`, without test data. The result types are `InputPrediction` and `ViewsInputPrediction`.
 - The arguments `test_inputs` and `test_sequence_ids` of `new_data_bound`, `missing_data_bound`,
