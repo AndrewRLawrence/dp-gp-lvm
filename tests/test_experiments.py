@@ -9,7 +9,17 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from dp_gp_lvm import DPGPLVM, MRD, SVIDPGPLVM, SVIMRD, BayesianGPLVM, GPPrior, SVIBayesianGPLVM
+from dp_gp_lvm import (
+    DPGPLVM,
+    MRD,
+    SVIDPGPLVM,
+    SVIMRD,
+    BayesianGPLVM,
+    ConstantMean,
+    GPPrior,
+    LinearMean,
+    SVIBayesianGPLVM,
+)
 from experiments import cmu_dynamics, cmu_swapped_legs, colposcopy, frey_faces, oivae_cmu, skin_cancer, synthetic
 from experiments._common import (
     Defaults,
@@ -155,6 +165,15 @@ OPTION_CASES: dict[str, tuple[Callable[[Sequence[str] | None], int], list[str], 
         "time-rbf+periodic-warm1",
         1,
     ),
+    "cmu-dynamics-linear-means": (
+        cmu_dynamics.main,
+        [
+            *("--frame-step", "16", "--gap", "2", "--horizon", "2"),
+            *("--time-kernel", "rbf", "--time-mean", "linear", "--mean-function", "linear"),
+        ],
+        "mean-linear-time-rbf-timemean-linear",
+        2,
+    ),
     "cmu-dynamics-svi": (
         cmu_dynamics.main,
         ["--frame-step", "16", "--gap", "2", "--horizon", "2", *SVI, "--models", "dp_gp_lvm"],
@@ -192,7 +211,7 @@ def test_cmu_dynamics_scores_the_removed_frames(tmp_path: Path, capsys: pytest.C
     arguments = ["--frame-step", "16", "--gap", "2", "--horizon", "3", "--models", "bgplvm", "--output", str(tmp_path)]
     assert cmu_dynamics.main([*TINY, *arguments]) == 0
     output = capsys.readouterr().out
-    for label in ("training mean", "linear interpolation", "bgplvm"):
+    for label in ("training mean", "linear interpolation", "straight line", "bgplvm"):
         assert label in output
     (path,) = (tmp_path / "time").glob("*.npz")
     with np.load(path) as saved:
@@ -200,6 +219,10 @@ def test_cmu_dynamics_scores_the_removed_frames(tmp_path: Path, capsys: pytest.C
         assert saved["future_variance"].shape[0] == 3
         assert np.all(saved["future_variance"] > 0.0)
         assert saved["gap_times"].tolist() == [112.0, 128.0]
+        trending = saved["trending"]
+        assert 0 < trending.sum() < trending.size
+        error = saved["future_mean"][:, trending] - saved["future_truth"][:, trending]
+        assert float(saved["future_trend_rmse"]) == pytest.approx(np.sqrt(np.mean(error**2)))
     assert (tmp_path / "time" / f"{path.stem}_latent.pdf").exists()
 
 
@@ -217,6 +240,18 @@ def test_cmu_dynamics_helpers() -> None:
     times = np.array([0.0, 2.0])
     values = np.array([[0.0, 1.0], [2.0, 3.0]])
     np.testing.assert_allclose(cmu_dynamics.interpolate(np.array([1.0, 5.0]), times, values), [[1.0, 2.0], [2.0, 3.0]])
+
+
+def test_cmu_dynamics_finds_the_columns_with_a_trend() -> None:
+    times = np.linspace(0.0, 10.0, 40)
+    y = np.stack([3.0 - 2.0 * times, np.sin(4.0 * times)], axis=1)
+    trending = cmu_dynamics.trending_columns(times, y)
+    assert trending.tolist() == [True, False]
+    later = np.array([12.0, 15.0])
+    np.testing.assert_allclose(cmu_dynamics.straight_line(later, times, y)[:, 0], 3.0 - 2.0 * later)
+    values = cmu_dynamics.all_scores(np.array([[3.0, 4.0]]), np.zeros((1, 2)), trending)
+    assert values == {"rmse": pytest.approx(np.sqrt(12.5)), "trend_rmse": pytest.approx(3.0)}
+    assert "trend_rmse" not in cmu_dynamics.all_scores(y, y, np.array([False, False]))
 
 
 def run_settings(*arguments: str):
@@ -240,6 +275,10 @@ def test_settings_tag_and_optimiser() -> None:
     # Each time kernel has its own directory, so a run does not read the results of a different kernel.
     assert run_settings("--latent-prior", "time", "--time-kernel", "rbf").tag == "time-rbf"
     assert run_settings("--warm-up", "100").tag == "warm100"
+    # Each mean function has its own directory too. The mean of the time prior has no effect without that prior.
+    assert run_settings("--mean-function", "linear").tag == "mean-linear"
+    assert run_settings("--latent-prior", "time", "--time-mean", "constant").tag == "time-timemean-constant"
+    assert run_settings("--time-mean", "linear").tag == ""
     # The sampling is an SVI setting. It does not change the directory of a collapsed run.
     assert run_settings("--sampling", "fresh").tag == ""
 
@@ -265,6 +304,17 @@ def test_make_model_gives_the_model_of_each_kind(rng: np.random.Generator) -> No
         make_model("bgplvm", y, run_settings("--kernel", "matern52"), 0)
     with pytest.raises(ValueError, match="Use --inference svi"):
         make_model("dp_gp_lvm", y, run_settings("--likelihood", "poisson"), 0)
+
+
+@pytest.mark.parametrize("arguments", [(), SVI], ids=["collapsed", "svi"])
+def test_make_model_gives_the_mean_functions(arguments: Sequence[str], rng: np.random.Generator) -> None:
+    y = rng.standard_normal((8, 6))
+    run = run_settings(*arguments, "--mean-function", "linear", "--latent-prior", "time", "--time-mean", "constant")
+    for kind in ("bgplvm", "mrd", "dp_gp_lvm"):
+        model = make_model(kind, [y[:, :3], y[:, 3:]] if kind == "mrd" else y, run, 0)
+        assert model.mean_function_family is LinearMean
+        assert isinstance(model.latent_prior, GPPrior)
+        assert model.latent_prior.mean_function_family is ConstantMean
 
 
 def test_scale_data_keeps_raw_data(rng: np.random.Generator) -> None:
