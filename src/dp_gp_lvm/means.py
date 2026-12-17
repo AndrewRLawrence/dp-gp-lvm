@@ -16,6 +16,7 @@ Each mean function is batched, as the kernels are. Each of the ``B`` batch entri
 
 from __future__ import annotations
 
+import math
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -538,6 +539,26 @@ def check_mean_function[T: MeanFunction](mean_function: T | None) -> T:
         msg = "The model has a zero mean. To get the weights, give it a mean function, for example LinearMean."
         raise ValueError(msg)
     return mean_function
+
+
+def count_weights(family: type[MeanFunction] | None, num_input_dims: int) -> int:
+    """Return the number of weights ``K`` of a mean function family.
+
+    Parameters
+    ----------
+    family : type of MeanFunction or None
+        The mean function family, or ``None`` for a zero mean.
+    num_input_dims : int
+        The number of input dimensions ``Q``.
+
+    Returns
+    -------
+    int
+        The number of weights. It is zero for a zero mean.
+    """
+    if family is None:
+        return 0
+    return sum(math.prod(shape) for shape in family.hyperparameter_shapes(num_input_dims).values())
 
 
 def raw_mean_parameters(

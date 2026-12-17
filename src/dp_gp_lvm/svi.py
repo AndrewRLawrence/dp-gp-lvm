@@ -47,6 +47,15 @@ from dp_gp_lvm.distributions import log_normal_log_pdf
 from dp_gp_lvm.kernels import ARDRBFKernel, Kernel, KernelFamily
 from dp_gp_lvm.latent_priors import JointLatents, LatentPrior
 from dp_gp_lvm.likelihoods import GaussianLikelihood, Likelihood
+from dp_gp_lvm.means import (
+    MeanFunction,
+    check_mean_function,
+    count_weights,
+    positive_mean_parameters,
+    raw_mean_parameters,
+    total_ard_weights,
+    weight_moments,
+)
 from dp_gp_lvm.optim import OptimiserName
 from dp_gp_lvm.prediction import (
     InputPrediction,
@@ -188,6 +197,11 @@ class SVIModel(LatentVariableModel):
         The likelihood of the observed values. The default is :class:`~dp_gp_lvm.GaussianLikelihood`.
     latent_prior : LatentPrior, optional
         The prior on the latent space. The default is the standard normal prior.
+    mean_function : type of MeanFunction, optional
+        The mean function of the mapping from the latent space to the data, for example
+        :class:`~dp_gp_lvm.LinearMean`. The default is a zero mean. q(U) then also has the weights of the mean
+        function. The bias of each observed dimension keeps its first value, because the offset of the mean function
+        has the same effect.
     num_samples : int, default 8
         The number of samples of each latent point for one evaluation of the objective.
     batch_size : int, optional
@@ -211,7 +225,7 @@ class SVIModel(LatentVariableModel):
 
     y_train: torch.Tensor
     base_samples: torch.Tensor | None
-    bias: nn.Parameter | None
+    bias: torch.Tensor | None
 
     def __init__(
         self,
@@ -221,6 +235,7 @@ class SVIModel(LatentVariableModel):
         *,
         likelihood: Likelihood | None = None,
         latent_prior: LatentPrior | None = None,
+        mean_function: type[MeanFunction] | None = None,
         num_samples: int = DEFAULT_SAMPLES,
         batch_size: int | None = None,
         sampling: Sampling | None = None,
@@ -268,10 +283,16 @@ class SVIModel(LatentVariableModel):
         self.batch_size = None if batch_size == num_data else batch_size
         self.sampling: Sampling = sampling
         self.register_buffer("y_train", self._tensor(y_train))
+        self.mean_function_family = mean_function
         bias = likelihood.initial_bias(y_train)
-        self.bias = None if bias is None else nn.Parameter(self._tensor(bias))
-        self.u_mean = nn.Parameter(self._tensor(np.zeros((num_dims, num_inducing_points))))
-        self.u_tril_raw = nn.Parameter(self._tensor(initial_tril_raw(num_dims, num_inducing_points)))
+        if bias is not None and mean_function is not None:
+            self.register_buffer("bias", self._tensor(bias))
+        else:
+            self.bias = None if bias is None else nn.Parameter(self._tensor(bias))
+        # The weights of the mean function are the last inducing variables.
+        num_variables = num_inducing_points + count_weights(mean_function, num_latent_dims)
+        self.u_mean = nn.Parameter(self._tensor(np.zeros((num_dims, num_variables))))
+        self.u_tril_raw = nn.Parameter(self._tensor(initial_tril_raw(num_dims, num_variables)))
         self._generator = torch.Generator()
         self._generator.manual_seed(int(rng.integers(2**31)) if seed is None else seed)
         if sampling == "fixed":
@@ -291,8 +312,19 @@ class SVIModel(LatentVariableModel):
 
     @property
     def u_tril(self) -> torch.Tensor:
-        """The Cholesky factors of the covariances of the whitened q(U), with the shape ``(D, M, M)``."""
+        """The Cholesky factors of the covariances of the whitened q(U), with the shape ``(D, M, M)``.
+
+        With a mean function, its ``K`` weights are more inducing variables, and the shape is ``(D, M + K, M + K)``.
+        """
         return lower_triangular(self.u_tril_raw)
+
+    def _weight_moments(
+        self, mean_function: MeanFunction | None, dims: slice = slice(None)
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return the moments of q(w) of the weights of some observed dimensions, each with the shape ``(D, K)``."""
+        mean_function = check_mean_function(mean_function)
+        with torch.no_grad():
+            return weight_moments(mean_function, self.u_mean[dims], (self.u_tril[dims] ** 2).sum(dim=-1))
 
     @property
     @abstractmethod
@@ -330,9 +362,10 @@ class SVIModel(LatentVariableModel):
         Parameters
         ----------
         mean : torch.Tensor
-            The means ``m_d``, with the shape ``(D, M)``.
+            The means ``m_d``, with the shape ``(D, M)``, or ``(D, M + K)`` with a mean function.
         covariance : torch.Tensor
-            The covariances ``S_d``, with the shape ``(D, M, M)``. Each one must be positive definite.
+            The covariances ``S_d``, with the shape ``(D, M, M)``, or ``(D, M + K, M + K)`` with a mean function. Each
+            one must be positive definite.
         """
         with torch.no_grad():
             self.u_mean.copy_(mean)
@@ -841,6 +874,11 @@ class SVIBayesianGPLVM(SingleViewSVIModel):
     latent_prior : LatentPrior, optional
         The prior on the latent space. The default is the standard normal prior. Use a
         :class:`~dp_gp_lvm.GPPrior` for sequence data.
+    mean_function : type of MeanFunction, optional
+        The mean function of the mapping from the latent space to the data, for example
+        :class:`~dp_gp_lvm.LinearMean`. The default is a zero mean. q(U) then also has the weights of the mean
+        function. The bias of each observed dimension keeps its first value, because the offset of the mean function
+        has the same effect.
     num_samples : int, default 8
         The number of samples of each latent point for one evaluation of the objective.
     batch_size : int, optional
@@ -868,6 +906,7 @@ class SVIBayesianGPLVM(SingleViewSVIModel):
         kernel: KernelFamily = ARDRBFKernel,
         likelihood: Likelihood | None = None,
         latent_prior: LatentPrior | None = None,
+        mean_function: type[MeanFunction] | None = None,
         num_samples: int = DEFAULT_SAMPLES,
         batch_size: int | None = None,
         sampling: Sampling | None = None,
@@ -881,6 +920,7 @@ class SVIBayesianGPLVM(SingleViewSVIModel):
             num_inducing_points,
             likelihood=likelihood,
             latent_prior=latent_prior,
+            mean_function=mean_function,
             num_samples=num_samples,
             batch_size=batch_size,
             sampling=sampling,
@@ -891,6 +931,7 @@ class SVIBayesianGPLVM(SingleViewSVIModel):
         self.kernel_family = kernel
         self.kernel_raw = raw_parameters(kernel.hyperparameter_shapes(num_latent_dims), 1, dtype, device)
         self.likelihood_raw = raw_parameters(self.likelihood.hyperparameter_shapes(), 1, dtype, device)
+        self.mean_raw = raw_mean_parameters(mean_function, num_latent_dims, 1, dtype, device)
         self.x_u = nn.Parameter(self._tensor(self._inducing_init(num_inducing_points)))
 
     @property
@@ -899,9 +940,16 @@ class SVIBayesianGPLVM(SingleViewSVIModel):
         return self.kernel_family.build(positive_values(self.kernel_raw))
 
     @property
+    def mean_function(self) -> MeanFunction | None:
+        """The mean function with the current weight variances, or ``None`` for a zero mean. The batch size is one."""
+        if self.mean_function_family is None:
+            return None
+        return self.mean_function_family.build(positive_mean_parameters(self.mean_raw))
+
+    @property
     def ard_weights(self) -> torch.Tensor:
-        """The ARD weights, with the shape ``(1, Q)``."""
-        return self.kernel.ard_weights
+        """The ARD weights, with the shape ``(1, Q)``. They include the weights of the mean function."""
+        return total_ard_weights(self.kernel, self.mean_function)
 
     @property
     def inducing_input(self) -> torch.Tensor:
@@ -926,17 +974,31 @@ class SVIBayesianGPLVM(SingleViewSVIModel):
         tuple of torch.Tensor
             The means and the variances of ``q(f | x)``, each with the shape ``(D, P)``. They do not include the bias.
         """
-        return function_moments(self.kernel, self.x_u, x, self.u_mean, self.u_tril)
+        return function_moments(self.kernel, self.x_u, x, self.u_mean, self.u_tril, self.mean_function)
+
+    def mean_weights(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return the posterior distribution of the weights of the mean function for each observed dimension.
+
+        Returns
+        -------
+        tuple of torch.Tensor
+            The means and the variances of the weights, each with the shape ``(D, K)``. The order of the weights is
+            the order of the basis functions: for :class:`~dp_gp_lvm.LinearMean`, the offset and then the slopes. The
+            offset does not include the bias.
+        """
+        return self._weight_moments(self.mean_function)
 
     def hyperprior_log_likelihood(self) -> torch.Tensor:
-        """Return the standard log-normal log density of the hyperparameters of the kernel and of the likelihood.
+        """Return the standard log-normal log density of the kernel, the mean function, and the likelihood.
 
         Returns
         -------
         torch.Tensor
             The log density as a scalar.
         """
-        return self.kernel.prior_log_likelihood + log_normal_prior(self.likelihood_hyperparameters)
+        prior = self.kernel.prior_log_likelihood + log_normal_prior(self.likelihood_hyperparameters)
+        mean_function = self.mean_function
+        return prior if mean_function is None else prior + mean_function.prior_log_likelihood
 
     def prior_terms(self) -> torch.Tensor:
         """Return the log density of the hyperparameters. This model has no other prior terms.
@@ -973,6 +1035,11 @@ class SVIMRD(SVIModel):
         :class:`~dp_gp_lvm.MixedLikelihood` are the dimensions of all views, in the order of the views.
     latent_prior : LatentPrior, optional
         The prior on the latent space. The default is the standard normal prior.
+    mean_function : type of MeanFunction, optional
+        The mean function of the mapping from the latent space to the data, for example
+        :class:`~dp_gp_lvm.LinearMean`. The default is a zero mean. q(U) then also has the weights of the mean
+        function. The bias of each observed dimension keeps its first value, because the offset of the mean function
+        has the same effect.
     num_samples : int, default 8
         The number of samples of each latent point for one evaluation of the objective.
     batch_size : int, optional
@@ -997,6 +1064,7 @@ class SVIMRD(SVIModel):
         kernel: KernelFamily = ARDRBFKernel,
         likelihood: Likelihood | None = None,
         latent_prior: LatentPrior | None = None,
+        mean_function: type[MeanFunction] | None = None,
         num_samples: int = DEFAULT_SAMPLES,
         batch_size: int | None = None,
         sampling: Sampling | None = None,
@@ -1017,6 +1085,7 @@ class SVIMRD(SVIModel):
             num_inducing_points,
             likelihood=likelihood,
             latent_prior=latent_prior,
+            mean_function=mean_function,
             num_samples=num_samples,
             batch_size=batch_size,
             sampling=sampling,
@@ -1030,6 +1099,8 @@ class SVIMRD(SVIModel):
         likelihood_shapes = self.likelihood.hyperparameter_shapes()
         self.kernels_raw = nn.ModuleList([raw_parameters(kernel_shapes, 1, dtype, device) for _ in views])
         self.likelihoods_raw = nn.ModuleList([raw_parameters(likelihood_shapes, 1, dtype, device) for _ in views])
+        means_raw = [raw_mean_parameters(mean_function, num_latent_dims, 1, dtype, device) for _ in views]
+        self.means_raw = nn.ModuleList([raw for raw in means_raw if raw is not None])
         self.x_us = nn.ParameterList(
             [nn.Parameter(self._tensor(self._inducing_init(num_inducing_points))) for _ in views]
         )
@@ -1066,9 +1137,17 @@ class SVIMRD(SVIModel):
         return [self.kernel_family.build(positive_values(raw)) for raw in self.kernel_parameters]
 
     @property
+    def mean_functions(self) -> list[MeanFunction | None]:
+        """The mean function of each view with the current weight variances, or ``None`` for a zero mean."""
+        if self.mean_function_family is None:
+            return [None] * self.number_of_views
+        parameters = [raw for raw in self.means_raw if isinstance(raw, nn.ParameterDict)]
+        return [self.mean_function_family.build(positive_mean_parameters(raw)) for raw in parameters]
+
+    @property
     def ard_weights(self) -> list[torch.Tensor]:
-        """The ARD weights of each view, each with the shape ``(1, Q)``."""
-        return [kernel.ard_weights for kernel in self.kernels]
+        """The ARD weights of each view, each with the shape ``(1, Q)``. They include those of the mean function."""
+        return [total_ard_weights(k, m) for k, m in zip(self.kernels, self.mean_functions, strict=True)]
 
     @property
     def inducing_input(self) -> list[torch.Tensor]:
@@ -1099,10 +1178,23 @@ class SVIMRD(SVIModel):
         """
         u_tril = self.u_tril
         moments = [
-            function_moments(kernel, x_u, x, self.u_mean[dims], u_tril[dims])
-            for kernel, x_u, dims in zip(self.kernels, self.x_us, self.view_slices, strict=True)
+            function_moments(kernel, x_u, x, self.u_mean[dims], u_tril[dims], mean_function)
+            for kernel, x_u, dims, mean_function in zip(
+                self.kernels, self.x_us, self.view_slices, self.mean_functions, strict=True
+            )
         ]
         return torch.cat([mean for mean, _ in moments]), torch.cat([variance for _, variance in moments])
+
+    def mean_weights(self) -> list[tuple[torch.Tensor, torch.Tensor]]:
+        """Return the posterior distribution of the weights of the mean function for each view.
+
+        Returns
+        -------
+        list of tuple of torch.Tensor
+            The means and the variances of the weights of each view, each with the shape ``(Dv, K)``. The order of
+            the weights is the order of the basis functions. The offset does not include the bias.
+        """
+        return [self._weight_moments(m, dims) for m, dims in zip(self.mean_functions, self.view_slices, strict=True)]
 
     def hyperprior_log_likelihood(self) -> torch.Tensor:
         """Return the standard log-normal log density of the hyperparameters of all views.
@@ -1114,7 +1206,8 @@ class SVIMRD(SVIModel):
         """
         kernels = [kernel.prior_log_likelihood for kernel in self.kernels]
         likelihoods = [log_normal_prior(positive_values(raw)) for raw in self.likelihood_parameters]
-        return torch.stack(kernels + likelihoods).sum()
+        means = [mean.prior_log_likelihood for mean in self.mean_functions if mean is not None]
+        return torch.stack(kernels + likelihoods + means).sum()
 
     def prior_terms(self) -> torch.Tensor:
         """Return the log density of the hyperparameters. This model has no other prior terms.
@@ -1307,6 +1400,11 @@ class SVIDPGPLVM(SingleViewSVIModel):
         holds one set of its hyperparameters.
     latent_prior : LatentPrior, optional
         The prior on the latent space. The default is the standard normal prior.
+    mean_function : type of MeanFunction, optional
+        The mean function of the mapping from the latent space to the data, for example
+        :class:`~dp_gp_lvm.LinearMean`. The default is a zero mean. q(U) then also has the weights of the mean
+        function. The bias of each observed dimension keeps its first value, because the offset of the mean function
+        has the same effect.
     num_samples : int, default 8
         The number of samples of each latent point for one evaluation of the objective.
     batch_size : int, optional
@@ -1334,6 +1432,7 @@ class SVIDPGPLVM(SingleViewSVIModel):
         kernel: KernelFamily = ARDRBFKernel,
         likelihood: Likelihood | None = None,
         latent_prior: LatentPrior | None = None,
+        mean_function: type[MeanFunction] | None = None,
         num_samples: int = DEFAULT_SAMPLES,
         batch_size: int | None = None,
         sampling: Sampling | None = None,
@@ -1352,6 +1451,7 @@ class SVIDPGPLVM(SingleViewSVIModel):
             num_inducing_points,
             likelihood=likelihood,
             latent_prior=latent_prior,
+            mean_function=mean_function,
             num_samples=num_samples,
             batch_size=batch_size,
             sampling=sampling,
@@ -1370,6 +1470,7 @@ class SVIDPGPLVM(SingleViewSVIModel):
         self.likelihood_atoms_raw = raw_parameters(
             self.likelihood.hyperparameter_shapes(), truncation_level, dtype, device
         )
+        self.mean_atoms_raw = raw_mean_parameters(mean_function, num_latent_dims, truncation_level, dtype, device)
 
     @property
     def assignments(self) -> torch.Tensor:
@@ -1393,9 +1494,25 @@ class SVIDPGPLVM(SingleViewSVIModel):
         return self.kernel_family.build({name: phi @ atom for name, atom in self.kernel_atoms.items()})
 
     @property
+    def mean_atoms(self) -> dict[str, torch.Tensor]:
+        """The weight variances of the mean function of each DP atom, each with the shape ``(T, K)``."""
+        return positive_mean_parameters(self.mean_atoms_raw)
+
+    @property
+    def mean_function(self) -> MeanFunction | None:
+        """The mean function of each observed dimension, or ``None`` for a zero mean. The batch size is ``D``.
+
+        It has the expected weight variances of the group assignments, as the kernel has.
+        """
+        if self.mean_function_family is None:
+            return None
+        phi = self.assignments
+        return self.mean_function_family.build({name: phi @ atom for name, atom in self.mean_atoms.items()})
+
+    @property
     def ard_weights(self) -> torch.Tensor:
-        """The ARD weights of each observed dimension, with the shape ``(D, Q)``."""
-        return self.kernel.ard_weights
+        """The ARD weights of each observed dimension, with the shape ``(D, Q)``, with those of the mean function."""
+        return total_ard_weights(self.kernel, self.mean_function)
 
     @property
     def inducing_input(self) -> torch.Tensor:
@@ -1421,7 +1538,19 @@ class SVIDPGPLVM(SingleViewSVIModel):
         tuple of torch.Tensor
             The means and the variances of ``q(f | x)``, each with the shape ``(D, P)``. They do not include the bias.
         """
-        return function_moments(self.kernel, self.x_u, x, self.u_mean, self.u_tril)
+        return function_moments(self.kernel, self.x_u, x, self.u_mean, self.u_tril, self.mean_function)
+
+    def mean_weights(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return the posterior distribution of the weights of the mean function for each observed dimension.
+
+        Returns
+        -------
+        tuple of torch.Tensor
+            The means and the variances of the weights, each with the shape ``(D, K)``. The order of the weights is
+            the order of the basis functions: for :class:`~dp_gp_lvm.LinearMean`, the offset and then the slopes. The
+            offset does not include the bias.
+        """
+        return self._weight_moments(self.mean_function)
 
     def hyperprior_log_likelihood(self) -> torch.Tensor:
         """Return the standard log-normal log density of all DP atoms (paper eq. 9).
@@ -1431,7 +1560,8 @@ class SVIDPGPLVM(SingleViewSVIModel):
         torch.Tensor
             The log density as a scalar.
         """
-        return log_normal_prior(self.kernel_atoms) + log_normal_prior(self.likelihood_atoms)
+        prior = log_normal_prior(self.kernel_atoms) + log_normal_prior(self.likelihood_atoms)
+        return prior if self.mean_function_family is None else prior + log_normal_prior(self.mean_atoms)
 
     def prior_terms(self) -> torch.Tensor:
         """Return the log density of the DP atoms plus the lower bound of the DP terms (paper eq. 14).

@@ -8,11 +8,37 @@ import numpy as np
 import oracles
 import pytest
 import torch
-from helpers import QuadraticMean, copy_, copy_mean, matching_dp_gp_lvm, randomise
+from helpers import (
+    QuadraticMean,
+    copy_,
+    copy_mean,
+    gaussian_rbf_expected_log_likelihood,
+    matching_dp_gp_lvm,
+    matching_svi_bgplvm,
+    optimal_inducing_distribution,
+    randomise,
+)
 from synthetic import smooth_data
 
-from dp_gp_lvm import DPGPLVM, MRD, BayesianGPLVM, ConstantMean, LinearMean, PsiMeanFunction
+from dp_gp_lvm import (
+    DPGPLVM,
+    MRD,
+    SVIDPGPLVM,
+    SVIMRD,
+    ARDMatern52Kernel,
+    BayesianGPLVM,
+    ConstantMean,
+    LinearMean,
+    MeanFunction,
+    PoissonLikelihood,
+    PsiMeanFunction,
+    SVIBayesianGPLVM,
+    fit,
+)
+from dp_gp_lvm._bound import with_mean
+from dp_gp_lvm._svi_bound import function_moments, lower_triangular, whitened_kl
 from dp_gp_lvm.distributions import log_normal_log_pdf
+from dp_gp_lvm.means import count_weights
 
 N, N_TEST, D, D_OBS, M, Q, T = 12, 5, 4, 3, 5, 2, 3
 
@@ -236,3 +262,233 @@ def test_a_group_can_have_slopes_with_different_signs(rng: np.random.Generator) 
     weights, variances = model.mean_weights()
     assert weights.shape == variances.shape == (4, 3)
     np.testing.assert_allclose(weights[:, 1:].numpy(), slopes, atol=0.05)
+
+
+type Collapsed = BayesianGPLVM | MRD | DPGPLVM
+type SVI = SVIBayesianGPLVM | SVIMRD | SVIDPGPLVM
+
+
+def matching_svi(collapsed: Collapsed, y: np.ndarray, **kwargs: Any) -> SVI:
+    """Make the SVI model with the q(X), the inducing inputs, and the hyperparameters of a collapsed model."""
+    if isinstance(collapsed, BayesianGPLVM):
+        return matching_svi_bgplvm(collapsed, y, **kwargs)
+    family = collapsed.mean_function_family
+    if isinstance(collapsed, MRD):
+        model = SVIMRD([y[:, :2], y[:, 2:]], Q, M, mean_function=family, seed=0, **kwargs)
+        for v in range(2):
+            gamma, alpha, beta = collapsed.kernels_raw[v].parameters()
+            copy_(model.x_us[v], collapsed.x_us[v])
+            copy_(model.kernel_parameters[v]["ard_weights"], gamma)
+            copy_(model.kernel_parameters[v]["signal_variance"], alpha)
+            copy_(model.likelihood_parameters[v]["noise_precision"], beta)
+        model.means_raw.load_state_dict(collapsed.means_raw.state_dict())
+    else:
+        model = SVIDPGPLVM(y, Q, M, T, mean_function=family, seed=0, **kwargs)
+        model.dp.load_state_dict(collapsed.dp.state_dict())
+        copy_(model.x_u, collapsed.x_u)
+        copy_(model.kernel_atoms_raw["ard_weights"], collapsed.gamma_atoms_raw)
+        copy_(model.kernel_atoms_raw["signal_variance"], collapsed.sig_var_atoms_raw)
+        copy_(model.likelihood_atoms_raw["noise_precision"], collapsed.beta_atoms_raw)
+        copy_mean(model.mean_atoms_raw, collapsed.mean_atoms_raw)
+    copy_(model.x_mean, collapsed.x_mean)
+    copy_(model.x_covar_raw, collapsed.x_covar_raw)
+    return model
+
+
+def bound_arguments(collapsed: Collapsed, y: np.ndarray) -> list[tuple[Any, ...]]:
+    """The kernel with its mean, the noise precision, the inducing inputs, q(X), and the data of each view."""
+    latents = collapsed.latent_mean, collapsed.latent_variance
+    if isinstance(collapsed, MRD):
+        kernels = [with_mean(k, m) for k, m in zip(collapsed.kernels, collapsed.mean_functions, strict=True)]
+        parts = zip(kernels, collapsed.noise_precision, collapsed.x_us, (y[:, :2], y[:, 2:]), strict=True)
+        return [(kernel, beta, x_u, *latents, t(view)) for kernel, beta, x_u, view in parts]
+    kernel = with_mean(collapsed.kernel, collapsed.mean_function)
+    return [(kernel, collapsed.noise_precision, collapsed.x_u, *latents, t(y))]
+
+
+@with_each_mean
+@pytest.mark.parametrize("name", ["bgplvm", "mrd", "dp_gp_lvm"])
+class TestCollapsedOracles:
+    """The collapsed bound with a mean function is the SVI bound with the best joint q(U, w)."""
+
+    def test_closed_form_with_the_optimal_q_u_is_the_collapsed_bound(
+        self, name: str, y: np.ndarray, rng: np.random.Generator, mean_function: type[PsiMeanFunction]
+    ) -> None:
+        collapsed = make_collapsed(name, y, mean_function)
+        randomise(collapsed, rng)
+        bound = torch.zeros((), dtype=torch.float64)
+        for arguments in bound_arguments(collapsed, y):
+            u_mean, u_covariance = optimal_inducing_distribution(*arguments)
+            u_tril = torch.linalg.cholesky(u_covariance)
+            bound = bound + gaussian_rbf_expected_log_likelihood(*arguments, u_mean, u_tril)
+            bound = bound - whitened_kl(u_mean, u_tril)
+        free_energy = collapsed.elbo() + collapsed.kl_divergence()
+        if name == "dp_gp_lvm":
+            free_energy = collapsed.free_energy()
+        torch.testing.assert_close(bound, free_energy, rtol=1e-10, atol=1e-8)
+
+    def test_svi_model_with_known_latents_is_the_collapsed_model(
+        self, name: str, y: np.ndarray, rng: np.random.Generator, mean_function: type[PsiMeanFunction]
+    ) -> None:
+        """Without variance in q(X), one sample gives the exact SVI bound. All terms then agree with the collapsed
+        model: the objective, the weights, and the predictions."""
+        collapsed = make_collapsed(name, y, mean_function)
+        randomise(collapsed, rng)
+        copy_(collapsed.x_covar_raw, torch.full((N, Q), KNOWN, dtype=torch.float64))
+        model = matching_svi(collapsed, y, num_samples=1)
+        optimal = [optimal_inducing_distribution(*arguments) for arguments in bound_arguments(collapsed, y)]
+        model.set_inducing_distribution(torch.cat([m for m, _ in optimal]), torch.cat([s for _, s in optimal]))
+        torch.testing.assert_close(model.hyperprior_log_likelihood(), collapsed.hyperprior_log_likelihood())
+        torch.testing.assert_close(model.objective(), collapsed.objective(), rtol=1e-7, atol=1e-4)
+        weights, expected = model.mean_weights(), collapsed.mean_weights()
+        if isinstance(weights, tuple):
+            weights, expected = [weights], [expected]
+            ard_weights = [(model.ard_weights, collapsed.ard_weights)]
+        else:
+            ard_weights = zip(model.ard_weights, collapsed.ard_weights, strict=True)
+        for (mean, variance), (expected_mean, expected_variance) in zip(weights, expected, strict=True):
+            torch.testing.assert_close(mean, expected_mean, rtol=1e-8, atol=1e-10)
+            torch.testing.assert_close(variance, expected_variance, rtol=1e-8, atol=1e-10)
+        for actual, target in ard_weights:
+            torch.testing.assert_close(actual, target)
+        points, zeros = t(rng.standard_normal((N_TEST, Q))), torch.full((N_TEST, Q), 1e-16, dtype=torch.float64)
+        observed = y[:N_TEST, :2]
+        with torch.no_grad():
+            mean, variance = model.predict_observations(points, zeros, num_samples=1)
+            if isinstance(collapsed, MRD):
+                views = collapsed.missing_data_bound([observed], points, zeros)
+                expected_mean, covariance = views.means[0], views.covariances[0]
+            else:
+                bound = collapsed.missing_data_bound(observed, points, zeros)
+                expected_mean, covariance = bound.mean, bound.covariance
+        torch.testing.assert_close(mean[:, 2:], expected_mean, rtol=1e-5, atol=1e-6)
+        expected_variance = torch.diagonal(covariance, dim1=-2, dim2=-1).T
+        torch.testing.assert_close(variance[:, 2:], expected_variance, rtol=1e-5, atol=1e-6)
+
+
+@with_each_mean
+def test_monte_carlo_bound_is_the_collapsed_bound(
+    y: np.ndarray, rng: np.random.Generator, mean_function: type[PsiMeanFunction]
+) -> None:
+    """With variance in q(X), many samples of the SVI model give the collapsed objective at the best q(U, w)."""
+    collapsed = BayesianGPLVM(y, Q, M, mean_function=mean_function, seed=0)
+    randomise(collapsed, rng)
+    model = matching_svi_bgplvm(collapsed, y, num_samples=256)
+    model.set_inducing_distribution(*optimal_inducing_distribution(*bound_arguments(collapsed, y)[0]))
+    with torch.no_grad():
+        np.testing.assert_allclose(float(model.evaluate(8192)), float(collapsed.objective()), rtol=5e-3)
+
+
+def make_svi(name: str, y: np.ndarray, mean_function: type[MeanFunction] | None, **kwargs: Any) -> Any:
+    if name == "bgplvm":
+        return SVIBayesianGPLVM(y, Q, M, mean_function=mean_function, seed=0, **kwargs)
+    if name == "mrd":
+        return SVIMRD([y[:, :2], y[:, 2:]], Q, M, mean_function=mean_function, seed=0, **kwargs)
+    return SVIDPGPLVM(y, Q, M, T, mean_function=mean_function, seed=0, **kwargs)
+
+
+class TestSVIModels:
+    @pytest.mark.parametrize("family", [ConstantMean, LinearMean, QuadraticMean])
+    @pytest.mark.parametrize("batch", [1, D])
+    def test_function_moments_match_dense_formulas(
+        self, family: type[MeanFunction], batch: int, rng: np.random.Generator
+    ) -> None:
+        """The moments are those of ``g(x) + h(x)ᵀ w`` with a joint Gaussian q(u, w), for a kernel that is not RBF."""
+
+        def values(shape: tuple[int, ...]) -> torch.Tensor:
+            return t(np.exp(0.3 * rng.standard_normal((batch, *shape))))
+
+        kernel = ARDMatern52Kernel(values((Q,)), values((1,)))
+        mean_function = family.build({k: values(shape) for k, shape in family.hyperparameter_shapes(Q).items()})
+        size = M + count_weights(family, Q)
+        assert mean_function.num_weights == size - M
+        x_u, x = t(rng.standard_normal((M, Q))), t(rng.standard_normal((6, Q)))
+        u_mean, u_tril = t(rng.standard_normal((D, size))), lower_triangular(t(rng.standard_normal((D, size, size))))
+        mean, variance = function_moments(kernel, x_u, x, u_mean, u_tril, mean_function)
+        for d in range(D):
+            index = slice(0, 1) if batch == 1 else slice(d, d + 1)
+            one, v = kernel.select(index), mean_function.select(index).weight_variances[0]
+            k_uu, k_fu = one.covariance_matrix(x_u, include_jitter=True)[0], one.covariance_matrix(x, x_u)[0]
+            # The joint variables are (u, w), with the prior covariance diag(K_uu, diag(v)).
+            root = torch.block_diag(torch.linalg.cholesky(k_uu), torch.diag(v.sqrt()))
+            projection = torch.cat([k_fu @ torch.linalg.inv(k_uu), mean_function.basis(x)], dim=1)
+            covariance = root @ u_tril[d] @ u_tril[d].T @ root.T
+            residual = one.covariance_diag(x)[0] - torch.diagonal(k_fu @ torch.linalg.inv(k_uu) @ k_fu.T)
+            expected = residual + torch.diagonal(projection @ covariance @ projection.T)
+            torch.testing.assert_close(mean[d], projection @ (root @ u_mean[d]), rtol=1e-8, atol=1e-10)
+            torch.testing.assert_close(variance[d], expected, rtol=1e-8, atol=1e-10)
+
+    def test_special_cases_equal_the_bayesian_gplvm(self, y: np.ndarray, rng: np.random.Generator) -> None:
+        """One DP component, or one view, gives the Bayesian GP-LVM, also with a mean function."""
+        options: dict[str, Any] = {"kernel": ARDMatern52Kernel, "mean_function": LinearMean, "seed": 0}
+        bgplvm = SVIBayesianGPLVM(y, Q, M, **options)
+        randomise(bgplvm, rng)
+        dp, mrd = SVIDPGPLVM(y, Q, M, 1, **options), SVIMRD([y], Q, M, **options)
+        copy_(dp.x_u, bgplvm.x_u)
+        copy_(mrd.x_us[0], bgplvm.x_u)
+        copy_mean(dp.mean_atoms_raw, bgplvm.mean_raw)
+        copy_mean(mrd.means_raw[0], bgplvm.mean_raw)  # ty: ignore[invalid-argument-type]
+        for model, kernel, noise in (
+            (dp, dp.kernel_atoms_raw, dp.likelihood_atoms_raw),
+            (mrd, mrd.kernel_parameters[0], mrd.likelihood_parameters[0]),
+        ):
+            kernel.load_state_dict(bgplvm.kernel_raw.state_dict())
+            noise.load_state_dict(bgplvm.likelihood_raw.state_dict())
+            for key in ("x_mean", "x_covar_raw", "u_mean", "u_tril_raw"):
+                copy_(getattr(model, key), getattr(bgplvm, key))
+        assert bgplvm.base_samples is not None
+        for model in (dp, mrd):
+            assert model.base_samples is not None
+            model.base_samples.copy_(bgplvm.base_samples)
+        torch.testing.assert_close(dp.objective() - dp.dp.objective(), bgplvm.objective(), rtol=1e-12, atol=1e-10)
+        torch.testing.assert_close(mrd.objective(), bgplvm.objective(), rtol=1e-12, atol=1e-10)
+        for actual, expected in zip(dp.mean_weights(), bgplvm.mean_weights(), strict=True):
+            torch.testing.assert_close(actual, expected)
+
+    @pytest.mark.parametrize("name", ["bgplvm", "mrd", "dp_gp_lvm"])
+    def test_a_zero_mean_is_the_default(self, name: str, y: np.ndarray) -> None:
+        model = make_svi(name, y, None)
+        assert model.u_mean.shape == (D, M)
+        assert not [key for key in model.state_dict() if "mean" in key and key not in ("x_mean", "u_mean")]
+        with pytest.raises(ValueError, match="zero mean"):
+            model.mean_weights()
+
+    @pytest.mark.parametrize("name", ["bgplvm", "mrd", "dp_gp_lvm"])
+    def test_the_mean_function_replaces_the_bias(self, name: str, rng: np.random.Generator) -> None:
+        """Only one of the bias and the offset is learned. The bias is then the prior mean of the offset."""
+        counts = rng.poisson(3.0, (N, D)).astype(np.float64)
+        biased = make_svi(name, counts, None, likelihood=PoissonLikelihood())
+        linear = make_svi(name, counts, LinearMean, likelihood=PoissonLikelihood())
+        assert "bias" in dict(biased.named_parameters())
+        assert "bias" not in dict(linear.named_parameters())
+        assert "bias" in dict(linear.named_buffers())
+        torch.testing.assert_close(linear.bias, biased.bias.detach())
+        points = t(rng.standard_normal((3, Q)))
+        torch.testing.assert_close(linear.biased_function_moments(points)[0], linear.bias.unsqueeze(-1).expand(D, 3))
+        assert make_svi(name, counts, LinearMean).bias is None
+
+    @pytest.mark.parametrize("name", ["bgplvm", "mrd", "dp_gp_lvm"])
+    @pytest.mark.parametrize("family", [LinearMean, QuadraticMean])
+    def test_gradients_match_finite_differences(
+        self, name: str, family: type[MeanFunction], y: np.ndarray, rng: np.random.Generator
+    ) -> None:
+        model = make_svi(name, y[:8], family, kernel=ARDMatern52Kernel, num_samples=2)
+        randomise(model, rng)
+        names = [key for key, _ in model.named_parameters()]
+        values = tuple(p.detach().clone().requires_grad_(True) for p in model.parameters())
+
+        def objective(*params: torch.Tensor) -> torch.Tensor:
+            return torch.func.functional_call(model, dict(zip(names, params, strict=True)), ())
+
+        assert torch.autograd.gradcheck(objective, values, fast_mode=True)
+
+    def test_training_with_a_new_mean_function(self, y: np.ndarray) -> None:
+        """A mean function that the package does not know trains in an SVI model with no other change."""
+        model = make_svi("bgplvm", y, QuadraticMean)
+        history = fit(model, 30, 0.05)
+        assert history[-1] < history[0]
+        weights, variances = model.mean_weights()
+        assert weights.shape == variances.shape == (D, 1 + Q)
+        torch.testing.assert_close(
+            model.ard_weights, model.kernel.ard_weights + model.mean_function.hyperparameters["quadratic_variance"]
+        )

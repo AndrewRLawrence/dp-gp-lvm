@@ -11,6 +11,9 @@ For a latent point ``x``, the function value has the Gaussian distribution:
 .. math::
 
     q(f_d \mid x) = N(a^\top m_d,\; k(x, x) - a^\top a + a^\top S_d a), \qquad a = L^{-1} k(X_u, x)
+
+A mean function adds its ``K`` weights to the inducing variables. The vector ``a`` then also has the ``K`` scaled basis
+functions :math:`\phi(x)`. The weights determine the mean function, so :math:`k(x, x) - a^\top a` uses only the kernel.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ import torch
 
 from dp_gp_lvm._numerics import inverse_softplus, positive, solve_lower, transpose
 from dp_gp_lvm.kernels import Kernel
+from dp_gp_lvm.means import MeanFunction
 
 #: The initial value of the diagonal of the Cholesky factor of each ``S_d``. With zero means, q(U) is then the prior.
 INITIAL_SCALE = 1.0
@@ -104,7 +108,12 @@ def sample_points(mean: torch.Tensor, variance: torch.Tensor, base_samples: torc
 
 
 def function_moments(
-    kernel: Kernel, x_u: torch.Tensor, x: torch.Tensor, u_mean: torch.Tensor, u_tril: torch.Tensor
+    kernel: Kernel,
+    x_u: torch.Tensor,
+    x: torch.Tensor,
+    u_mean: torch.Tensor,
+    u_tril: torch.Tensor,
+    mean_function: MeanFunction | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Return the mean and the variance of the function value of each observed dimension at each latent point.
 
@@ -117,9 +126,13 @@ def function_moments(
     x : torch.Tensor
         The latent points, with the shape ``(P, Q)``.
     u_mean : torch.Tensor
-        The means ``m_d`` of the whitened q(U), with the shape ``(D, M)``.
+        The means ``m_d`` of the whitened q(U), with the shape ``(D, M)``, or ``(D, M + K)`` with a mean function.
     u_tril : torch.Tensor
-        The Cholesky factors of the covariances ``S_d`` of the whitened q(U), with the shape ``(D, M, M)``.
+        The Cholesky factors of the covariances ``S_d`` of the whitened q(U), with the shape ``(D, M, M)``, or
+        ``(D, M + K, M + K)`` with a mean function.
+    mean_function : MeanFunction, optional
+        The mean function batch, with the batch size of the kernel and ``K`` basis functions. The default is a zero
+        mean.
 
     Returns
     -------
@@ -128,8 +141,9 @@ def function_moments(
     """
     l_uu = torch.linalg.cholesky(kernel.covariance_matrix(x_u, include_jitter=True))
     a = solve_lower(l_uu, kernel.covariance_matrix(x_u, x))
-    mean = (u_mean.unsqueeze(1) @ a).squeeze(1)
-    projected = transpose(u_tril) @ a
+    features = a if mean_function is None else torch.cat([a, mean_function.scaled_basis(x)], dim=1)
+    mean = (u_mean.unsqueeze(1) @ features).squeeze(1)
+    projected = transpose(u_tril) @ features
     variance = kernel.covariance_diag(x) - (a**2).sum(dim=1) + (projected**2).sum(dim=1)
     return mean, variance
 

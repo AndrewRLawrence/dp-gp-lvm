@@ -7,8 +7,8 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-from dp_gp_lvm import DPGPLVM, MRD, ARDRBFKernel, BayesianGPLVM, MeanFunction, SVIBayesianGPLVM
-from dp_gp_lvm._bound import whiten
+from dp_gp_lvm import DPGPLVM, MRD, BayesianGPLVM, MeanFunction, SVIBayesianGPLVM
+from dp_gp_lvm._bound import CollapsedKernel, inducing_cholesky, whiten
 from dp_gp_lvm._numerics import solve_lower, transpose
 from dp_gp_lvm._numerics import trace as batch_trace
 
@@ -103,7 +103,8 @@ def kernel_columns(
 def matching_svi_bgplvm(model: BayesianGPLVM, y: np.ndarray, **kwargs: object) -> SVIBayesianGPLVM:
     """Make an SVI Bayesian GP-LVM with the q(X), inducing inputs, and hyperparameters of a Bayesian GP-LVM."""
     q, m = model.x_mean.shape[1], model.x_u.shape[0]
-    svi_model = SVIBayesianGPLVM(y, q, m, seed=1, **kwargs)  # ty: ignore[invalid-argument-type]
+    svi_model = SVIBayesianGPLVM(y, q, m, mean_function=model.mean_function_family, seed=1, **kwargs)  # ty: ignore[invalid-argument-type]
+    copy_mean(svi_model.mean_raw, model.mean_raw)
     copy_(svi_model.x_mean, model.x_mean)
     copy_(svi_model.x_covar_raw, model.x_covar_raw)
     copy_(svi_model.x_u, model.x_u)
@@ -115,7 +116,7 @@ def matching_svi_bgplvm(model: BayesianGPLVM, y: np.ndarray, **kwargs: object) -
 
 
 def gaussian_rbf_expected_log_likelihood(
-    kernel: ARDRBFKernel,
+    kernel: CollapsedKernel,
     beta: torch.Tensor,
     x_u: torch.Tensor,
     mean: torch.Tensor,
@@ -134,7 +135,7 @@ def gaussian_rbf_expected_log_likelihood(
     psi_0 = kernel.psi_0(x_u, mean, variance).expand(-1, 1)
     psi_1 = kernel.psi_1(x_u, mean, variance)
     psi_2 = kernel.psi_2(x_u, mean, variance)
-    l_uu = torch.linalg.cholesky(kernel.covariance_matrix(x_u, include_jitter=True))
+    l_uu = inducing_cholesky(kernel, x_u)
     whitened = whiten(l_uu, psi_2)
     projected = solve_lower(l_uu, transpose(psi_1)) @ y.T.unsqueeze(-1)  # (B, M, N) @ (D, N, 1) -> (D, M, 1)
     covariance = u_tril @ transpose(u_tril)
@@ -152,7 +153,7 @@ def gaussian_rbf_expected_log_likelihood(
 
 
 def optimal_inducing_distribution(
-    kernel: ARDRBFKernel,
+    kernel: CollapsedKernel,
     beta: torch.Tensor,
     x_u: torch.Tensor,
     mean: torch.Tensor,
@@ -167,8 +168,8 @@ def optimal_inducing_distribution(
     num_dims = y.shape[1]
     psi_1 = kernel.psi_1(x_u, mean, variance)
     psi_2 = kernel.psi_2(x_u, mean, variance)
-    l_uu = torch.linalg.cholesky(kernel.covariance_matrix(x_u, include_jitter=True))
-    num_inducing = x_u.shape[0]
+    l_uu = inducing_cholesky(kernel, x_u)
+    num_inducing = l_uu.shape[-1]
     beta_b11 = beta.unsqueeze(-1)
     a = beta_b11 * whiten(l_uu, psi_2) + torch.eye(num_inducing, dtype=y.dtype)
     covariance = torch.linalg.inv(a)
