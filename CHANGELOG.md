@@ -63,6 +63,8 @@ This file records the notable changes of each version. The format follows
   synthetic data.
 - `experiments.cmu_dynamics`: interpolation and forecast of a CMU walk with the time prior.
 - [docs/svi-bound.md](docs/svi-bound.md): the SVI lower bound, its relation to the collapsed bound, and the GP prior.
+- [docs/future-work.md](docs/future-work.md): extensions for a later study, for example non-stationary kernels and a
+  better optimisation of the DP groups, with their references.
 - These are the results of `experiments.synthetic --variant two-func --restarts 3 --model-seed 0` (paper Fig. 3:
   `N = 100`, `D = 30`, 1500 steps). The objective of an SVI model is the result of `evaluate()`.
 
@@ -115,10 +117,8 @@ This file records the notable changes of each version. The format follows
   `SVIMRD` with one view give the bound of `SVIBayesianGPLVM`.
 - On the synthetic test data with two groups, `SVIDPGPLVM` with 3 restarts finds the two groups with the RBF kernel
   and with the Matérn 5/2 kernel. It also finds them from counts (`PoissonLikelihood`) and from binary values
-  (`BernoulliLikelihood`) of the same latent functions. If the data does not have sufficient evidence for more
-  groups, the lower bound prefers the simpler model with one group. This is a useful property of the Bayesian model.
-  It also means that data with less information needs more rows or more observed dimensions to show its groups. These
-  are the measured values for data that is not Gaussian:
+  (`BernoulliLikelihood`) of the same latent functions. Data with less information needs more rows or more observed
+  dimensions to show its groups. These are the measured values for data that is not Gaussian:
   - A count or a binary value has less information than a real value with small noise. The data must be larger.
     The tests use 20 observed dimensions in each group, counts with a mean of approximately 30 and 120 points, and
     binary data with 300 points.
@@ -129,10 +129,10 @@ This file records the notable changes of each version. The format follows
     two restarts. The restart with the best lower bound then does not always have the true groups.
 - The argument `warm_up` of `fit` and `fit_restarts`, and the experiment option `--warm-up`: the number of steps at
   the start that do not change the Dirichlet process. The default is 0. Some seeds put all observed dimensions in one
-  group early in the training, also if the two true groups have a much better lower bound. This is a local optimum,
-  not the selection of a simpler model. These are the results of 72 runs of 1500 steps for each length, with the
-  collapsed and the SVI models, two or four true groups, and Gaussian data or counts. A run finds the true groups if
-  its adjusted Rand index is more than 0.85:
+  group early in the training. This is usually a local optimum, not the selection of a simpler model: for each of the
+  24 default runs that stopped with one group, a different run with more groups had a lower objective. The table gives
+  the results of 72 runs of 1500 steps for each length, with the collapsed and the SVI models, two or four true groups,
+  and Gaussian data or counts. A run finds the true groups if its adjusted Rand index is more than 0.85:
 
   | `warm_up` | Runs that find the true groups | Runs with one group |
   |---|---|---|

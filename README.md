@@ -111,10 +111,14 @@ print(restarts.seed, restarts.objectives)  # The seed of that model, and the fin
 
 `fit_restarts` keeps only the best model so far. Thus, not more than two models use memory at the same time.
 
-A result with one group has two possible causes. If the data does not have sufficient evidence for more groups, the
-lower bound prefers the simpler model. But if a restart with more groups has a much lower objective, the run with one
-group stopped in a local optimum. If this occurs for many seeds, add `warm_up=400` for 1500 iterations. The first 400
-steps then do not change the group assignments. Do not use a short warm-up: in the tests, it made the result worse.
+A result with one group is usually a local optimum. In a test on synthetic data with two or four groups, 24 of 139 runs
+stopped with one group. For each of these 24 runs, a different run with more groups had a lower objective. Thus, compare
+the objectives of restarts before you use such a result. If the run with one group has the lowest objective, the data
+does not have sufficient evidence for more groups.
+
+If many seeds stop with one group, add `warm_up=400` for 1500 iterations. The first 400 steps then do not change the
+group assignments. Do not use a short warm-up: in the tests, it made the result worse.
+[docs/future-work.md][future-work] gives ideas for a better method.
 
 ### Sequence data
 
@@ -402,7 +406,7 @@ experiments/      The experiments of the paper and the thesis.
 data/             The data sets of the experiments.
 tests/            The tests and the legacy golden values.
 scripts/          The golden-value generator and the CI scripts.
-docs/             The review of the legacy behaviours, and the derivation of the SVI lower bound.
+docs/             The review of the legacy behaviours, the derivation of the SVI lower bound, and the future work.
 ```
 
 ## Changes from the legacy version
@@ -454,6 +458,7 @@ The code has the [MIT license][license]. The data sets have their own licences. 
 [citation]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/CITATION.cff
 [contributing]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/CONTRIBUTING.md
 [data-readme]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/data/README.md
+[future-work]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/future-work.md
 [legacy-quirks]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/legacy-quirks.md
 [license]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/LICENSE
 [first-port]: https://github.com/AndrewRLawrence/dp-gp-lvm/pull/3
