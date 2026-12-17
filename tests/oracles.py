@@ -208,3 +208,39 @@ def kernel_matrix(name, x0, x1, gamma, alpha=1.0, extra=1.0):
         for j in range(x1.shape[0]):
             k[i, j] = kernel_value(name, x0[i], x1[j], gamma, alpha, extra)
     return k
+
+
+def linear_basis(x):
+    """The basis functions h(x) = (1, x) of a linear mean function, with explicit loops."""
+    n, q = x.shape
+    h = np.zeros((n, q + 1))
+    for i in range(n):
+        h[i, 0] = 1.0
+        for j in range(q):
+            h[i, j + 1] = x[i, j]
+    return h
+
+
+def gaussian_expectation(function, mean, var, num_nodes=40):
+    """E[function(x)] for x ~ N(mean, diag(var)), with a Gauss-Hermite rule on a grid. mean and var are (Q,)."""
+    nodes, weights = np.polynomial.hermite.hermgauss(num_nodes)
+    total = 0.0
+    for index in np.ndindex(*(num_nodes,) * mean.size):
+        point = mean + np.sqrt(2.0 * var) * nodes[list(index)]
+        total = total + np.prod(weights[list(index)]) / np.pi ** (0.5 * mean.size) * function(point)
+    return total
+
+
+def mean_statistics(basis, x_mean, x_var, x_u, gamma, alpha):
+    """The sums over the data of E[h hᵀ] (K, K) and E[k(x_u, x) hᵀ] (M, K), and E[h] of each point (N, K)."""
+
+    def kernel_times_basis(x):
+        k = np.array([alpha * np.exp(-0.5 * np.sum(gamma * (z - x) ** 2)) for z in x_u])
+        return np.outer(k, basis(x[None])[0])
+
+    points = list(zip(x_mean, x_var, strict=True))
+    expected = np.stack([gaussian_expectation(lambda x: basis(x[None])[0], m, v) for m, v in points])
+    product = sum(
+        gaussian_expectation(lambda x: np.outer(basis(x[None])[0], basis(x[None])[0]), m, v) for m, v in points
+    )
+    return expected, product, sum(gaussian_expectation(kernel_times_basis, m, v) for m, v in points)

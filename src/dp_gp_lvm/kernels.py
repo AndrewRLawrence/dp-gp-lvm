@@ -352,6 +352,41 @@ class ARDRBFKernel(ElementaryKernel):
         log_psi_2 += log_scale.unsqueeze(-1)
         return torch.exp(log_psi_2).sum(dim=0).reshape(num_kernels, num_inducing, num_inducing)
 
+    def psi_1_times_input(
+        self, inducing_input: torch.Tensor, latent_mean: torch.Tensor, latent_variance: torch.Tensor
+    ) -> torch.Tensor:
+        r"""Return the expected product of the cross-covariance and the latent input, summed over the data.
+
+        The collapsed lower bound with a linear mean function needs this statistic.
+
+        Parameters
+        ----------
+        inducing_input : torch.Tensor
+            The inducing inputs, with the shape ``(M, Q)``.
+        latent_mean : torch.Tensor
+            The means of q(X), with the shape ``(N, Q)``.
+        latent_variance : torch.Tensor
+            The diagonal variances of q(X), with the shape ``(N, Q)``.
+
+        Returns
+        -------
+        torch.Tensor
+            The statistic ``Σ_n E[k(X_u, x_n) x_nᵀ]``, with the shape ``(B, M, Q)``.
+
+        Notes
+        -----
+        The kernel times the Gaussian q(x_n) is an unnormalised Gaussian. Its integral is the Psi-1 statistic, and its
+        mean is a weighted average of the mean :math:`\mu_{nq}` and the inducing input :math:`z_{mq}`:
+
+        .. math::
+
+            E[k(z_m, x_n) x_{nq}] = \Psi_{1,nm} \, \frac{\mu_{nq} + \gamma_q s_{nq} z_{mq}}{1 + \gamma_q s_{nq}}
+        """
+        psi_1_bmn = transpose(self.psi_1(inducing_input, latent_mean, latent_variance))
+        gamma_s = self.ard_weights.unsqueeze(1) * latent_variance  # (B, N, Q)
+        denominator = gamma_s + 1.0
+        return psi_1_bmn @ (latent_mean / denominator) + (psi_1_bmn @ (gamma_s / denominator)) * inducing_input
+
 
 def _scaled_squared_distance(
     ard_weights: torch.Tensor, input_0: torch.Tensor, input_1: torch.Tensor | None

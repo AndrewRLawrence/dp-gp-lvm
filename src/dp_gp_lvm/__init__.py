@@ -37,6 +37,7 @@ from dp_gp_lvm.likelihoods import (
     PoissonLikelihood,
     StudentTLikelihood,
 )
+from dp_gp_lvm.means import ConstantMean, LinearMean, MeanFunction, PsiMeanFunction
 from dp_gp_lvm.prediction import (
     InputPrediction,
     LatentPrediction,
@@ -68,6 +69,7 @@ __all__ = [
     "BernoulliLikelihood",
     "BetaLikelihood",
     "CombinationKernel",
+    "ConstantMean",
     "DirichletProcess",
     "ElementaryKernel",
     "GPPrior",
@@ -81,12 +83,15 @@ __all__ = [
     "LatentPrediction",
     "LatentPrior",
     "Likelihood",
+    "LinearMean",
+    "MeanFunction",
     "MissingDataBound",
     "MissingDataPrediction",
     "MixedLikelihood",
     "NewDataBound",
     "PoissonLikelihood",
     "ProductKernel",
+    "PsiMeanFunction",
     "Restarts",
     "SVIBayesianGPLVM",
     "SVIModel",
