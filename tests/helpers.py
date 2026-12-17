@@ -44,10 +44,20 @@ def randomise(model: torch.nn.Module, rng: np.random.Generator, scale: float = 0
             parameter.add_(torch.as_tensor(scale * rng.standard_normal(parameter.shape), dtype=parameter.dtype))
 
 
+def copy_mean(target: torch.nn.ParameterDict | None, source: torch.nn.ParameterDict | None) -> None:
+    """Copy the raw weight variances of a mean function. Both models can also have a zero mean."""
+    assert (target is None) == (source is None)
+    if target is not None and source is not None:
+        for name, value in source.items():
+            copy_(target[name], value)
+
+
 def matching_dp_gp_lvm(model: BayesianGPLVM, y: np.ndarray, *, expectation: str = "plug_in") -> DPGPLVM:
     """Make a DP-GP-LVM with T = 1 and the same parameters as a Bayesian GP-LVM."""
     q, m = model.x_mean.shape[1], model.x_u.shape[0]
-    dp_model = DPGPLVM(y, q, m, truncation_level=1, expectation=expectation, seed=1)  # ty: ignore[invalid-argument-type]
+    mean_function = model.mean_function_family
+    dp_model = DPGPLVM(y, q, m, 1, expectation=expectation, mean_function=mean_function, seed=1)  # ty: ignore[invalid-argument-type]
+    copy_mean(dp_model.mean_atoms_raw, model.mean_raw)
     copy_(dp_model.x_mean, model.x_mean)
     copy_(dp_model.x_covar_raw, model.x_covar_raw)
     copy_(dp_model.x_u, model.x_u)
@@ -58,24 +68,33 @@ def matching_dp_gp_lvm(model: BayesianGPLVM, y: np.ndarray, *, expectation: str 
     return dp_model
 
 
-def kernel_columns(model: BayesianGPLVM | MRD | DPGPLVM) -> list[tuple[np.ndarray, np.ndarray, float, float]]:
-    """Return the inducing inputs and the hyperparameters (x_u, gamma, alpha, beta) of each observed dimension."""
+def kernel_columns(
+    model: BayesianGPLVM | MRD | DPGPLVM,
+) -> list[tuple[np.ndarray, np.ndarray, float, float, np.ndarray | None]]:
+    """Return the inducing inputs and the hyperparameters (x_u, gamma, alpha, beta, v) of each observed dimension.
+
+    ``v`` holds the prior variances of the weights of the mean function. It is ``None`` for a zero mean.
+    """
     if isinstance(model, MRD):
         kernels, betas, x_us, dims = model.kernels, model.noise_precision, list(model.x_us), model.view_dims
+        means = model.mean_functions
     elif isinstance(model, BayesianGPLVM):
         kernels, betas, x_us, dims = [model.kernel], [model.noise_precision], [model.x_u], [model.y_train.shape[1]]
+        means = [model.mean_function]
     else:
-        kernel, num_dims = model.kernel, model.y_train.shape[1]
+        kernel, mean, num_dims = model.kernel, model.mean_function, model.y_train.shape[1]
         kernels = [kernel.select(slice(d, d + 1)) for d in range(num_dims)]
+        means = [None if mean is None else mean.select(slice(d, d + 1)) for d in range(num_dims)]
         betas = [model.noise_precision[d : d + 1] for d in range(num_dims)]
         x_us, dims = [model.x_u] * num_dims, [1] * num_dims
     columns = []
-    for kernel, beta, x_u, size in zip(kernels, betas, x_us, dims, strict=True):
+    for kernel, beta, x_u, size, mean in zip(kernels, betas, x_us, dims, means, strict=True):
         values = (
             x_u.detach().numpy(),
             kernel.ard_weights[0].detach().numpy(),
             kernel.signal_variance.detach().item(),
             beta.detach().item(),
+            None if mean is None else mean.weight_variances[0].detach().numpy(),
         )
         columns.extend([values] * size)
     return columns

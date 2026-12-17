@@ -26,7 +26,7 @@ from torch import nn
 
 from dp_gp_lvm._numerics import as_tensor, inverse_softplus, positive
 from dp_gp_lvm.distributions import log_normal_log_pdf
-from dp_gp_lvm.kernels import ARDRBFKernel
+from dp_gp_lvm.kernels import ARDRBFKernel, Kernel
 
 
 class MeanFunction(ABC):
@@ -495,13 +495,58 @@ class LinearMean(PsiMeanFunction):
         return torch.cat([offset, kernel.psi_1_times_input(inducing_input, latent_mean, latent_variance)], dim=-1)
 
 
+def total_ard_weights(kernel: Kernel, mean_function: MeanFunction | None) -> torch.Tensor:
+    """Return the ARD weights of a kernel plus the weights of a mean function.
+
+    A weight is zero only if the function does not depend on that input dimension. This is the rule of
+    :class:`~dp_gp_lvm.SumKernel`, because a mean function adds its covariance to the kernel.
+
+    Parameters
+    ----------
+    kernel : Kernel
+        The kernel batch.
+    mean_function : MeanFunction or None
+        The mean function batch, or ``None`` for a zero mean.
+
+    Returns
+    -------
+    torch.Tensor
+        The ARD weights, with the shape ``(B, Q)``.
+    """
+    return kernel.ard_weights if mean_function is None else kernel.ard_weights + mean_function.ard_weights
+
+
+def check_mean_function[T: MeanFunction](mean_function: T | None) -> T:
+    """Return a mean function, or raise an error for a zero mean.
+
+    Parameters
+    ----------
+    mean_function : MeanFunction or None
+        The mean function of a model.
+
+    Returns
+    -------
+    MeanFunction
+        The same mean function.
+
+    Raises
+    ------
+    ValueError
+        If the model has a zero mean.
+    """
+    if mean_function is None:
+        msg = "The model has a zero mean. To get the weights, give it a mean function, for example LinearMean."
+        raise ValueError(msg)
+    return mean_function
+
+
 def raw_mean_parameters(
-    family: type[MeanFunction],
+    family: type[MeanFunction] | None,
     num_input_dims: int,
     batch: int,
     dtype: torch.dtype,
     device: torch.device | str | None,
-) -> nn.ParameterDict:
+) -> nn.ParameterDict | None:
     """Return the raw weight variances of the mean function of the mapping from the latent space to the data.
 
     Each variance starts at ``1 / Q``. With the N(0, 1) prior on the latent space, the sum of the slopes then has a
@@ -509,8 +554,8 @@ def raw_mean_parameters(
 
     Parameters
     ----------
-    family : type of MeanFunction
-        The mean function family.
+    family : type of MeanFunction or None
+        The mean function family, or ``None`` for a zero mean.
     num_input_dims : int
         The number of latent dimensions ``Q``.
     batch : int
@@ -522,9 +567,11 @@ def raw_mean_parameters(
 
     Returns
     -------
-    torch.nn.ParameterDict
-        One raw parameter with the shape ``(batch, K)`` for each hyperparameter.
+    torch.nn.ParameterDict or None
+        One raw parameter with the shape ``(batch, K)`` for each hyperparameter, or ``None`` for a zero mean.
     """
+    if family is None:
+        return None
     parameters = nn.ParameterDict()
     for name, shape in family.hyperparameter_shapes(num_input_dims).items():
         raw = inverse_softplus(1.0 / num_input_dims, (batch, *shape))

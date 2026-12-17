@@ -16,7 +16,17 @@ import torch
 from torch import nn
 
 from dp_gp_lvm._base import DEFAULT_INDUCING_POINTS, DEFAULT_LATENT_DIMS, LatentVariableModel, check_positive_int
-from dp_gp_lvm._bound import cholesky_a, collapsed_factors, predictive_variance, whiten
+from dp_gp_lvm._bound import (
+    CollapsedKernel,
+    check_psi_mean,
+    cholesky_a,
+    collapsed_factors,
+    inducing_cholesky,
+    predictive_variance,
+    whiten,
+    whitened_posterior,
+    with_mean,
+)
 from dp_gp_lvm._numerics import (
     DTYPE,
     ArrayInput,
@@ -30,6 +40,14 @@ from dp_gp_lvm.dirichlet_process import DEFAULT_ALPHA_PRIOR, DEFAULT_TRUNCATION_
 from dp_gp_lvm.distributions import log_normal_log_pdf
 from dp_gp_lvm.kernels import ARDRBFKernel
 from dp_gp_lvm.latent_priors import JointLatents, LatentPrior
+from dp_gp_lvm.means import (
+    PsiMeanFunction,
+    check_mean_function,
+    positive_mean_parameters,
+    raw_mean_parameters,
+    total_ard_weights,
+    weight_moments,
+)
 from dp_gp_lvm.optim import OptimiserName
 from dp_gp_lvm.prediction import (
     InputPrediction,
@@ -51,7 +69,7 @@ type Expectation = Literal["plug_in", "mixture"]
 class _State:
     """The training quantities that the objective, the test bounds, and the predictions use."""
 
-    kernel: ARDRBFKernel
+    kernel: CollapsedKernel
     beta: torch.Tensor
     beta_d11: torch.Tensor
     psi_0: torch.Tensor
@@ -137,6 +155,12 @@ class DPGPLVM(LatentVariableModel):
     latent_prior : LatentPrior, optional
         The prior on the latent space. The default is the standard normal prior. Use a
         :class:`~dp_gp_lvm.GPPrior` for sequence data.
+    mean_function : type of PsiMeanFunction, optional
+        The mean function of the mapping from the latent space to the data: :class:`~dp_gp_lvm.LinearMean` or
+        :class:`~dp_gp_lvm.ConstantMean`. The model integrates its weights out. The default is a zero mean.
+        Each DP atom holds one set of prior variances of the weights. Each observed dimension has its own weights, so
+        the dimensions of one group can have slopes with different signs and sizes. A linear mean can make it more
+        difficult to find the groups. See ``docs/mean-functions.md`` in the repository.
     seed : int, optional
         The seed of the random generator for the initial values.
     dtype : torch.dtype, default torch.float64
@@ -161,6 +185,7 @@ class DPGPLVM(LatentVariableModel):
         *,
         expectation: Expectation = "plug_in",
         latent_prior: LatentPrior | None = None,
+        mean_function: type[PsiMeanFunction] | None = None,
         seed: int | None = None,
         dtype: torch.dtype = DTYPE,
         device: torch.device | str | None = None,
@@ -179,6 +204,7 @@ class DPGPLVM(LatentVariableModel):
         if expectation not in ("plug_in", "mixture"):
             msg = f"The expectation must be 'plug_in' or 'mixture'. The value is {expectation!r}."
             raise ValueError(msg)
+        check_psi_mean(mean_function)
         rng = np.random.default_rng(seed)
         super().__init__(
             y_np,
@@ -201,6 +227,8 @@ class DPGPLVM(LatentVariableModel):
         )
         self.sig_var_atoms_raw = nn.Parameter(self._tensor(inverse_softplus(INITIAL_ATOM, (truncation_level, 1))))
         self.beta_atoms_raw = nn.Parameter(self._tensor(inverse_softplus(INITIAL_ATOM, (truncation_level, 1))))
+        self.mean_function_family = mean_function
+        self.mean_atoms_raw = raw_mean_parameters(mean_function, num_latent_dims, truncation_level, dtype, device)
 
     @property
     def assignments(self) -> torch.Tensor:
@@ -226,9 +254,25 @@ class DPGPLVM(LatentVariableModel):
         return ARDRBFKernel(phi @ gamma_atoms, phi @ sig_var_atoms)
 
     @property
+    def mean_atoms(self) -> dict[str, torch.Tensor]:
+        """The weight variances of the mean function of each DP atom, each with the shape ``(T, K)``."""
+        return positive_mean_parameters(self.mean_atoms_raw)
+
+    @property
+    def mean_function(self) -> PsiMeanFunction | None:
+        """The mean function batch, or ``None`` for a zero mean. The batch is that of :attr:`kernel`."""
+        if self.mean_function_family is None:
+            return None
+        atoms = self.mean_atoms
+        if self.expectation == "mixture":
+            return self.mean_function_family.build(atoms)
+        phi = self.assignments
+        return self.mean_function_family.build({name: phi @ atom for name, atom in atoms.items()})
+
+    @property
     def ard_weights(self) -> torch.Tensor:
-        """The ARD weights of the kernel batch, with the shape ``(D, Q)`` or ``(T, Q)``."""
-        return self.kernel.ard_weights
+        """The ARD weights, with the shape ``(D, Q)`` or ``(T, Q)``. They include the weights of the mean function."""
+        return total_ard_weights(self.kernel, self.mean_function)
 
     @property
     def signal_variance(self) -> torch.Tensor:
@@ -255,18 +299,21 @@ class DPGPLVM(LatentVariableModel):
             The log density as a scalar.
         """
         gamma_atoms, sig_var_atoms, beta_atoms = self.dp_atoms
-        return (
+        prior = (
             log_normal_log_pdf(gamma_atoms).sum()
             + log_normal_log_pdf(sig_var_atoms).sum()
             + log_normal_log_pdf(beta_atoms).sum()
         )
+        for atoms in self.mean_atoms.values():
+            prior = prior + log_normal_log_pdf(atoms).sum()
+        return prior
 
     def _state(self, latents: JointLatents | None = None) -> _State:
         """Return the plug-in training quantities (kernel batch ``D``).
 
         A coupled ``latents`` gives the training marginals of q(X, X*).
         """
-        kernel = self.kernel
+        kernel = with_mean(self.kernel, self.mean_function)
         coupled = latents is not None and latents.coupled
         mean = latents.train_mean if latents is not None and coupled else self.latent_mean
         var = latents.train_variance if latents is not None and coupled else self.latent_variance
@@ -275,7 +322,7 @@ class DPGPLVM(LatentVariableModel):
         psi_0 = kernel.psi_0(self.x_u, mean, var)
         psi_1 = kernel.psi_1(self.x_u, mean, var)
         psi_2 = kernel.psi_2(self.x_u, mean, var)
-        l_uu = torch.linalg.cholesky(kernel.covariance_matrix(self.x_u, include_jitter=True))
+        l_uu = inducing_cholesky(kernel, self.x_u)
         whitened, l_a, c = collapsed_factors(beta_d11, l_uu, psi_1, psi_2)
         f_hat = _free_energy(beta, l_a, whitened, psi_0, c, self.y_train)
         return _State(kernel, beta, beta_d11, psi_0, psi_1, psi_2, l_uu, whitened, l_a, c, f_hat)
@@ -285,14 +332,14 @@ class DPGPLVM(LatentVariableModel):
         y = self.y_train
         num_samples, num_dims = y.shape
         phi_td = self.assignments.T
-        kernel = self.kernel
+        kernel = with_mean(self.kernel, self.mean_function)
         mean, var = self.latent_mean, self.latent_variance
         beta_atoms = self.noise_precision
         beta_t11 = beta_atoms.unsqueeze(-1)
         psi_0 = kernel.psi_0(self.x_u, mean, var)
         psi_1 = kernel.psi_1(self.x_u, mean, var)
         psi_2 = kernel.psi_2(self.x_u, mean, var)
-        l_uu = torch.linalg.cholesky(kernel.covariance_matrix(self.x_u, include_jitter=True))
+        l_uu = inducing_cholesky(kernel, self.x_u)
         whitened = whiten(l_uu, psi_2)
         trace_whitened = torch.diagonal(whitened, dim1=-2, dim2=-1).sum(dim=-1, keepdim=True)
         l_a = cholesky_a(beta_t11, whitened)
@@ -349,6 +396,22 @@ class DPGPLVM(LatentVariableModel):
         if self.expectation != "plug_in":
             msg = "Prediction is available only for expectation='plug_in'. The legacy code had no working version."
             raise NotImplementedError(msg)
+
+    def mean_weights(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return the posterior distribution of the weights of the mean function for each observed dimension.
+
+        Returns
+        -------
+        tuple of torch.Tensor
+            The means and the variances of the weights, each with the shape ``(D, K)``. The order of the weights is
+            the order of the basis functions: for :class:`~dp_gp_lvm.LinearMean`, the offset and then the slopes.
+        """
+        self._check_plug_in()
+        mean_function = check_mean_function(self.mean_function)
+        with torch.no_grad():
+            state = self._state()
+            mean, variance = whitened_posterior(state.beta_d11, state.l_a, state.c, self.y_train.T.unsqueeze(-1))
+            return weight_moments(mean_function, mean.squeeze(-1), variance)
 
     def new_data_bound(
         self,
