@@ -67,7 +67,7 @@ def known_latents_model(y: np.ndarray, rng: np.random.Generator, mean_function: 
     return model
 
 
-def dense_values(model: DPGPLVM, d: int) -> tuple[np.ndarray, float, float, np.ndarray]:
+def dense_values(model: DPGPLVM | BayesianGPLVM, d: int) -> tuple[np.ndarray, float, float, np.ndarray]:
     """The ARD weights, the signal variance, the noise precision, and the weight variances of one dimension."""
     assert model.mean_function is not None
     return (
@@ -182,6 +182,29 @@ class TestCollapsedModels:
     def test_a_mean_function_without_psi_statistics_raises(self, name: str, y: np.ndarray) -> None:
         with pytest.raises(TypeError, match="QuadraticMean has no psi statistics"):
             make_collapsed(name, y, QuadraticMean)  # ty: ignore[invalid-argument-type]
+
+
+@with_each_mean
+def test_the_bound_is_not_below_the_bound_of_the_function_values(
+    y: np.ndarray, rng: np.random.Generator, mean_function: type[PsiMeanFunction]
+) -> None:
+    """The inducing variables ``u = {g(X_u), w}`` determine ``f(X_u) = T u``. Thus, they can only make the bound better.
+
+    The bound that uses ``f(X_u)`` has the statistics ``Ψ1 Tᵀ`` and ``T Ψ2 Tᵀ`` and the covariance ``T K_uu Tᵀ``.
+    """
+    model = BayesianGPLVM(y, Q, M, mean_function=mean_function, seed=0)
+    randomise(model, rng)
+    gamma, alpha, beta, v = dense_values(model, 0)
+    latents = model.latent_mean.detach().numpy(), model.latent_variance.detach().numpy()
+    x_u = model.x_u.detach().numpy()
+    k_uu, psi_0, psi_1, psi_2 = oracles.statistics(*latents, x_u, gamma, alpha, v)
+    transform = np.hstack([np.eye(M), oracles.linear_basis(x_u)[:, : len(v)]])
+    function_values = oracles.free_energy_of_statistics(
+        y, beta, transform @ k_uu @ transform.T, psi_0, psi_1 @ transform.T, transform @ psi_2 @ transform.T
+    )
+    bound = float((model.elbo() + model.kl_divergence()).detach())
+    np.testing.assert_allclose(bound, oracles.free_energy(y, *latents, x_u, gamma, alpha, beta, v), rtol=1e-8)
+    assert bound > function_values
 
 
 class TestSpecialCases:

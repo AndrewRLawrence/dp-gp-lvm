@@ -95,9 +95,13 @@ def statistics(x_mean, x_var, x_u, gamma, alpha, v=None):
 
 
 def free_energy(y, x_mean, x_var, x_u, gamma, alpha, beta, v=None):
+    """The free energy F of one kernel, with or without a mean function."""
+    return free_energy_of_statistics(y, beta, *statistics(x_mean, x_var, x_u, gamma, alpha, v))
+
+
+def free_energy_of_statistics(y, beta, k_uu, p0, p1, p2):
     """The free energy F of supplemental eq. 14, with explicit inverses and determinants."""
     n, d = y.shape
-    k_uu, p0, p1, p2 = statistics(x_mean, x_var, x_u, gamma, alpha, v)
     w = beta * np.eye(n) - beta**2 * p1 @ np.linalg.inv(beta * p2 + k_uu) @ p1.T
     yy_t = y @ y.T
     return (
