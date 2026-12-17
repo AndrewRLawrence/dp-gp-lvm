@@ -10,22 +10,26 @@ import pytest
 import torch
 from helpers import copy_, kernel_columns, randomise
 from torch import nn
-from torch.distributions import MultivariateNormal, kl_divergence
+from torch.distributions import MultivariateNormal, Normal, kl_divergence
 
 from dp_gp_lvm import (
     DPGPLVM,
     MRD,
+    SVIDPGPLVM,
     ARDMatern32Kernel,
     ARDPeriodicKernel,
     ARDRBFKernel,
     BayesianGPLVM,
     GPPrior,
+    JointLatents,
     StandardNormalPrior,
+    SumKernel,
+    SVIBayesianGPLVM,
     fit,
 )
 from dp_gp_lvm._numerics import positive
 from dp_gp_lvm.distributions import kl_standard_normal
-from dp_gp_lvm.prediction import TestLatents, ViewsInputPrediction, ViewsMissingDataBound
+from dp_gp_lvm.prediction import TestLatents, ViewsInputPrediction, ViewsMissingDataBound, frozen, optimise_test_latents
 
 N, N_TEST, Q, D, M = 12, 4, 2, 5, 4
 
@@ -229,6 +233,68 @@ class TestGPPrior:
 
         assert torch.autograd.gradcheck(evaluate, (free_mean, free_raw, *values))
 
+    def test_gaussian_likelihood_gives_exact_gp_regression(self, times: np.ndarray, rng: np.random.Generator) -> None:
+        """With Gaussian observations of x(t), the best q(X) is the GP posterior, and the bound is the evidence."""
+        prior = GPPrior(times, ARDMatern32Kernel)
+        k = prior._train_covariance().detach()
+        targets = t(rng.standard_normal((N, Q)))
+        precision = torch.full((N, Q), 4.0, dtype=torch.float64)
+        noisy = k + 0.25 * torch.eye(N, dtype=torch.float64)
+        # The optimum of Damianou et al. (2016), eq. (34): Λ = -2 ∂F/∂S = β, and μ̄ = ∂F/∂μ = β (targets - μ).
+        free_mean = torch.linalg.solve(noisy, targets)
+        mean, variance = prior.mean(free_mean), prior.variance(precision)
+        torch.testing.assert_close(free_mean, precision * (targets - mean))
+        expected_log_likelihood = (
+            Normal(mean, precision**-0.5).log_prob(targets).sum() - 0.5 * (precision * variance).sum()
+        )
+        evidence = MultivariateNormal(torch.zeros(N, dtype=torch.float64), covariance_matrix=noisy)
+        bound = expected_log_likelihood - prior.kl(free_mean, precision)
+        torch.testing.assert_close(bound, evidence.log_prob(targets.T).sum())
+
+    def test_gradients_match_the_paper(self, y: np.ndarray, times: np.ndarray, rng: np.random.Generator) -> None:
+        """The gradients of the bound match Damianou et al. (2016), appendix C.1, for each latent dimension."""
+        model = BayesianGPLVM(y, Q, M, latent_prior=GPPrior(times, ARDMatern32Kernel), seed=0)
+        randomise(model, rng)
+        free_mean = model.x_mean.detach().clone().requires_grad_(True)
+        free_variance = positive(model.x_covar_raw).detach().clone().requires_grad_(True)
+        prior = model.latent_prior
+        mean, variance = prior.mean(free_mean), prior.variance(free_variance)
+        joint = JointLatents(mean, variance, mean, variance, prior.kl(free_mean, free_variance), coupled=True)
+        f_hat = model._state(joint).f_hat
+        mean_gradient, variance_gradient = torch.autograd.grad(f_hat, (mean, variance), retain_graph=True)
+        actual = torch.autograd.grad(f_hat - joint.kl, (free_mean, free_variance))
+        k = model.latent_prior._train_covariance().detach()  # ty: ignore[not-callable]
+        torch.testing.assert_close(actual[0], k @ (mean_gradient - free_mean.detach()), rtol=1e-8, atol=1e-8)
+        for q in range(Q):
+            covariance = torch.linalg.inv(torch.linalg.inv(k) + torch.diag(free_variance[:, q].detach()))
+            expected = -(covariance**2) @ (variance_gradient[:, q] + 0.5 * free_variance[:, q].detach())
+            torch.testing.assert_close(actual[1][:, q], expected, rtol=1e-6, atol=1e-8)
+
+    def test_a_free_variance_can_be_zero(self, times: np.ndarray, free: tuple[torch.Tensor, torch.Tensor]) -> None:
+        """With Λ = 0, the variance is the prior variance, and the gradient is finite."""
+        prior = GPPrior(times)
+        raw = torch.full((N, Q), -1000.0, dtype=torch.float64, requires_grad=True)
+        variance = prior.variance(positive(raw))
+        torch.testing.assert_close(variance, torch.ones(N, Q, dtype=torch.float64))
+        (variance.sum() + prior.kl(free[0], positive(raw))).backward()
+        assert raw.grad is not None
+        assert bool(torch.isfinite(raw.grad).all())
+
+    def test_initial_values_are_a_gp_regression(self, times: np.ndarray, rng: np.random.Generator) -> None:
+        prior = GPPrior(times, ARDMatern32Kernel)
+        targets = t(rng.standard_normal((N, Q)))
+        free_mean, free_variance = prior.initial_free_mean(targets), prior.initial_free_variance(0.5)
+        k = prior._train_covariance().detach()
+        gain = k @ torch.linalg.inv(k + torch.eye(N, dtype=torch.float64) / free_variance)
+        torch.testing.assert_close(prior.mean(free_mean), gain @ targets)
+        variance = prior.variance(torch.full((N, Q), free_variance, dtype=torch.float64))
+        torch.testing.assert_close(variance[:, 0], torch.diagonal(k - gain @ k))
+        # The quadratic term of the first KL divergence has a limit, also for targets that are not smooth.
+        smooth = GPPrior(times, initial={"ard_weights": 0.1})
+        free_mean = smooth.initial_free_mean(targets)
+        quadratic = (free_mean * smooth.mean(free_mean)).sum()
+        assert float(quadratic.detach()) <= 0.25 * free_variance * float((targets**2).sum())
+
     def test_hyperparameters(self, times: np.ndarray) -> None:
         prior = GPPrior(times)
         assert [name for name, _ in prior.named_parameters()] == ["kernel_raw.ard_weights"]
@@ -249,6 +315,28 @@ class TestGPPrior:
             periodic.kernel.hyperparameters["signal_variance"], torch.full((1, 1), 2.0, dtype=torch.float64)
         )
 
+    def test_initial_values_of_a_periodic_kernel(self) -> None:
+        frames = np.arange(41)
+        kernel = SumKernel.of(ARDPeriodicKernel, ARDRBFKernel)
+        values = GPPrior(frames, kernel).kernel.hyperparameters
+        expected = {"k0_period": 20.0, "k0_ard_weights": 1.0, "k1_ard_weights": 1.0 / 16.0}
+        for name, value in expected.items():
+            torch.testing.assert_close(values[name], torch.full((1, 1), value, dtype=torch.float64))
+        # With a period of 1, the covariance of integer inputs is one for all pairs of points.
+        assert int(torch.linalg.matrix_rank(GPPrior(frames, ARDPeriodicKernel)._train_covariance().detach())) > 5
+
+    def test_hyperparameters_of_a_combination(self, times: np.ndarray) -> None:
+        kernel = SumKernel.of(ARDPeriodicKernel, ARDRBFKernel)
+        names = {f"k0_{name}" for name in ("ard_weights", "signal_variance", "period")}
+        names |= {f"k1_{name}" for name in ("ard_weights", "signal_variance")}
+        # The default learns all hyperparameters of a combination.
+        assert set(GPPrior(times, kernel).kernel_raw) == names
+        # With fixed signal variances, the prior variance is their sum.
+        variances = {"k0_signal_variance": 0.75, "k1_signal_variance": 0.25}
+        prior = GPPrior(times, kernel, initial=variances, fixed=variances)
+        assert set(prior.kernel_raw) == names - set(variances)
+        torch.testing.assert_close(torch.diagonal(prior._train_covariance()), torch.ones(N, dtype=torch.float64))
+
     def test_inputs_with_more_dimensions_and_constant_inputs(self, rng: np.random.Generator) -> None:
         inputs = np.stack([np.linspace(0.0, 2.0, N), np.ones(N)], axis=1)
         prior = GPPrior(inputs)
@@ -265,6 +353,8 @@ class TestGPPrior:
             GPPrior(times, sequence_ids=np.zeros(N + 1))
         with pytest.raises(ValueError, match="no hyperparameters"):
             GPPrior(times, initial={"period": 1.0})
+        with pytest.raises(ValueError, match=r"no hyperparameters with the names \['period'\]"):
+            GPPrior(times, fixed=("signal_variance", "period"))
         with pytest.raises(ValueError, match="positive"):
             GPPrior(times, initial={"ard_weights": -1.0})
         prior = GPPrior(times)
@@ -348,10 +438,10 @@ def test_model_objective_uses_the_gp_kl(name: str, y: np.ndarray, times: np.ndar
     torch.testing.assert_close(model.objective(), expected, rtol=1e-9, atol=1e-7)
 
 
-def test_initial_latent_means_are_near_the_pca_values(y: np.ndarray, times: np.ndarray) -> None:
+def test_initial_latent_means_follow_the_pca_values(y: np.ndarray, times: np.ndarray) -> None:
     model = BayesianGPLVM(y, Q, M, latent_prior=GPPrior(times), seed=0)
-    initial = torch.as_tensor(model.x_init)
-    assert float((model.latent_mean.detach() - initial).abs().max()) < 0.2
+    for q in range(Q):
+        assert np.corrcoef(model.latent_mean.detach()[:, q], model.x_init[:, q])[0, 1] > 0.95
     torch.testing.assert_close(positive(model.x_covar_raw), torch.ones(N, Q, dtype=torch.float64))
     assert [name for name, _ in model.named_parameters() if name.startswith("latent_prior")] == [
         "latent_prior.kernel_raw.ard_weights"
@@ -544,6 +634,83 @@ def test_prediction_with_a_gp_prior_fits_the_test_latents(
     assert (new.latent_variance > 0.0).all()
     for key, value in model.state_dict().items():
         torch.testing.assert_close(value, before[key])
+
+
+@pytest.mark.parametrize("name", MODELS)
+def test_joint_latents_take_the_free_parameters_of_all_points(
+    name: str,
+    times: np.ndarray,
+    test_times: np.ndarray,
+    trained: Callable[[str], tuple[Model, GPPrior]],
+    test_latents: TestLatents,
+    rng: np.random.Generator,
+) -> None:
+    model, prior = trained(name)
+    # With a copy of the free parameters of the model, the result does not change.
+    free_mean = torch.cat([model.x_mean, test_latents.mean]).detach()
+    free_variance = torch.cat([positive(model.x_covar_raw), test_latents.variance]).detach()
+    expected = model.joint_latents(test_latents.mean, test_latents.variance, test_times)
+    actual = model.joint_latents(free_mean, free_variance, test_times)
+    for field in ("train_mean", "train_variance", "test_mean", "test_variance", "kl"):
+        torch.testing.assert_close(getattr(actual, field), getattr(expected, field))
+    # With other free parameters, q(X, X*) is q(X) of a prior that has all inputs.
+    free_mean = t(rng.standard_normal((N + N_TEST, Q)))
+    free_variance = t(np.exp(rng.standard_normal((N + N_TEST, Q))))
+    every = GPPrior(np.concatenate([times, test_times]), ARDMatern32Kernel)
+    every.load_state_dict(prior.state_dict() | {"inputs": every.inputs})
+    joint = model.joint_latents(free_mean, free_variance, test_times)
+    torch.testing.assert_close(torch.cat([joint.train_mean, joint.test_mean]), every.mean(free_mean))
+    torch.testing.assert_close(torch.cat([joint.train_variance, joint.test_variance]), every.variance(free_variance))
+    torch.testing.assert_close(joint.kl, every.kl(free_mean, free_variance))
+
+
+@pytest.mark.parametrize("name", [*MODELS, "svi_bgplvm", "svi_dp_gp_lvm"])
+def test_prediction_with_a_gp_prior_fits_the_training_points_too(name: str, y: np.ndarray, times: np.ndarray) -> None:
+    """The fit changes the free parameters of all points (Damianou et al. 2016, appendix D.1), but not the model."""
+    prior = GPPrior(times, ARDMatern32Kernel)
+    model: Model | SVIBayesianGPLVM | SVIDPGPLVM
+    if name == "svi_bgplvm":
+        model = SVIBayesianGPLVM(y, Q, M, latent_prior=prior, seed=0)
+    elif name == "svi_dp_gp_lvm":
+        model = SVIDPGPLVM(y, Q, M, 3, latent_prior=prior, seed=0)
+    else:
+        model = build(name, y, prior)
+    fit(model, 60, 0.05)
+    before = {key: value.clone() for key, value in model.state_dict().items()}
+    latents = model.initial_test_latents(torch.zeros(N_TEST, Q, dtype=torch.float64))
+    assert latents.free_mean.shape == latents.free_variance.shape == (N + N_TEST, Q)
+    torch.testing.assert_close(latents.free_mean[:N], model.x_mean)
+    torch.testing.assert_close(latents.free_variance[:N], positive(model.x_covar_raw))
+    torch.testing.assert_close(latents.free_variance[N:], torch.ones(N_TEST, Q, dtype=torch.float64))
+
+    test_times = times[:N_TEST] + 0.1
+    y_test = y[:N_TEST, :2]
+    observed = [y_test] if name == "mrd" else y_test
+    joint = model.predict_missing_data(observed, iterations=200, test_inputs=test_times)  # ty: ignore[invalid-argument-type]
+    for key, value in model.state_dict().items():
+        torch.testing.assert_close(value, before[key])
+    if not isinstance(model, BayesianGPLVM | DPGPLVM):
+        assert joint.history[-1] > joint.history[0]
+        return
+    # A fit of the test points only gives a lower bound that is not better.
+    only_test = TestLatents(torch.zeros(N_TEST, Q, dtype=torch.float64))
+    with frozen(model):
+        optimise_test_latents(
+            lambda m, v: model._missing_bound(t(y_test), m, v, test_times)[2],
+            only_test,
+            iterations=200,
+            learning_rate=0.05,
+        )
+    with torch.no_grad():
+        bound = model.missing_data_bound(y_test, only_test.mean, only_test.variance, test_inputs=test_times)
+    assert float(joint.bound.lower_bound) > float(bound.lower_bound)
+
+
+def test_initial_test_latents_of_the_standard_prior_have_no_training_points(y: np.ndarray) -> None:
+    model = BayesianGPLVM(y, Q, M, seed=0)
+    latents = model.initial_test_latents(torch.zeros(N_TEST, Q, dtype=torch.float64))
+    assert len(list(latents.parameters())) == 2
+    assert latents.free_mean.shape == latents.free_variance.shape == (N_TEST, Q)
 
 
 def test_prediction_inputs_must_fit_the_prior(y: np.ndarray, times: np.ndarray, test_times: np.ndarray) -> None:

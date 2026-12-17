@@ -54,7 +54,6 @@ from dp_gp_lvm.prediction import (
     MissingDataBound,
     MissingDataPrediction,
     NewDataBound,
-    TestLatents,
     ViewsInputPrediction,
     ViewsMissingDataBound,
     frozen,
@@ -650,7 +649,7 @@ class SVIModel(LatentVariableModel):
         def bound(mean: torch.Tensor, variance: torch.Tensor) -> tuple[torch.Tensor, JointLatents]:
             return self._test_bound(y_test, mean, variance, test_samples, train_samples, test_inputs, test_sequence_ids)
 
-        latents = TestLatents(self.initial_test_free_mean(y_test))
+        latents = self.initial_test_latents(self.initial_test_free_mean(y_test))
         with frozen(self):
             history = optimise_test_latents(
                 lambda mean, variance: bound(mean, variance)[0],
@@ -660,7 +659,7 @@ class SVIModel(LatentVariableModel):
                 optimiser=optimiser,
             )
         with torch.no_grad():
-            terms, joint = bound(latents.mean, latents.variance)
+            terms, joint = bound(latents.free_mean, latents.free_variance)
             kl_u = whitened_kl(self.u_mean, self.u_tril)
             training_term = self.data_term(self.y_train, self.latent_mean, self.latent_variance, train_samples)
             lower_bound = terms - kl_u if joint.coupled else terms - kl_u + training_term

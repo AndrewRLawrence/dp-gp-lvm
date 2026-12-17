@@ -128,14 +128,17 @@ class LatentVariableModel(nn.Module):
     ) -> JointLatents:
         """Return q(X, X*) of the training points and some test points.
 
+        With a :class:`~dp_gp_lvm.GPPrior`, the free parameters can have ``N + N*`` rows. The first ``N`` rows then
+        replace the free parameters of the training points in the model.
+
         Parameters
         ----------
         test_mean : torch.Tensor
-            The free means of the test points, with the shape ``(N*, Q)``. With the standard normal prior, they are
-            the means of q(X*).
+            The free means of the test points, with the shape ``(N*, Q)``, or of all points, with the shape
+            ``(N + N*, Q)``. With the standard normal prior, they are the means of q(X*).
         test_variance : torch.Tensor
-            The positive free variances of the test points, with the shape ``(N*, Q)``. With the standard normal
-            prior, they are the variances of q(X*).
+            The positive free variances, with the shape of ``test_mean``. With the standard normal prior, they are
+            the variances of q(X*).
         test_inputs : array_like, optional
             The inputs of the test points. Give them only if the prior is a :class:`~dp_gp_lvm.GPPrior`.
         test_sequence_ids : array_like, optional
@@ -146,9 +149,34 @@ class LatentVariableModel(nn.Module):
         JointLatents
             The marginals of the training and the test points, and the KL divergence to the joint prior.
         """
-        return self.latent_prior.joint(
-            self.x_mean, positive(self.x_covar_raw), test_mean, test_variance, test_inputs, test_sequence_ids
-        )
+        mean, variance = self.x_mean, positive(self.x_covar_raw)
+        num_train = mean.shape[0]
+        if self.latent_prior.coupled and test_inputs is not None:
+            num_test = self._tensor(test_inputs).shape[0]
+            if test_mean.shape[0] == num_train + num_test:
+                mean, test_mean = test_mean.split([num_train, num_test])
+                variance, test_variance = test_variance.split([num_train, num_test])
+        return self.latent_prior.joint(mean, variance, test_mean, test_variance, test_inputs, test_sequence_ids)
+
+    def initial_test_latents(self, test_mean: torch.Tensor) -> TestLatents:
+        """Return the free parameters that a fit of test data changes, at their initial values.
+
+        With a prior that couples the points, they include a copy of the free parameters of the training points
+        (Damianou et al. 2016, section 4.2 and appendix D.1).
+
+        Parameters
+        ----------
+        test_mean : torch.Tensor
+            The initial free means of the test points, with the shape ``(N*, Q)``.
+
+        Returns
+        -------
+        TestLatents
+            The initial free parameters of q(X*), or of q(X, X*).
+        """
+        if not self.latent_prior.coupled:
+            return TestLatents(test_mean)
+        return TestLatents(test_mean, self.x_mean, self.x_covar_raw)
 
     def predict_latents_from_inputs(
         self, test_inputs: ArrayInput, test_sequence_ids: ArrayInput | None = None
@@ -212,10 +240,13 @@ class LatentVariableModel(nn.Module):
     ) -> tuple[TestLatents, list[float]]:
         """Initialise q(X*) and maximise a lower bound with respect to it. The model parameters do not change.
 
+        With a prior that couples the points, the fit maximises the lower bound with respect to q(X, X*). It changes
+        a copy of the free parameters of the training points.
+
         Parameters
         ----------
         lower_bound : callable
-            A function of the q(X*) means and variances that returns the lower bound as a scalar.
+            A function of the free means and the free variances that returns the lower bound as a scalar.
         y_reference : torch.Tensor
             The training data in the same dimensions as ``y_test``, for the nearest-neighbour initialisation.
         y_test : torch.Tensor
@@ -232,9 +263,9 @@ class LatentVariableModel(nn.Module):
         Returns
         -------
         tuple of TestLatents and list of float
-            The optimised q(X*) and the lower bound before each step.
+            The optimised free parameters and the lower bound before each step.
         """
-        latents = TestLatents(self.initial_test_mean(y_reference, y_test, use_pca=use_pca))
+        latents = self.initial_test_latents(self.initial_test_mean(y_reference, y_test, use_pca=use_pca))
         with frozen(self):
             history = optimise_test_latents(
                 lower_bound, latents, iterations=iterations, learning_rate=learning_rate, optimiser=optimiser
@@ -252,7 +283,7 @@ class LatentVariableModel(nn.Module):
         Parameters
         ----------
         latents : TestLatents
-            The free parameters of q(X*).
+            The free parameters of q(X*), or of q(X, X*).
         test_inputs : array_like, optional
             The inputs of the test points. Give them only if the prior is a :class:`~dp_gp_lvm.GPPrior`.
         test_sequence_ids : array_like, optional
@@ -263,7 +294,7 @@ class LatentVariableModel(nn.Module):
         tuple of torch.Tensor
             The marginal means and variances, each with the shape ``(N*, Q)``.
         """
-        joint = self.joint_latents(latents.mean, latents.variance, test_inputs, test_sequence_ids)
+        joint = self.joint_latents(latents.free_mean, latents.free_variance, test_inputs, test_sequence_ids)
         return joint.test_mean.detach(), joint.test_variance.detach()
 
     def objective(self) -> torch.Tensor:

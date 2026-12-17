@@ -149,6 +149,9 @@ paper. Each latent dimension is a GP on an observed input `t`, for example the t
 p(X | t) = Π_q N(x_q | 0, K_t).
 ```
 
+All latent dimensions share one kernel on `t`. Its signal variance has the fixed value 1. A different value gives the
+same functions, because the ARD weights of the kernel on the latent space can scale each latent dimension.
+
 The variational distribution has a full covariance for each latent dimension, but only `2 N Q` free parameters
 (Opper and Archambeau, 2009):
 
@@ -168,6 +171,41 @@ KL divergence       ½ Σ_q [tr(B_q⁻¹) + μ̄_qᵀ K_t μ̄_q − N + log |B_
 The prior changes only the marginals of `q(X)` and the KL term. Thus, the collapsed bound stays exact with a GP
 prior, and `BayesianGPLVM`, `MRD`, and `DPGPLVM` take the prior too.
 
+**Why this form is correct.** Let `F` be the term of the data, which uses only the marginal means `μ` and variances
+`s` of `q(X)`. At the optimum of the bound, the free parameters are the gradients of `F` (Damianou et al. 2016,
+eq. 34):
+
+```text
+λ = −2 ∂F/∂s,      μ̄ = ∂F/∂μ.
+```
+
+Thus, the diagonal `Λ` is not an approximation in addition to the Gaussian `q(X)`. It is the form of the best
+Gaussian. `λ_nq` is the precision of the evidence that row `n` gives about latent dimension `q`. If `F` is the
+log-likelihood of direct observations of `x(t)` with Gaussian noise, `q(X)` is the exact posterior of GP regression,
+and the bound is the exact log evidence. `tests/test_latent_priors.py` checks this, the gradients of appendix C.1 of
+Damianou et al. (2016), and each formula against explicit matrix inverses.
+
+**The first values.** `q(X)` starts as the GP regression on the PCA values, with the noise variance `1 / λ = 1`. The
+PCA values themselves are not a good start, because they are not smooth functions of `t`. On a CMU walk with the RBF
+kernel, they make the first objective 140 times larger. The optimiser then removes the latent dimensions, and it does
+not recover them.
+
+**The kernel on the inputs.** Each kernel family works:
+
+- `ARDRBFKernel` gives very smooth paths. `ARDMatern32Kernel` gives paths with one derivative.
+- `SumKernel.of(ARDRBFKernel, ARDPeriodicKernel)` is for cyclic motion, for example a walk. The `period` of
+  `ARDPeriodicKernel` is the time of one full cycle. The periodic kernel of Damianou et al. (2016), section 5.1, has
+  the factor `2π` in place of `π`, so it repeats two times in its period `T`. The bound has many local optima in the
+  period. If you know the period, give it: `GPPrior(times, kernel, initial={"k1_period": 33.0})`.
+- `ARDMatern12Kernel` on a time input makes each latent dimension an Ornstein-Uhlenbeck process. This is the
+  continuous-time version of a first-order autoregressive process, and it is a Gauss-Markov process. The Matérn 3/2
+  and Matérn 5/2 kernels are Gauss-Markov processes too, if the state includes the derivatives of the path
+  (Rasmussen and Williams, 2006, appendix B). The RBF kernel and the periodic kernel are not.
+
+The prior is thus more general than a Gauss-Markov process, and the package does not use the Markov property. For a
+Markov kernel, a Kalman filter can replace the `O(N³)` factorisation with an `O(N)` recursion. The package does not
+have this method.
+
 **Prediction at new inputs.** Without test data, `q(X*)` is the GP prediction:
 
 ```text
@@ -175,7 +213,14 @@ prior, and `BayesianGPLVM`, `MRD`, and `DPGPLVM` take the prior too.
 ```
 
 **Test data.** With test data, the training points and the test points are not independent. The models use one
-`q(X, X*)` with the prior of all inputs. They optimise the free parameters of the test points only.
+`q(X, X*)` with the prior of all inputs. They optimise the `2 (N + N*) Q` free parameters of all points (Damianou et
+al. 2016, section 4.2 and appendix D.1). The hyperparameters and the inducing inputs do not change. The fit uses a
+copy of the free parameters of the training points, so the model does not change. The training points start at their
+optimum. Thus, the Adam steps change only the test points, and then the L-BFGS steps change all points. The fit can
+need more than the default 1000 steps to converge.
+
+`test_log_likelihood` is the new lower bound minus the lower bound of the training data. If the training did not
+converge, a part of this difference can come from a better `q(X)` of the training points.
 
 ## Samples and optimisers
 
@@ -217,3 +262,4 @@ mean and the variance of the mixture over the samples.
 - A. R. Lawrence, C. H. Ek, and N. D. F. Campbell. DP-GP-LVM: a Bayesian non-parametric model for learning
   multivariate dependency structures. ICML, 2019.
 - M. Opper and C. Archambeau. The variational Gaussian approximation revisited. Neural Computation 21, 2009.
+- C. E. Rasmussen and C. K. I. Williams. Gaussian processes for machine learning. MIT Press, 2006.

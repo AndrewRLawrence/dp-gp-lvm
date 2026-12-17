@@ -21,6 +21,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
+from typing import ClassVar
 
 import numpy as np
 import torch
@@ -30,15 +31,17 @@ from dp_gp_lvm._numerics import DTYPE, ArrayInput, as_tensor, positive, solve_lo
 from dp_gp_lvm.distributions import kl_standard_normal
 from dp_gp_lvm.kernels import ARDRBFKernel, Kernel, KernelFamily
 
-#: The initial value of the diagonal of ``Λ`` for the GP prior. With a unit prior variance, it gives a marginal
-#: variance of approximately 0.5.
+#: The initial value of the diagonal of ``Λ`` for the GP prior. The first q(X) is the GP regression on the initial
+#: means with the noise variance ``1 / Λ``. The marginal variance is 0.5 for a point that is far from the other points,
+#: and less for a point that has near points.
 INITIAL_LAMBDA = 1.0
 
 #: The number of length scales of the time kernel in the range of the inputs, for the initial ARD weights.
 INITIAL_LENGTH_SCALES = 10.0
 
-#: The jitter that the solve for the initial free means adds to the diagonal of ``K_t``.
-INITIAL_JITTER = 1.0e-6
+#: The number of periods in the range of the inputs, for the initial period of a periodic time kernel. This is the
+#: longest period that occurs two times in the data. A first value that is too short stays at a short period.
+INITIAL_PERIODS = 2.0
 
 
 @dataclass(frozen=True)
@@ -75,7 +78,14 @@ class LatentPrior(nn.Module, ABC):
 
     A model keeps two free parameters for q(X), each with the shape ``(N, Q)``: the free means and the positive free
     variances. The prior maps them to the marginal means and variances of q(X), and gives the KL divergence.
+
+    Attributes
+    ----------
+    coupled : bool
+        True if the prior couples the points. The fit of test data then changes q(X) of the training points too.
     """
+
+    coupled: ClassVar[bool] = False
 
     @abstractmethod
     def check_num_points(self, num_points: int) -> None:
@@ -445,11 +455,15 @@ class GPPrior(LatentPrior):
         independent in the prior. If you do not give this argument, all points are in one sequence.
     initial : mapping of str to float or array_like, optional
         The initial value of some hyperparameters of the kernel. The default for the ARD weights gives a length
-        scale of one tenth of the range of the inputs. The default for the other hyperparameters is 1.
-    fixed : collection of str, default ("signal_variance",)
-        The names of the hyperparameters that the model does not learn. They keep their initial values. With a fixed
-        signal variance of 1, the prior has a unit variance, as the standard normal prior. The ARD weights of the
-        kernel on the latent space then set the scale of each latent dimension.
+        scale of one tenth of the range of the inputs. The default period of a periodic kernel is one half of the
+        range, with ARD weights of 1. If you know the period, give it: the bound has many local optima in the period.
+        The default for the other hyperparameters is 1.
+    fixed : collection of str, optional
+        The names of the hyperparameters that the model does not learn. They keep their initial values. The default
+        is ``("signal_variance",)`` for a kernel that has this hyperparameter. With a fixed signal variance of 1, the
+        prior has a unit variance, as the standard normal prior. The ARD weights of the kernel on the latent space
+        then set the scale of each latent dimension. For a sum or a product of kernels, the default is to learn all
+        hyperparameters. Their names start with the position of the kernel, for example ``"k0_signal_variance"``.
     dtype : torch.dtype, default torch.float64
         The floating point type of the parameters.
     device : torch.device or str, optional
@@ -461,6 +475,7 @@ class GPPrior(LatentPrior):
     factor of ``B_q = I + Λ_q^½ K_t Λ_q^½``, which has no eigenvalue less than one.
     """
 
+    coupled: ClassVar[bool] = True
     inputs: torch.Tensor
     sequence_ids: torch.Tensor | None
 
@@ -471,7 +486,7 @@ class GPPrior(LatentPrior):
         *,
         sequence_ids: ArrayInput | None = None,
         initial: Mapping[str, float | ArrayInput] | None = None,
-        fixed: Collection[str] = ("signal_variance",),
+        fixed: Collection[str] | None = None,
         dtype: torch.dtype = DTYPE,
         device: torch.device | str | None = None,
     ) -> None:
@@ -485,14 +500,15 @@ class GPPrior(LatentPrior):
         self.kernel_family = kernel
         shapes = kernel.hyperparameter_shapes(num_input_dims)
         initial = dict(initial or {})
-        unknown = sorted(set(initial) - set(shapes))
+        unknown = sorted((set(initial) | set(fixed or ())) - set(shapes))
         if unknown:
             msg = f"The kernel has no hyperparameters with the names {unknown}. The names are {sorted(shapes)}."
             raise ValueError(msg)
+        fixed = ("signal_variance",) if fixed is None else fixed
         self._names = tuple(shapes)
         self.kernel_raw = nn.ParameterDict()
         for name, shape in shapes.items():
-            value = initial[name] if name in initial else self._default_initial(name)
+            value = initial[name] if name in initial else self._default_initial(name, shapes)
             values = np.broadcast_to(np.asarray(value, dtype=np.float64), (1, *shape))
             raw = as_tensor(_inverse_softplus(values), dtype=dtype, device=device)
             if name in fixed:
@@ -519,14 +535,20 @@ class GPPrior(LatentPrior):
             raise ValueError(msg)
         return tensor
 
-    def _default_initial(self, name: str) -> float | np.ndarray:
-        """Return the default initial value of a hyperparameter."""
-        if not name.endswith("ard_weights"):
-            return 1.0
+    def _default_initial(self, name: str, names: Collection[str]) -> float | np.ndarray:
+        """Return the default initial value of a hyperparameter.
+
+        The ARD weights of a periodic kernel multiply a sine, which has no unit. They do not change with the range of
+        the inputs. The first period must not be 1: for integer inputs, the sine is then zero for all pairs of points.
+        """
         inputs = self.inputs.detach().cpu().numpy()
         span = inputs.max(axis=0) - inputs.min(axis=0)
         span[span == 0.0] = 1.0
-        return (INITIAL_LENGTH_SCALES / span) ** 2
+        if name.endswith("period"):
+            return span / INITIAL_PERIODS
+        if name.endswith("ard_weights") and name.replace("ard_weights", "period") not in names:
+            return (INITIAL_LENGTH_SCALES / span) ** 2
+        return 1.0
 
     @property
     def kernel(self) -> Kernel:
@@ -581,8 +603,12 @@ class GPPrior(LatentPrior):
 
     @staticmethod
     def _cholesky_b(k: torch.Tensor, free_variance: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return ``Λ^½`` with the shape ``(Q, N)`` and the Cholesky factors of ``B_q`` with the shape ``(Q, N, N)``."""
-        sqrt_lambda = torch.sqrt(free_variance).T
+        """Return ``Λ^½`` with the shape ``(Q, N)`` and the Cholesky factors of ``B_q`` with the shape ``(Q, N, N)``.
+
+        ``Λ`` can be zero: that point then adds no evidence to q(X). The lower limit keeps the gradient of the square
+        root finite at zero.
+        """
+        sqrt_lambda = torch.sqrt(free_variance.clamp_min(torch.finfo(free_variance.dtype).tiny)).T
         eye = torch.eye(k.shape[0], dtype=k.dtype, device=k.device)
         return sqrt_lambda, torch.linalg.cholesky(sqrt_lambda.unsqueeze(-1) * k * sqrt_lambda.unsqueeze(-2) + eye)
 
@@ -623,7 +649,11 @@ class GPPrior(LatentPrior):
             raise ValueError(msg)
 
     def initial_free_mean(self, mean: torch.Tensor) -> torch.Tensor:
-        """Return the free means ``(K_t + εI)⁻¹ mean``. The marginal means are then a smooth version of ``mean``.
+        """Return the free means ``(K_t + Λ⁻¹)⁻¹ mean``, with the initial ``Λ``.
+
+        The first q(X) is then the GP regression on ``mean`` with the noise variance ``1 / Λ``, so the marginal means
+        are a smooth version of ``mean``. Free means that give ``mean`` exactly have a very large KL divergence,
+        because ``mean`` is not smooth. Training then removes the latent dimensions, and it does not recover them.
 
         Parameters
         ----------
@@ -638,7 +668,7 @@ class GPPrior(LatentPrior):
         with torch.no_grad():
             k = self._train_covariance()
             eye = torch.eye(k.shape[0], dtype=k.dtype, device=k.device)
-            return torch.linalg.solve(k + INITIAL_JITTER * eye, mean)
+            return torch.linalg.solve(k + eye / INITIAL_LAMBDA, mean)
 
     def initial_free_variance(self, variance: float) -> float:
         """Return the initial value of each diagonal entry of ``Λ``.

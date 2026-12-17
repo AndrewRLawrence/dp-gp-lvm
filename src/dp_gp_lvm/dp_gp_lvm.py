@@ -372,7 +372,8 @@ class DPGPLVM(LatentVariableModel):
         test_inputs : array_like, optional
             The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``. Give them only if the prior on
             the latent space is a :class:`~dp_gp_lvm.GPPrior`. ``test_mean`` and ``test_variance`` are then the free
-            parameters of the test points, not the marginals of q(X*).
+            parameters of the test points, not the marginals of q(X*). They can also have the free parameters of the
+            ``N`` training points in their first rows. These rows then replace the values of the model.
         test_sequence_ids : array_like, optional
             The sequence of each test point. Give it only if the prior has more than one sequence.
 
@@ -425,7 +426,8 @@ class DPGPLVM(LatentVariableModel):
         test_inputs : array_like, optional
             The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``. Give them only if the prior on
             the latent space is a :class:`~dp_gp_lvm.GPPrior`. ``test_mean`` and ``test_variance`` are then the free
-            parameters of the test points, not the marginals of q(X*).
+            parameters of the test points, not the marginals of q(X*). They can also have the free parameters of the
+            ``N`` training points in their first rows. These rows then replace the values of the model.
         test_sequence_ids : array_like, optional
             The sequence of each test point. Give it only if the prior has more than one sequence.
 
@@ -551,7 +553,7 @@ class DPGPLVM(LatentVariableModel):
             optimiser=optimiser,
         )
         with torch.no_grad():
-            bound = self.new_data_bound(y, latents.mean, latents.variance, **inputs)
+            bound = self.new_data_bound(y, latents.free_mean, latents.free_variance, **inputs)
             mean, variance = self.test_marginals(latents, **inputs)
         return LatentPrediction(mean, variance, bound, history)
 
@@ -604,7 +606,7 @@ class DPGPLVM(LatentVariableModel):
             optimiser=optimiser,
         )
         with torch.no_grad():
-            bound = self.missing_data_bound(y, latents.mean, latents.variance, **inputs)
+            bound = self.missing_data_bound(y, latents.free_mean, latents.free_variance, **inputs)
             mean, variance = self.test_marginals(latents, **inputs)
         return MissingDataPrediction(mean, variance, bound, history)
 

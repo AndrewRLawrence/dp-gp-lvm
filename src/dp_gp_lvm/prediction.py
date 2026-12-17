@@ -164,29 +164,57 @@ class ViewsInputPrediction:
 
 
 class TestLatents(nn.Module):
-    """The free parameters of q(X*) for test data.
+    """The free parameters that a fit of test data changes.
 
-    With the standard normal prior, they are the means and the variances of q(X*). With a GP prior, the prior maps
-    them to the marginals of q(X*).
+    With the standard normal prior, they are the means and the variances of q(X*). A GP prior couples the training
+    and the test points, so the fit also changes a copy of the free parameters of the training points. The prior maps
+    the free parameters to the marginals of q(X, X*).
 
     Parameters
     ----------
     initial_mean : torch.Tensor
-        The initial free means of q(X*), with the shape ``(N*, Q)``.
+        The initial free means of the test points, with the shape ``(N*, Q)``.
+    train_mean : torch.Tensor, optional
+        The free means of the training points, with the shape ``(N, Q)``. Give them only for a prior that couples the
+        points.
+    train_variance_raw : torch.Tensor, optional
+        The raw free variances of the training points, with the shape ``(N, Q)``. Give them with ``train_mean``.
     """
 
     __test__ = False  # This is not a pytest test class.
 
-    def __init__(self, initial_mean: torch.Tensor) -> None:
+    train_mean: nn.Parameter | None
+    train_variance_raw: nn.Parameter | None
+
+    def __init__(
+        self,
+        initial_mean: torch.Tensor,
+        train_mean: torch.Tensor | None = None,
+        train_variance_raw: torch.Tensor | None = None,
+    ) -> None:
         super().__init__()
         self.mean = nn.Parameter(initial_mean.detach().clone())
         raw = inverse_softplus(TEST_INITIAL_VARIANCE, tuple(initial_mean.shape))
         self.variance_raw = nn.Parameter(torch.as_tensor(raw, dtype=initial_mean.dtype, device=initial_mean.device))
+        for name, value in (("train_mean", train_mean), ("train_variance_raw", train_variance_raw)):
+            self.register_parameter(name, None if value is None else nn.Parameter(value.detach().clone()))
 
     @property
     def variance(self) -> torch.Tensor:
-        """The diagonal variances of q(X*), with the shape ``(N*, Q)``."""
+        """The free variances of the test points, with the shape ``(N*, Q)``."""
         return positive(self.variance_raw)
+
+    @property
+    def free_mean(self) -> torch.Tensor:
+        """The free means of all points in the fit: ``(N*, Q)``, or ``(N + N*, Q)`` with the training points first."""
+        return self.mean if self.train_mean is None else torch.cat([self.train_mean, self.mean])
+
+    @property
+    def free_variance(self) -> torch.Tensor:
+        """The free variances of all points in the fit, with the shape of ``free_mean``."""
+        if self.train_variance_raw is None:
+            return self.variance
+        return torch.cat([positive(self.train_variance_raw), self.variance])
 
 
 @contextmanager
@@ -221,18 +249,20 @@ def optimise_test_latents(
     learning_rate: float,
     optimiser: OptimiserName = "adam-lbfgs",
 ) -> list[float]:
-    """Maximise a lower bound with respect to q(X*).
+    """Maximise a lower bound with respect to the free parameters of q(X*), or of q(X, X*).
 
-    The loop minimises the negative lower bound with :func:`~dp_gp_lvm.optim.minimise`.
+    The loop minimises the negative lower bound with :func:`~dp_gp_lvm.optim.minimise`. If ``latents`` has free
+    parameters of the training points, they start at the optimum of the training. Adam steps can move them away from
+    it. Thus, with ``"adam-lbfgs"``, the Adam steps change only the test points, and the L-BFGS steps change all points.
 
-    The caller must freeze the model parameters. Only the q(X*) parameters change.
+    The caller must freeze the model parameters. Only the parameters in ``latents`` change.
 
     Parameters
     ----------
     lower_bound : callable
-        A function of the q(X*) means and variances that returns the lower bound as a scalar.
+        A function of the free means and the free variances that returns the lower bound as a scalar.
     latents : TestLatents
-        The q(X*) parameters to optimise. The function changes them in place.
+        The free parameters to optimise. The function changes them in place.
     iterations : int
         The maximum number of optimiser steps.
     learning_rate : float
@@ -248,7 +278,14 @@ def optimise_test_latents(
     """
 
     def objective() -> torch.Tensor:
-        return -lower_bound(latents.mean, latents.variance)
+        return -lower_bound(latents.free_mean, latents.free_variance)
 
-    history = minimise(objective, list(latents.parameters()), iterations, learning_rate, optimiser=optimiser)
+    history = minimise(
+        objective,
+        latents.parameters(),
+        iterations,
+        learning_rate,
+        optimiser=optimiser,
+        adam_parameters=[latents.mean, latents.variance_raw],
+    )
     return [-value for value in history]

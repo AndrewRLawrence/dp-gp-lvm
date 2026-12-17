@@ -296,6 +296,7 @@ def minimise(
     learning_rate: float = 0.05,
     *,
     optimiser: OptimiserName = "adam-lbfgs",
+    adam_parameters: Iterable[torch.Tensor] | None = None,
     callback: Callable[[int, float], None] | None = None,
 ) -> list[float]:
     """Minimise a scalar objective with respect to some parameters.
@@ -319,6 +320,10 @@ def minimise(
     optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
         ``"adam"`` does Adam steps only. ``"legacy"`` does Adam steps with the numerics of TensorFlow 1.15. Use it to
         reproduce legacy runs exactly.
+    adam_parameters : iterable of torch.Tensor, optional
+        For ``"adam-lbfgs"``: the parameters that the Adam steps change. The default is all parameters. The size of
+        an Adam step does not become small near an optimum. Thus, leave out the parameters that are already near
+        their optimum.
     callback : callable, optional
         A function that the loop calls after each step with the step index and the objective before the step.
 
@@ -345,7 +350,8 @@ def minimise(
 
     if optimiser == "adam-lbfgs":
         adam_steps = round(ADAM_FRACTION * iterations)
-        _adam_steps(objective, parameters, adam_steps, learning_rate, "adam", record)
+        first = parameters if adam_parameters is None else list(adam_parameters)
+        _adam_steps(objective, first, adam_steps, learning_rate, "adam", record)
         _lbfgs_steps(objective, parameters, iterations - adam_steps, record)
     else:
         _adam_steps(objective, parameters, iterations, learning_rate, optimiser, record)
