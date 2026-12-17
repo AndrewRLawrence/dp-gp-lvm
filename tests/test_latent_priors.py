@@ -8,7 +8,7 @@ import numpy as np
 import oracles
 import pytest
 import torch
-from helpers import copy_, kernel_columns, randomise
+from helpers import QuadraticMean, copy_, kernel_columns, randomise
 from torch import nn
 from torch.distributions import MultivariateNormal, Normal, kl_divergence
 
@@ -16,12 +16,15 @@ from dp_gp_lvm import (
     DPGPLVM,
     MRD,
     SVIDPGPLVM,
+    ARDLinearKernel,
     ARDMatern32Kernel,
     ARDPeriodicKernel,
     ARDRBFKernel,
     BayesianGPLVM,
+    ConstantMean,
     GPPrior,
     JointLatents,
+    LinearMean,
     StandardNormalPrior,
     SumKernel,
     SVIBayesianGPLVM,
@@ -369,6 +372,201 @@ class TestGPPrior:
         sequences = GPPrior(times, sequence_ids=np.repeat([0, 1], N // 2))
         with pytest.raises(ValueError, match="more than one sequence"):
             sequences.predict(*free, test_times)
+
+
+class TestGPPriorWithAMeanFunction:
+    """A mean function with Gaussian weights adds ``H diag(v) Hᵀ`` to the covariance of the time prior."""
+
+    @pytest.fixture
+    def prior(self, times: np.ndarray) -> GPPrior:
+        initial = {"mean_offset_variance": 0.7, "mean_slope_variance": 2.5}
+        return GPPrior(times, ARDMatern32Kernel, mean_function=LinearMean, initial=initial)
+
+    @staticmethod
+    def dense_covariance(prior: GPPrior, times: np.ndarray, others: np.ndarray) -> torch.Tensor:
+        """The covariance of the kernel plus a line, with explicit loops. The training times are from 0 to 3."""
+        k = prior.kernel.covariance_matrix(t(times[:, None]), t(others[:, None]))[0].detach().numpy()
+        line = np.zeros_like(k)
+        for i, a in enumerate(times):
+            for j, b in enumerate(others):
+                line[i, j] = 0.7 + 2.5 * ((a - 1.5) / 1.5) * ((b - 1.5) / 1.5)
+        return t(k + line)
+
+    def test_covariance_matches_the_dense_formula(
+        self, prior: GPPrior, times: np.ndarray, test_times: np.ndarray
+    ) -> None:
+        torch.testing.assert_close(prior._train_covariance(), self.dense_covariance(prior, times, times))
+        cross = prior._covariance(t(test_times[:, None]), None, prior.inputs)
+        torch.testing.assert_close(cross, self.dense_covariance(prior, test_times, times))
+
+    def test_marginals_joint_and_prediction_match_dense_formulas(
+        self,
+        prior: GPPrior,
+        times: np.ndarray,
+        test_times: np.ndarray,
+        free: tuple[torch.Tensor, torch.Tensor],
+        rng: np.random.Generator,
+    ) -> None:
+        k = self.dense_covariance(prior, times, times)
+        mean, variance, kl = dense_posterior(k, *free)
+        torch.testing.assert_close(prior.mean(free[0]), mean, rtol=1e-9, atol=1e-10)
+        torch.testing.assert_close(prior.variance(free[1]), variance, rtol=1e-7, atol=1e-9)
+        torch.testing.assert_close(prior.kl(*free), kl, rtol=1e-7, atol=1e-8)
+        test_free = t(rng.standard_normal((N_TEST, Q))), t(np.exp(0.5 * rng.standard_normal((N_TEST, Q))))
+        all_times = np.concatenate([times, test_times])
+        k_all = self.dense_covariance(prior, all_times, all_times)
+        mean, variance, kl = dense_posterior(k_all, *(torch.cat(pair) for pair in zip(free, test_free, strict=True)))
+        joint = prior.joint(*free, *test_free, test_times)
+        torch.testing.assert_close(torch.cat([joint.train_mean, joint.test_mean]), mean, rtol=1e-8, atol=1e-9)
+        torch.testing.assert_close(
+            torch.cat([joint.train_variance, joint.test_variance]), variance, rtol=1e-7, atol=1e-8
+        )
+        torch.testing.assert_close(joint.kl, kl, rtol=1e-7, atol=1e-8)
+        mean, variance = prior.predict(*free, test_times)
+        cross, test = self.dense_covariance(prior, test_times, times), k_all[N:, N:]
+        torch.testing.assert_close(mean, cross @ free[0])
+        for q in range(Q):
+            noisy = k + torch.diag(1.0 / free[1][:, q])
+            expected = torch.diagonal(test - cross @ torch.linalg.solve(noisy, cross.T))
+            torch.testing.assert_close(variance[:, q], expected, rtol=1e-8, atol=1e-10)
+
+    def test_a_linear_kernel_on_centred_inputs_is_the_same_prior(
+        self, times: np.ndarray, free: tuple[torch.Tensor, torch.Tensor]
+    ) -> None:
+        """Without an offset, the line is a linear kernel on inputs that are centred and scaled."""
+        centred = (times - 1.5) / 1.5
+        line = GPPrior(
+            centred, mean_function=LinearMean, initial={"mean_offset_variance": 1e-12, "mean_slope_variance": 0.8}
+        )
+        kernel = GPPrior(
+            centred,
+            SumKernel.of(ARDRBFKernel, ARDLinearKernel),
+            initial={"k0_ard_weights": 25.0, "k1_ard_weights": 0.8},
+        )
+        torch.testing.assert_close(line.kl(*free), kernel.kl(*free), rtol=1e-9, atol=1e-9)
+        for actual, expected in zip(line.predict(*free, [1.5]), kernel.predict(*free, [1.5]), strict=True):
+            torch.testing.assert_close(actual, expected, rtol=1e-8, atol=1e-10)
+
+    def test_the_unit_and_the_origin_of_the_times_do_not_matter(
+        self, times: np.ndarray, test_times: np.ndarray, free: tuple[torch.Tensor, torch.Tensor]
+    ) -> None:
+        first = GPPrior(times, mean_function=LinearMean)
+        second = GPPrior(100.0 + 7.0 * times, mean_function=LinearMean)
+        torch.testing.assert_close(first.kl(*free), second.kl(*free))
+        for a, b in zip(first.predict(*free, test_times), second.predict(*free, 100.0 + 7.0 * test_times), strict=True):
+            torch.testing.assert_close(a, b)
+
+    def test_each_sequence_has_its_own_line(
+        self, times: np.ndarray, free: tuple[torch.Tensor, torch.Tensor], rng: np.random.Generator
+    ) -> None:
+        ids = np.repeat([0, 1], N // 2)
+        prior = GPPrior(times, sequence_ids=ids, mean_function=LinearMean)
+        assert torch.count_nonzero(prior._train_covariance()[: N // 2, N // 2 :]) == 0
+        # Data of the second sequence does not change the forecast of the first sequence.
+        changed = free[0].clone()
+        changed[N // 2 :] += t(rng.standard_normal((N // 2, Q)))
+        forecast, same = (prior.predict(mean, free[1], [4.0], [0])[0] for mean in (free[0], changed))
+        torch.testing.assert_close(forecast, same)
+        # A new sequence has the prior variance: the kernel, the offset, and the slope at the scaled time 5 / 3.
+        mean, variance = prior.predict(*free, [4.0], [5])
+        torch.testing.assert_close(mean, torch.zeros((1, Q), dtype=torch.float64))
+        torch.testing.assert_close(variance, torch.full((1, Q), 1.0 + 1.0 + (5.0 / 3.0) ** 2, dtype=torch.float64))
+
+    def test_forecast_continues_a_trend(self, times: np.ndarray) -> None:
+        """Far from the data, a zero mean goes back to zero. A linear mean with a wide prior continues the line.
+
+        With a wide prior, the weights are the generalised least squares fit (Rasmussen and Williams 2006, eq. 2.42).
+        For points on a line, that fit is the line.
+        """
+        targets = t(np.stack([0.5 + 0.8 * times, -1.0 * times], axis=1))
+        precision = torch.full((N, Q), 1e4, dtype=torch.float64)
+        wide = {"mean_offset_variance": 1e6, "mean_slope_variance": 1e6}
+        forecasts = []
+        for prior in (GPPrior(times), GPPrior(times, mean_function=LinearMean, initial=wide)):
+            noisy = prior._train_covariance() + 1e-4 * torch.eye(N, dtype=torch.float64)
+            forecasts.append(prior.predict(torch.linalg.solve(noisy, targets), precision, [6.0])[0])
+        torch.testing.assert_close(forecasts[0], torch.zeros((1, Q), dtype=torch.float64), atol=1e-6, rtol=0.0)
+        torch.testing.assert_close(forecasts[1], t(np.array([[5.3, -6.0]])), rtol=1e-4, atol=0.0)
+
+    def test_trend_and_season_match_the_dense_gp(self, rng: np.random.Generator) -> None:
+        """A trend, a season, and a smooth remainder: the forecast is the exact GP regression on the sum."""
+        months, future = np.arange(36.0), np.arange(36.0, 48.0)
+        prior = GPPrior(
+            months,
+            SumKernel.of(ARDRBFKernel, ARDPeriodicKernel),
+            mean_function=LinearMean,
+            initial={"k1_period": 12.0, "k0_signal_variance": 0.1},
+        )
+
+        def covariance(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+            gamma = np.array([(10.0 / 35.0) ** 2])
+            smooth = oracles.kernel_matrix("rbf", a[:, None], b[:, None], gamma, 0.1)
+            season = oracles.kernel_matrix("periodic", a[:, None], b[:, None], np.ones(1), 1.0, 12.0)
+            h, h1 = (oracles.linear_basis((v[:, None] - 17.5) / 17.5) for v in (a, b))
+            return smooth + season + h @ h1.T
+
+        def signal(month: np.ndarray) -> np.ndarray:
+            return np.stack([0.05 * month + np.sin(np.pi * month / 6.0), -0.04 * month], axis=1)
+
+        targets, noise = signal(months) + 0.05 * rng.standard_normal((36, 2)), 0.05**2
+        noisy = covariance(months, months) + noise * np.eye(36)
+        free_mean = np.linalg.solve(noisy, targets)
+        mean, variance = prior.predict(t(free_mean), torch.full((36, 2), 1.0 / noise, dtype=torch.float64), future)
+        cross = covariance(future, months)
+        expected = np.diag(covariance(future, future) - cross @ np.linalg.solve(noisy, cross.T))
+        np.testing.assert_allclose(mean.detach().numpy(), cross @ free_mean, rtol=1e-7)
+        np.testing.assert_allclose(variance[:, 0].detach().numpy(), expected, rtol=1e-7)
+        assert float(np.sqrt(np.mean((mean.detach().numpy() - signal(future)) ** 2))) < 0.2
+
+    def test_hyperparameters(self, times: np.ndarray) -> None:
+        prior = GPPrior(times, mean_function=LinearMean)
+        assert [name for name, _ in prior.named_parameters()] == [
+            "kernel_raw.ard_weights",
+            "mean_raw.offset_variance",
+            "mean_raw.slope_variance",
+        ]
+        assert prior.mean_function is not None
+        torch.testing.assert_close(prior.mean_function.weight_variances, torch.ones(1, 2, dtype=torch.float64))
+        fixed = GPPrior(
+            times, mean_function=LinearMean, initial={"mean_slope_variance": 3.0}, fixed=("mean_slope_variance",)
+        )
+        assert sorted(name for name, _ in fixed.named_parameters()) == [
+            "kernel_raw.ard_weights",
+            "kernel_raw.signal_variance",
+            "mean_raw.offset_variance",
+        ]
+        assert isinstance(fixed.mean_function, LinearMean)
+        torch.testing.assert_close(fixed.mean_function.slope_variance, torch.full((1, 1), 3.0, dtype=torch.float64))
+        assert GPPrior(times).mean_function is None
+        with pytest.raises(ValueError, match="mean_slope_variance"):
+            GPPrior(times, mean_function=ConstantMean, initial={"mean_slope_variance": 1.0})
+
+    def test_an_input_dimension_with_one_value_is_not_scaled(self, times: np.ndarray) -> None:
+        prior = GPPrior(np.stack([times, np.full(N, 4.0)], axis=1), mean_function=LinearMean)
+        scaled = prior.scaled_inputs(prior.inputs)
+        torch.testing.assert_close(scaled[:, 1], torch.zeros(N, dtype=torch.float64))
+        torch.testing.assert_close(scaled[[0, -1], 0], t(np.array([-1.0, 1.0])))
+
+    def test_a_new_basis_needs_no_change_to_the_prior(
+        self, times: np.ndarray, test_times: np.ndarray, free: tuple[torch.Tensor, torch.Tensor]
+    ) -> None:
+        prior = GPPrior(times, mean_function=QuadraticMean, initial={"mean_quadratic_variance": 0.3})
+        mean, _ = prior.predict(*free, test_times)
+        h, h1 = ((v - 1.5) / 1.5 for v in (test_times, times))
+        k = prior.kernel.covariance_matrix(t(test_times[:, None]), prior.inputs)[0]
+        torch.testing.assert_close(mean, (k + 1.0 + 0.3 * t(np.outer(h**2, h1**2))) @ free[0])
+
+    def test_gradients_match_finite_differences(self, rng: np.random.Generator) -> None:
+        terms = PriorTerms(GPPrior(np.linspace(0.0, 1.0, 5), ARDMatern32Kernel, mean_function=LinearMean))
+        names = [name for name, _ in terms.named_parameters()]
+        assert len(names) == 3
+        inputs = (t(rng.standard_normal((5, Q))), t(rng.standard_normal((5, Q))), *terms.parameters())
+        values = tuple(value.detach().clone().requires_grad_(True) for value in inputs)
+
+        def evaluate(mean: torch.Tensor, raw: torch.Tensor, *parameters: torch.Tensor) -> tuple[torch.Tensor, ...]:
+            return torch.func.functional_call(terms, dict(zip(names, parameters, strict=True)), (mean, raw))
+
+        assert torch.autograd.gradcheck(evaluate, values)
 
 
 class PriorTerms(nn.Module):

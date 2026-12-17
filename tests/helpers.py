@@ -2,13 +2,34 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import numpy as np
 import torch
 
-from dp_gp_lvm import DPGPLVM, MRD, ARDRBFKernel, BayesianGPLVM, SVIBayesianGPLVM
+from dp_gp_lvm import DPGPLVM, MRD, ARDRBFKernel, BayesianGPLVM, MeanFunction, SVIBayesianGPLVM
 from dp_gp_lvm._bound import whiten
 from dp_gp_lvm._numerics import solve_lower, transpose
 from dp_gp_lvm._numerics import trace as batch_trace
+
+
+@dataclass(frozen=True, eq=False)
+class QuadraticMean(MeanFunction):
+    """An offset and the square of each input dimension. It shows what a new mean function must have."""
+
+    offset_variance: torch.Tensor
+    quadratic_variance: torch.Tensor
+
+    @classmethod
+    def hyperparameter_shapes(cls, num_input_dims: int) -> dict[str, tuple[int, ...]]:
+        return {"offset_variance": (1,), "quadratic_variance": (num_input_dims,)}
+
+    @property
+    def ard_weights(self) -> torch.Tensor:
+        return self.quadratic_variance
+
+    def basis(self, inputs: torch.Tensor) -> torch.Tensor:
+        return torch.cat([torch.ones_like(inputs[:, :1]), inputs**2], dim=-1)
 
 
 def copy_(target: torch.nn.Parameter, source: torch.Tensor) -> None:
