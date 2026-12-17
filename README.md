@@ -111,6 +111,11 @@ print(restarts.seed, restarts.objectives)  # The seed of that model, and the fin
 
 `fit_restarts` keeps only the best model so far. Thus, not more than two models use memory at the same time.
 
+A result with one group has two possible causes. If the data does not have sufficient evidence for more groups, the
+lower bound prefers the simpler model. But if a restart with more groups has a much lower objective, the run with one
+group stopped in a local optimum. If this occurs for many seeds, add `warm_up=400` for 1500 iterations. The first 400
+steps then do not change the group assignments. Do not use a short warm-up: in the tests, it made the result worse.
+
 ### Sequence data
 
 For sequence data, put a Gaussian process (GP) prior on the latent space. Each latent dimension is then a smooth
@@ -131,6 +136,9 @@ mean, variance = forecast.mean, forecast.variance  # Each has the shape (10, D).
 `predict_from_inputs` needs no test data. It interpolates or forecasts the sequence. To predict missing dimensions
 of test rows, give their times: `model.predict_missing_data(y_new[:, :Do], test_inputs=new_times)`. For more than
 one sequence, give `sequence_ids` to `GPPrior`. Sequences are then independent in the prior.
+
+For cyclic motion, for example a walk, use a kernel with a periodic part:
+`GPPrior(times, SumKernel.of(ARDRBFKernel, ARDPeriodicKernel))`. The model learns the period.
 
 ### Other kernels and other data types
 
@@ -271,10 +279,11 @@ Each experiment also takes the options of the extensions:
 | Option | Values | Effect |
 |---|---|---|
 | `--inference` | `collapsed` (default), `svi` | `svi` uses the SVI model for each model of the experiment. |
-| `--kernel` | `rbf` (default), `matern52`, `matern32`, `matern12`, `rational-quadratic`, `periodic`, `linear`, `rbf+linear` | The kernel on the latent space. Kernels other than `rbf` need `--inference svi`. |
+| `--kernel` | `rbf` (default), `matern52`, `matern32`, `matern12`, `rational-quadratic`, `periodic`, `linear`, `rbf+linear`, `rbf+periodic` | The kernel on the latent space. Kernels other than `rbf` need `--inference svi`. |
 | `--likelihood` | `gaussian` (default), `student-t`, `laplace`, `poisson`, `bernoulli`, `beta` | The likelihood. Likelihoods other than `gaussian` need `--inference svi`. The experiment does not standardise the data for `poisson`, `bernoulli`, and `beta`. |
 | `--latent-prior` | `standard` (default), `time` | `time` puts a GP prior on the latent space. The row number is the time. `--time-kernel` sets its kernel. |
 | `--sampling`, `--samples`, `--batch-size` | - | The samples and the mini-batches of the SVI models. |
+| `--warm-up` | 0 (default) | The number of steps at the start that do not change the group assignments. |
 
 A run with options that are not the defaults writes to a directory with the name of the options, for example
 `results/synthetic/svi-matern52/`. Thus, it does not replace the results of the paper settings. These commands are

@@ -29,6 +29,9 @@ This file records the notable changes of each version. The format follows
     is the same as for the standard normal prior. The model parameters `x_mean` and `x_covar_raw` hold them.
   - The kernel on the inputs is a kernel family, for example `ARDMatern32Kernel`. The model learns its
     hyperparameters. The signal variance has the fixed value 1 by default.
+  - For cyclic motion, use `SumKernel.of(ARDRBFKernel, ARDPeriodicKernel)`. The first period is one half of the range
+    of the inputs. To give a different value, use `initial={"k1_period": ...}`.
+  - q(X) starts as the GP regression on the PCA values with the noise variance `1 / Λ`.
   - `sequence_ids` makes the sequences independent in the prior.
   - The cost of one evaluation of the prior is `O(Q N³)`.
 - `predict_from_inputs(test_inputs)` for the three models: the prediction of all observed dimensions at new inputs
@@ -36,7 +39,10 @@ This file records the notable changes of each version. The format follows
 - The arguments `test_inputs` and `test_sequence_ids` of `new_data_bound`, `missing_data_bound`,
   `predict_new_latent_variables`, and `predict_missing_data`. With a `GPPrior`, the test points and the training
   points are not independent. The bound then uses q(X, X\*) of all points (Damianou et al. 2016, section 4.2). The
-  model optimises only the free parameters of the test points.
+  fit changes the free parameters of the test points and a copy of the free parameters of the training points, as in
+  appendix D.1 of that paper. The model does not change. In 43 of 48 test cases on two CMU walks, this fit has a
+  better lower bound after 1000 steps than a fit of the test points only. In the other cases, the fit did not converge
+  in 1000 steps.
 - `LatentPrior`, `StandardNormalPrior`, and `JointLatents`. `kl_divergence()`, `joint_latents()`, and
   `test_marginals()` are methods of the base class of the models.
 - Prediction for the SVI models. `SVIBayesianGPLVM` and `SVIDPGPLVM` have `predict_new_latent_variables`,
@@ -85,14 +91,19 @@ This file records the notable changes of each version. The format follows
 
   | Prediction | Gap | Last frames |
   |---|---|---|
-  | DP-GP-LVM, collapsed, time prior | 0.590 | 0.881 |
-  | Bayesian GP-LVM, collapsed, time prior | 0.660 | 0.883 |
-  | DP-GP-LVM, `--inference svi --kernel matern52`, time prior | 0.609 | 0.974 |
-  | Bayesian GP-LVM, `--inference svi --kernel matern52`, time prior | 0.613 | 0.922 |
+  | DP-GP-LVM, `--time-kernel matern32` (default) | 0.527 | 0.886 |
+  | DP-GP-LVM, `--time-kernel rbf` | 0.421 | 0.640 |
+  | DP-GP-LVM, `--time-kernel rbf+periodic` | 0.395 | 0.645 |
+  | DP-GP-LVM, `--time-kernel rbf+periodic --inference svi --kernel matern52` | 0.413 | 0.580 |
+  | Bayesian GP-LVM, `--time-kernel matern32` (default) | 0.513 | 0.985 |
+  | Bayesian GP-LVM, `--time-kernel rbf` | 0.418 | 0.819 |
+  | Bayesian GP-LVM, `--time-kernel rbf+periodic` | 0.400 | 0.613 |
+  | Bayesian GP-LVM, `--time-kernel rbf+periodic --inference svi --kernel matern52` | 0.395 | 0.603 |
   | Linear interpolation of the adjacent training frames | 0.787 | 1.110 |
   | Mean of the training data | 1.085 | 0.976 |
 
-  The time prior helps the interpolation. The forecast of 8 frames is only a little better than the mean.
+  The time prior helps the interpolation with each time kernel. The forecast depends on the time kernel. With the
+  periodic part, the Bayesian GP-LVM finds a period of 32.7 frames, or 1.1 seconds, for the cycle of the walk.
 - `SVIDPGPLVM`: the DP-GP-LVM with stochastic variational inference. The DP atoms hold the hyperparameters of the
   kernel family and of the likelihood. Each observed dimension uses the expected hyperparameters of its group
   assignments, as in `DPGPLVM` with `expectation="plug_in"` (paper eqs. 22 and 23). The DP terms are the terms of
@@ -104,7 +115,10 @@ This file records the notable changes of each version. The format follows
   `SVIMRD` with one view give the bound of `SVIBayesianGPLVM`.
 - On the synthetic test data with two groups, `SVIDPGPLVM` with 3 restarts finds the two groups with the RBF kernel
   and with the Matérn 5/2 kernel. It also finds them from counts (`PoissonLikelihood`) and from binary values
-  (`BernoulliLikelihood`) of the same latent functions. These are the measured limits for data that is not Gaussian:
+  (`BernoulliLikelihood`) of the same latent functions. If the data does not have sufficient evidence for more
+  groups, the lower bound prefers the simpler model with one group. This is a useful property of the Bayesian model.
+  It also means that data with less information needs more rows or more observed dimensions to show its groups. These
+  are the measured values for data that is not Gaussian:
   - A count or a binary value has less information than a real value with small noise. The data must be larger.
     The tests use 20 observed dimensions in each group, counts with a mean of approximately 30 and 120 points, and
     binary data with 300 points.
@@ -113,10 +127,22 @@ This file records the notable changes of each version. The format follows
   - With 20 observed dimensions in each group, 120 points, and counts with a mean of approximately 5 or binary
     values, the lower bounds of one group and of the two true groups differ by less than the difference between
     two restarts. The restart with the best lower bound then does not always have the true groups.
-  - The DP assignments can go to one group in the first Adam steps. The initial q(U) is the prior, so the first
-    steps have no information about the kernel hyperparameters, and only the DP prior moves the assignments. Use
-    restarts (`fit_restarts`). In a test with 3 seeds, 100 Adam steps on q(U) alone before the training made the
-    best restart find the true groups from the weaker count data. The package does not do this step.
+- The argument `warm_up` of `fit` and `fit_restarts`, and the experiment option `--warm-up`: the number of steps at
+  the start that do not change the Dirichlet process. The default is 0. Some seeds put all observed dimensions in one
+  group early in the training, also if the two true groups have a much better lower bound. This is a local optimum,
+  not the selection of a simpler model. These are the results of 72 runs of 1500 steps for each length, with the
+  collapsed and the SVI models, two or four true groups, and Gaussian data or counts. A run finds the true groups if
+  its adjusted Rand index is more than 0.85:
+
+  | `warm_up` | Runs that find the true groups | Runs with one group |
+  |---|---|---|
+  | 0 | 32 | 5 |
+  | 100 | 19 | 15 |
+  | 200 | 21 | 7 |
+  | 400 | 34 | 0 |
+
+  A long warm-up prevents the one group, but the result continues to depend on the seed. A short warm-up makes the
+  result worse. Thus, restarts (`fit_restarts`) are the first remedy, and the warm-up is not the default.
 - `SVIBayesianGPLVM`: the Bayesian GP-LVM with stochastic variational inference (SVI). It uses the doubly stochastic
   lower bound of Lalchand, Ravuri, and Lawrence (AISTATS 2022). The bound keeps q(U) as parameters and uses samples
   of the latent points. Thus, the model works with each kernel family (`kernel=`), each likelihood (`likelihood=`),

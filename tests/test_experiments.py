@@ -117,7 +117,7 @@ OPTION_CASES: dict[str, tuple[Callable[[Sequence[str] | None], int], list[str], 
     "cmu-swapped-legs-svi-time": (
         cmu_swapped_legs.main,
         ["--frame-step", "20", *SVI, "--latent-prior", "time", "--time-kernel", "rbf"],
-        "svi-time",
+        "svi-time-rbf",
         5,
     ),
     "frey-split-svi-beta": (
@@ -146,6 +146,15 @@ OPTION_CASES: dict[str, tuple[Callable[[Sequence[str] | None], int], list[str], 
         1,
     ),
     "cmu-dynamics": (cmu_dynamics.main, ["--frame-step", "16", "--gap", "2", "--horizon", "2"], "time", 2),
+    "cmu-dynamics-periodic-warm-up": (
+        cmu_dynamics.main,
+        [
+            *("--frame-step", "16", "--gap", "2", "--horizon", "2", "--models", "dp_gp_lvm"),
+            *("--time-kernel", "rbf+periodic", "--warm-up", "1"),
+        ],
+        "time-rbf+periodic-warm1",
+        1,
+    ),
     "cmu-dynamics-svi": (
         cmu_dynamics.main,
         ["--frame-step", "16", "--gap", "2", "--horizon", "2", *SVI, "--models", "dp_gp_lvm"],
@@ -228,6 +237,9 @@ def test_settings_tag_and_optimiser() -> None:
     assert run_settings(*SVI, "--sampling", "fixed").tag == "svi"
     assert run_settings(*SVI, "--sampling", "fresh", "--optimiser", "adam").tag == "svi-fresh"
     assert run_settings("--optimiser", "adam").predict_optimiser == "adam"
+    # Each time kernel has its own directory, so a run does not read the results of a different kernel.
+    assert run_settings("--latent-prior", "time", "--time-kernel", "rbf").tag == "time-rbf"
+    assert run_settings("--warm-up", "100").tag == "warm100"
     # The sampling is an SVI setting. It does not change the directory of a collapsed run.
     assert run_settings("--sampling", "fresh").tag == ""
 

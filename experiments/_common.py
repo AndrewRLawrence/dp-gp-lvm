@@ -69,6 +69,7 @@ KERNELS: dict[str, KernelFamily] = {
     "periodic": ARDPeriodicKernel,
     "linear": ARDLinearKernel,
     "rbf+linear": SumKernel.of(ARDRBFKernel, ARDLinearKernel),
+    "rbf+periodic": SumKernel.of(ARDRBFKernel, ARDPeriodicKernel),
 }
 
 #: The likelihoods of the ``--likelihood`` option.
@@ -121,6 +122,7 @@ class Settings:
     sampling: Literal["fresh", "fixed"] | None = None
     samples: int = 8
     batch_size: int | None = None
+    warm_up: int = 0
 
     @property
     def predict_optimiser(self) -> OptimiserName:
@@ -141,8 +143,10 @@ class Settings:
         parts = ["svi"] if self.inference == "svi" else []
         parts += [self.kernel] if self.kernel != "rbf" else []
         parts += [self.likelihood] if self.likelihood != "gaussian" else []
-        parts += ["time"] if self.latent_prior == "time" else []
+        if self.latent_prior == "time":
+            parts += ["time"] if self.time_kernel == "matern32" else ["time", self.time_kernel]
         parts += ["fresh"] if self.inference == "svi" and self.sampling == "fresh" else []
+        parts += [f"warm{self.warm_up}"] if self.warm_up > 0 else []
         return "-".join(parts)
 
     def model_seeds(self, default: int) -> list[int]:
@@ -219,6 +223,12 @@ def parser(description: str, defaults: Defaults, name: str) -> argparse.Argument
     )
     p.add_argument("--samples", type=positive_int, default=8, help="For SVI: samples of each latent point.")
     p.add_argument("--batch-size", type=positive_int, default=None, help="For SVI: the size of each mini-batch.")
+    p.add_argument(
+        "--warm-up",
+        type=int,
+        default=0,
+        help="For the DP-GP-LVM: the number of steps at the start that do not change the Dirichlet process.",
+    )
     p.add_argument("--output", type=Path, default=RESULTS_DIR / name, help="Directory for the results.")
     p.add_argument("--force", action="store_true", help="Run again, even if a result file exists.")
     p.add_argument("--log-every", type=int, default=100, help="Print the objective every this many steps.")
@@ -260,6 +270,7 @@ def settings(args: argparse.Namespace) -> Settings:
         sampling=args.sampling,
         samples=args.samples,
         batch_size=args.batch_size,
+        warm_up=args.warm_up,
     )
 
 
@@ -518,7 +529,9 @@ def train[M: Model](
             print(f"  {label} seed {seed} step {step:5d}: {value:.4f}")
 
     start = time.perf_counter()
-    restarts = fit_restarts(build, seeds, run.iterations, run.learning_rate, optimiser=run.optimiser, callback=log)
+    restarts = fit_restarts(
+        build, seeds, run.iterations, run.learning_rate, optimiser=run.optimiser, warm_up=run.warm_up, callback=log
+    )
     seconds = time.perf_counter() - start
     if len(seeds) == 1:
         print(f"  {label} final objective: {restarts.objective:.4f} ({seconds:.1f} s)")
