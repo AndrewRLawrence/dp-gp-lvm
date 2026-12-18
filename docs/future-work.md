@@ -77,9 +77,9 @@ expectation. It needs a `q(U)` for each pair of an observed dimension and a comp
 
 ## Better optima for the DP groups
 
-The objective is not convex, and the DP assignments frequently stop in a local optimum. The tests of the warm-up have
-577 runs of 1500 steps, with different training schedules, on 19 problems. A problem is a model and a synthetic data set
-with two or four true groups. The lowest objective of all runs on a problem is the lowest known objective.
+The objective is not convex, and a run frequently stops in a local optimum. A first test had 577 runs of 1500 steps,
+with different training schedules, on 19 problems. A problem is a model and a synthetic data set with two or four true
+groups. The lowest objective of all runs on a problem is the lowest known objective.
 
 - A run with the default training stops at an objective that is 243 higher than the lowest known objective (median of
   139 runs).
@@ -88,19 +88,135 @@ with two or four true groups. The lowest objective of all runs on a problem is t
 - The run with the lowest known objective has the true groups in 11 of the 19 problems. In the others, it has a
   different division, and in 2 problems it has one group. Thus, a lower objective does not always give the true groups.
 
-`fit_restarts` and a long `warm_up` help, but they do not solve the problem. These are ideas for a better method:
+### The causes
 
-- **First values from the data.** Now, the first assignments are random. A first clustering of the observed dimensions
-  can replace them, for example from the ARD weights of one GP for each dimension on the latent space of a trained
-  `SVIBayesianGPLVM`.
-- **Split and merge moves.** After convergence, split a group or merge two groups, train for some steps, and keep the
-  result if the objective is lower. Hughes and Sudderth (2013) use birth and merge moves for DP mixture models. A move of
-  this type can leave a local optimum, and the objective never becomes worse.
-- **Restarts that stop early.** Train many seeds for a small number of steps and continue only the best ones. The
-  cost of a fixed number of full restarts then gives more seeds.
+The DP assignments are not the main cause. Diagnostic runs on two of the problems gave these mean gaps to the lowest
+known objective (4 seeds for each value, 1500 steps):
 
-A study must use more than one data set, and it must confirm the result with new seeds. A first study of the warm-up
-gave a large improvement, and new seeds did not confirm it.
+| Start | Collapsed, paper data | Collapsed, two groups | SVI, paper data | SVI, two groups |
+|---|---:|---:|---:|---:|
+| Default | 249 | 237 | 419 | 439 |
+| The true groups | 174 | 262 | 302 | 510 |
+| The true latent points | 15 | 224 | -19 | 487 |
+| 4500 more L-BFGS steps after the default run | 249 | 237 | 97 | 256 |
+
+- A start at the true groups does not close the gap, and some runs leave the true groups.
+- On the paper data, a start at the true latent points closes the gap. Thus, the local optimum is in the latent space
+  there. On the second problem, no start closes the gap.
+- The default runs of the collapsed model have converged: more steps change nothing. All seeds start at the same
+  principal components, so restarts explore q(X) badly.
+- For the SVI model with gradient steps for q(U), 1500 steps are not sufficient: more steps make the gap much smaller.
+  `fit(..., inducing="after-adam")` sets q(U) to its optimum in the L-BFGS steps.
+  [svi-bound.md](svi-bound.md#the-optimum-of-qu-during-training) gives the method.
+
+### A study of training methods
+
+A study compared training methods with plain restarts (`fit_restarts`) at equal cost. These were its rules:
+
+- Each method gets the same CPU time on a problem: 6 times the time of one default run of 1500 steps. All work of a
+  method counts, also the selection of a model and moves that the method does not keep.
+- The baselines are plain restarts with a fixed number of steps. The comparison uses the better baseline of each
+  problem.
+- The methods were selected on development problems. Then a rule was written, and the selected methods ran on new
+  problems with new seeds: 12 synthetic Gaussian data sets with 2 to 4 groups, 4 synthetic data sets of counts (SVI
+  only), and 2 real data sets (colposcopy images and a CMU walk).
+- A method passes if its mean difference to the better baseline is below zero with a 95% bootstrap interval that does
+  not include zero, and if it is better on at least two thirds of the problems. The difference is in nats for each
+  observed value.
+
+### Results for the `DPGPLVM`
+
+The data sets were the 12 synthetic Gaussian data sets and the 2 real data sets, with 4 repetitions of each method.
+The baselines were plain restarts with 600 steps and with 1500 steps. The two methods of the test were:
+
+- **Restarts of two kinds, then moves (the primary method).** Restarts run for the time of two default runs. Then
+  the moves of `refine` run on the best model for the time of one default run. This repeats until the time ends. The
+  restarts are of two kinds in turn: the default start with 600 steps of `fit`, and `cluster_start` (500 steps) with
+  1000 steps of `fit`.
+- **Default restarts, then moves.** The same method with the default start only.
+
+| Comparison | Mean difference for each observed value | 95% interval | Data sets with a lower objective | Mean difference of the objective |
+|---|---:|---|---:|---:|
+| Restarts of two kinds and moves, against the better baseline (the primary test) | -0.0150 | -0.0274 to -0.0039 | 11 of 14 | -44 |
+| Default restarts and moves, against the better baseline | -0.0120 | -0.0208 to -0.0037 | 12 of 14 | -35 |
+| Default restarts and moves, against plain restarts with 600 steps (what the moves add) | -0.0234 | -0.0369 to -0.0121 | 13 of 14 | -75 |
+| Restarts of two kinds against default restarts, each with moves (what `cluster_start` adds) | -0.0031 | -0.0100 to 0.0041 | 10 of 14 | -9 |
+| Plain restarts with 600 steps against 1500 steps | 0.0095 | 0.0008 to 0.0192 | 8 of 14 | 35 |
+
+- The primary method passes the rule. Thus, restarts with moves reach a lower objective than plain restarts at equal
+  cost on these data sets. The moves keep a change only if the objective is lower, as the birth and merge moves of
+  Hughes and Sudderth (2013) for DP mixture models.
+- The moves give the gain. The test does not show clearly that `cluster_start` adds something: the interval of its
+  difference includes zero. Its largest gains were on data sets with four groups, and one of these became worse.
+- The groups are also better. The adjusted Rand index of the selected model on the synthetic data sets is 0.99 and
+  0.98 for the two methods with moves, 0.86 for plain restarts with 600 steps, and 0.79 for plain restarts with 1500
+  steps. No result of a method with moves had one group (0 of 112). 4 of 112 results of plain restarts had one group.
+- With half of the time, the result is the same: -76 (11 of 14 data sets) and -65 (12 of 14) for the two methods with
+  moves.
+- The two real data sets do not agree. On the colposcopy images, the two methods with moves are 49 and 104 lower than
+  the better baseline. On the CMU walk, they are 34 and 92 higher. Two data sets are not sufficient for a statement
+  about real data.
+- No number of steps is the best for plain restarts. With the time of 6 default runs, 1500 steps are better in the
+  mean. With the time of 3 default runs, 600 steps are better on 11 of 14 data sets.
+- The accepted trials of the moves in the primary method: rotate 38%, reset 27%, reassign 12%, merge 5%, split 1%.
+
+The limits of the test: each model had 5 latent dimensions, 25 inducing points, and 8 DP components. The synthetic data
+sets came from one generator, with 80 to 113 rows and 22 to 38 observed dimensions.
+
+### Results for the `SVIDPGPLVM`
+
+The method of the test was `fit_restarts(..., iterations=1500, inducing="after-adam")`. The baselines were plain
+restarts with gradient steps for q(U) and 1500, 3000, or 4500 steps. The data sets were all 18, with 3 repetitions.
+The score is `evaluate()`.
+
+| Comparison | Mean difference for each observed value | 95% interval | Data sets with a lower objective | Mean difference of the objective |
+|---|---:|---|---:|---:|
+| `"after-adam"` against the better baseline (the primary test) | -0.0254 | -0.0334 to -0.0180 | 18 of 18 | -69 |
+| `"after-adam"` against gradient steps with 1500 steps | -0.0646 | -0.0842 to -0.0478 | 18 of 18 | -190 |
+| `"optimal"` against the better baseline | -0.0156 | -0.0274 to -0.0041 | 15 of 18 | -43 |
+
+- The method passes the rule: it is lower than the better baseline on each of the 18 data sets.
+- A second, small family of 4 data sets had the rational quadratic kernel and a larger model. There, `"after-adam"`
+  was 111 lower than gradient steps with 1500 steps, but 50 higher than the better baseline, which was gradient steps
+  with 4500 steps on 3 of the 4 data sets. The intervals include zero.
+- The rule for the default of `fit` was written before the test: `"after-adam"` becomes the default only if it is also
+  not worse in the second family. Thus, `"gradient"` stays the default, and `"after-adam"` is an option.
+
+[svi-bound.md](svi-bound.md#results-of-a-test-at-equal-cost) gives all results of this test.
+
+### Ideas that stay open
+
+- **Moves for the SVI model.** `refine` uses the collapsed lower bound of each observed dimension, so it is for the
+  `DPGPLVM` only. A first version for the `SVIDPGPLVM` was 72 lower than the best plain restarts on the 4 development
+  data sets. It did not go to the test on new data, so this is not a confirmed result.
+- **The number of steps of each restart.** No number of steps was the best for plain restarts. The CMU walk needs
+  long restarts: there, plain restarts with 1500 steps were 110 lower than plain restarts with 600 steps, and the
+  moves did not close this difference. A rule that selects the number of steps from the first restarts can help.
+- **Restarts that stop early.** Train many seeds for a small number of steps and continue only the best ones. On the
+  development data sets, this changed the mean result by not more than 21. Thus, it had no part in the test on new
+  data.
+- **A different start of the latent space for each seed.** All seeds start at the same principal components. A random
+  rotation of this start with a smaller first variance gave no clear gain on the development data sets: 12 lower in
+  the mean, and better on 2 of 4 data sets. The moves `"rotate"` and `"reset"` of `refine` change the latent space
+  after the training.
+- **A better first division.** `cluster_start` helped on some data sets with four groups, and it did not help in the
+  mean. A different measure than the ARD weights can give better clusters, for example the lower bound of each
+  observed dimension with the hyperparameters of each other dimension.
+- **The moves with a linear mean in the mapping.** With a linear mean, the training finds the true groups much less
+  frequently, but the true groups have the better lower bound ([results](mean-functions.md#dp-groups)). `refine` and
+  `cluster_start` work with a mean function, and the move `"reassign"` uses the lower bound of each observed dimension
+  directly. No test measured the moves on these data sets.
+- **The default training of q(U).** `inducing="after-adam"` was better than gradient steps on each of 18 data sets
+  with the RBF kernel. A test with 4 data sets, the rational quadratic kernel, and a larger model did not confirm
+  this. A larger test with more kernels and sizes can show if `"after-adam"` can become the default, and for which
+  models `"optimal"` is better. In the small test, `"optimal"` was the best method on 3 of 4 data sets.
+- **Newton steps for other likelihoods.** On the 4 data sets of counts, `"after-adam"` was 64 lower than the better
+  baseline at equal cost (4 of 4 data sets). Each evaluation is 2 to 4 times as expensive, so a rule for the number
+  of Newton steps can make this better.
+- **The objective and the true groups.** A lower objective does not always come with better groups. In the test of
+  the `DPGPLVM`, the methods with a lower objective also had better groups. On the 12 synthetic Gaussian data sets,
+  the adjusted Rand index was 0.62 to 0.74 for each method of the `SVIDPGPLVM`, and 0.79 to 0.99 for each method of
+  the `DPGPLVM`. Thus, the SVI model finds the true groups less frequently, also with the better training.
 
 ## Mean functions
 
