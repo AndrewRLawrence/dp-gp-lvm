@@ -15,6 +15,7 @@ from dp_gp_lvm._numerics import DTYPE, ArrayInput, as_numpy
 from dp_gp_lvm.kernels import ARDRBFKernel, Kernel, KernelFamily
 from dp_gp_lvm.latent_priors import LatentPrior
 from dp_gp_lvm.likelihoods import Likelihood
+from dp_gp_lvm.means import MeanFunction, positive_mean_parameters, raw_mean_parameters, total_ard_weights
 from dp_gp_lvm.optim import OptimiserName
 from dp_gp_lvm.prediction import (
     LatentPrediction,
@@ -51,6 +52,11 @@ class SVIMRD(SVIModel):
         :class:`~dp_gp_lvm.MixedLikelihood` are the dimensions of all views, in the order of the views.
     latent_prior : LatentPrior, optional
         The prior on the latent space. The default is the standard normal prior.
+    mean_function : type of MeanFunction, optional
+        The mean function of the mapping from the latent space to the data, for example
+        :class:`~dp_gp_lvm.LinearMean`. The default is a zero mean. q(U) then also has the weights of the mean
+        function. The bias of each observed dimension keeps its first value, because the offset of the mean function
+        has the same effect.
     num_samples : int, default 8
         The number of samples of each latent point for one evaluation of the objective.
     batch_size : int, optional
@@ -75,6 +81,7 @@ class SVIMRD(SVIModel):
         kernel: KernelFamily = ARDRBFKernel,
         likelihood: Likelihood | None = None,
         latent_prior: LatentPrior | None = None,
+        mean_function: type[MeanFunction] | None = None,
         num_samples: int = DEFAULT_SAMPLES,
         batch_size: int | None = None,
         sampling: Sampling | None = None,
@@ -95,6 +102,7 @@ class SVIMRD(SVIModel):
             num_inducing_points,
             likelihood=likelihood,
             latent_prior=latent_prior,
+            mean_function=mean_function,
             num_samples=num_samples,
             batch_size=batch_size,
             sampling=sampling,
@@ -108,6 +116,8 @@ class SVIMRD(SVIModel):
         likelihood_shapes = self.likelihood.hyperparameter_shapes()
         self.kernels_raw = nn.ModuleList([raw_parameters(kernel_shapes, 1, dtype, device) for _ in views])
         self.likelihoods_raw = nn.ModuleList([raw_parameters(likelihood_shapes, 1, dtype, device) for _ in views])
+        means_raw = [raw_mean_parameters(mean_function, num_latent_dims, 1, dtype, device) for _ in views]
+        self.means_raw = nn.ModuleList([raw for raw in means_raw if raw is not None])
         self.x_us = nn.ParameterList(
             [nn.Parameter(self._tensor(self._inducing_init(num_inducing_points))) for _ in views]
         )
@@ -144,9 +154,17 @@ class SVIMRD(SVIModel):
         return [self.kernel_family.build(positive_values(raw)) for raw in self.kernel_parameters]
 
     @property
+    def mean_functions(self) -> list[MeanFunction | None]:
+        """The mean function of each view with the current weight variances, or ``None`` for a zero mean."""
+        if self.mean_function_family is None:
+            return [None] * self.number_of_views
+        parameters = [raw for raw in self.means_raw if isinstance(raw, nn.ParameterDict)]
+        return [self.mean_function_family.build(positive_mean_parameters(raw)) for raw in parameters]
+
+    @property
     def ard_weights(self) -> list[torch.Tensor]:
-        """The ARD weights of each view, each with the shape ``(1, Q)``."""
-        return [kernel.ard_weights for kernel in self.kernels]
+        """The ARD weights of each view, each with the shape ``(1, Q)``. They include those of the mean function."""
+        return [total_ard_weights(k, m) for k, m in zip(self.kernels, self.mean_functions, strict=True)]
 
     @property
     def inducing_input(self) -> list[torch.Tensor]:
@@ -167,16 +185,27 @@ class SVIMRD(SVIModel):
     def function_moments(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         u_tril = self.u_tril
         moments = [
-            function_moments(kernel, x_u, x, self.u_mean[dims], u_tril[dims])
-            for kernel, x_u, dims in zip(self.kernels, self.x_us, self.view_slices, strict=True)
+            function_moments(kernel, x_u, x, self.u_mean[dims], u_tril[dims], mean_function)
+            for kernel, x_u, dims, mean_function in zip(
+                self.kernels, self.x_us, self.view_slices, self.mean_functions, strict=True
+            )
         ]
         return torch.cat([mean for mean, _ in moments]), torch.cat([variance for _, variance in moments])
+
+    def mean_weights(self) -> list[tuple[torch.Tensor, torch.Tensor]]:
+        """Return the posterior means and variances of the weights of the mean function of each view.
+
+        Each has the shape ``(Dv, K)``. The order of the weights is the order of the basis functions. The offset does
+        not include the bias.
+        """
+        return [self._weight_moments(m, dims) for m, dims in zip(self.mean_functions, self.view_slices, strict=True)]
 
     def hyperprior_log_likelihood(self) -> torch.Tensor:
         """Return the standard log-normal log density of the hyperparameters of all views."""
         kernels = [kernel.prior_log_likelihood for kernel in self.kernels]
         likelihoods = [log_normal_prior(positive_values(raw)) for raw in self.likelihood_parameters]
-        return torch.stack(kernels + likelihoods).sum()
+        means = [mean.prior_log_likelihood for mean in self.mean_functions if mean is not None]
+        return torch.stack(kernels + likelihoods + means).sum()
 
     @override
     def prior_terms(self) -> torch.Tensor:

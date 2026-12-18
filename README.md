@@ -144,6 +144,25 @@ one sequence, give `sequence_ids` to `GPPrior`. Sequences are then independent i
 For cyclic motion, for example a walk, use a kernel with a periodic part:
 `GPPrior(times, SumKernel.of(ARDRBFKernel, ARDPeriodicKernel))`. The model learns the period.
 
+All GPs have a zero mean by default, so a forecast far from the data cannot continue a trend. For data with a trend,
+give a linear mean function to the time prior:
+
+```python
+from dp_gp_lvm import ARDRBFKernel, GPPrior, LinearMean
+
+prior = GPPrior(times, ARDRBFKernel, mean_function=LinearMean)  # Each latent dimension has an offset and a slope.
+```
+
+The models integrate the weights of the mean function out. The models also take the argument `mean_function=LinearMean`,
+which adds a linear part to the mapping from the latent space to the data. Use these options with care:
+
+- With an RBF time kernel, the linear time mean gave a better forecast of the columns with a trend for all 12 test
+  walks. It did not decrease the error of all columns, and it made the forecast of a walk without a strong trend worse.
+- Do not use a linear mean in the mapping to find groups with the DP-GP-LVM. The training then found the true groups
+  much less frequently.
+
+[docs/mean-functions.md][mean-functions] gives the equations, the results, and more advice.
+
 ### Other kernels and other data types
 
 The lower bound of the paper has a closed form only for the RBF kernel and Gaussian noise. The SVI models do not
@@ -221,6 +240,7 @@ groups from such data. `CHANGELOG.md` gives the measured limits.
 | `ARDMatern12Kernel`, `ARDMatern32Kernel`, `ARDMatern52Kernel` | Matérn kernels with ARD weights. | Rasmussen and Williams (2006) |
 | `ARDRationalQuadraticKernel`, `ARDPeriodicKernel`, `ARDLinearKernel` | More kernels with ARD weights. | Rasmussen and Williams (2006) |
 | `SumKernel`, `ProductKernel` | The sum and the product of kernels. | - |
+| `ConstantMean`, `LinearMean` | Mean functions with integrated Gaussian weights, for a `GPPrior` and for each model. | Rasmussen and Williams (2006), section 2.7 |
 | `GPPrior` | A GP prior on the latent space for sequence data. The default is `StandardNormalPrior`. | Damianou et al. (2016), section 3.3.2 |
 | `SVIDPGPLVM`, `SVIBayesianGPLVM`, `SVIMRD` | The three models with stochastic variational inference. They take each kernel and each likelihood. | Lalchand et al. (2022) |
 | `GaussianLikelihood`, `StudentTLikelihood`, `LaplaceLikelihood` | Likelihoods for real values. | - |
@@ -287,6 +307,8 @@ Each experiment also takes the options of the extensions:
 | `--kernel` | `rbf` (default), `matern52`, `matern32`, `matern12`, `rational-quadratic`, `periodic`, `linear`, `rbf+linear`, `rbf+periodic` | The kernel on the latent space. Kernels other than `rbf` need `--inference svi`. |
 | `--likelihood` | `gaussian` (default), `student-t`, `laplace`, `poisson`, `bernoulli`, `beta` | The likelihood. Likelihoods other than `gaussian` need `--inference svi`. The experiment does not standardise the data for `poisson`, `bernoulli`, and `beta`. |
 | `--latent-prior` | `standard` (default), `time` | `time` puts a GP prior on the latent space. The row number is the time. `--time-kernel` sets its kernel. |
+| `--time-mean` | `zero` (default), `constant`, `linear` | The mean function of the time prior. |
+| `--mean-function` | `zero` (default), `constant`, `linear` | The mean function of the mapping from the latent space to the data. |
 | `--sampling`, `--samples`, `--batch-size` | - | The samples and the mini-batches of the SVI models. |
 | `--warm-up` | 0 (default) | The number of steps at the start that do not change the group assignments. |
 
@@ -412,7 +434,7 @@ experiments/      The experiments of the paper and the thesis.
 data/             The data sets of the experiments.
 tests/            The tests and the legacy golden values.
 scripts/          The golden-value generator and the CI scripts.
-docs/             The review of the legacy behaviours, the derivation of the SVI lower bound, and the future work.
+docs/             The review of the legacy behaviours, the SVI lower bound, the mean functions, and the future work.
 ```
 
 ## Changes from the legacy version
@@ -466,6 +488,7 @@ The code has the [MIT license][license]. The data sets have their own licences. 
 [data-readme]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/data/README.md
 [future-work]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/future-work.md
 [legacy-quirks]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/legacy-quirks.md
+[mean-functions]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/mean-functions.md
 [license]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/LICENSE
 [first-port]: https://github.com/AndrewRLawrence/dp-gp-lvm/pull/3
 [svi-bound]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/svi-bound.md

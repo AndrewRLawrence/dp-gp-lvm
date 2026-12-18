@@ -2,8 +2,12 @@
 
 The data is one walking sequence of CMU subject 7. The experiment removes a block of frames in the middle of the
 sequence and the last frames. A model with a GP prior on the latent space (``GPPrior``) then predicts the removed
-frames from their times only (Damianou et al. 2016, section 4.2). Two predictions without a model give the scale of
-the errors: the mean of the training data, and the linear interpolation of the adjacent training frames.
+frames from their times only (Damianou et al. 2016, section 4.2). Three predictions without a model give the scale of
+the errors: the mean of the training data, the linear interpolation of the adjacent training frames, and one straight
+line in time for each joint angle.
+
+Some columns of the data have a trend, for example the forward position of the root. The experiment also gives the
+errors of these columns alone. Compare the runs with and without ``--time-mean linear`` and ``--mean-function linear``.
 
 Run ``uv run python -m experiments.cmu_dynamics --help`` for the options.
 """
@@ -33,6 +37,9 @@ DEFAULTS = Defaults(iterations=1500, learning_rate=0.05, latent_dims=8, inducing
 
 #: The smallest standard deviation of a joint angle that the experiment keeps. Some angles of the data are constant.
 MIN_STD = 1e-8
+
+#: A column has a trend if a straight line in time explains more than this part of its training variance.
+TREND_R_SQUARED = 0.5
 
 
 def split_frames(num_frames: int, gap: int, horizon: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -81,6 +88,28 @@ def interpolate(times: np.ndarray, train_times: np.ndarray, y_train: np.ndarray)
     return np.stack([np.interp(times, train_times, column) for column in y_train.T], axis=1)
 
 
+def straight_line(times: np.ndarray, train_times: np.ndarray, y_train: np.ndarray) -> np.ndarray:
+    """Return the least-squares line of each training column at some times."""
+    coefficients = np.polynomial.polynomial.polyfit(train_times, y_train, 1)
+    return np.polynomial.polynomial.polyval(times, coefficients).T
+
+
+def trending_columns(train_times: np.ndarray, y_train: np.ndarray) -> np.ndarray:
+    """Return a Boolean mask of the columns with a trend. It uses only the training frames."""
+    residual = y_train - straight_line(train_times, train_times, y_train)
+    return 1.0 - residual.var(axis=0) / y_train.var(axis=0) > TREND_R_SQUARED
+
+
+def all_scores(
+    truth: np.ndarray, mean: np.ndarray, trending: np.ndarray, variance: np.ndarray | None = None
+) -> dict[str, float]:
+    """Return the scores of all columns and the root mean squared error of the columns with a trend."""
+    result = scores(truth, mean, variance)
+    if trending.any():
+        result["trend_rmse"] = scores(truth[:, trending], mean[:, trending])["rmse"]
+    return result
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the experiment from the command line."""
     p = parser(__doc__.splitlines()[0], DEFAULTS, "cmu_dynamics")
@@ -104,36 +133,49 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"CMU subject 7, sequence {args.sequence}: N={y_train.shape[0]}, D={y_train.shape[1]}, "
         f"gap={middle.size} frames, horizon={future.size} frames."
     )
+    train_times = times[train_frames]
+    trending = trending_columns(train_times, y_train)
+    print(f"{trending.sum()} of the {trending.size} columns have a trend.")
     held_out = {"gap": (times[middle], y_middle), "future": (times[future], y_future)}
     rows: list[tuple[str, str, dict[str, float]]] = []
     for part, (part_times, truth) in held_out.items():
-        rows.append(("training mean", part, scores(truth, np.zeros_like(truth), np.ones_like(truth))))
+        zeros, ones = np.zeros_like(truth), np.ones_like(truth)
+        line = straight_line(part_times, train_times, y_train)
+        rows.append(("training mean", part, all_scores(truth, zeros, trending, ones)))
         rows.append(
-            ("linear interpolation", part, scores(truth, interpolate(part_times, times[train_frames], y_train)))
+            ("linear interpolation", part, all_scores(truth, interpolate(part_times, train_times, y_train), trending))
         )
+        rows.append(("straight line", part, all_scores(truth, line, trending)))
     for label in args.models:
         result = f"{label}_cmu_dynamics_seq{args.sequence}"
         if not store.skip(result):
-            trained = train(partial(build_model, label, y_train, run, times[train_frames]), run, label)
+            trained = train(partial(build_model, label, y_train, run, train_times), run, label)
             arrays: dict[str, np.ndarray | float] = {**trained.arrays()}
             for part, (part_times, truth) in held_out.items():
                 prediction = trained.model.predict_from_inputs(part_times)
                 mean, variance = prediction.mean.cpu().numpy(), prediction.variance.cpu().numpy()
                 arrays |= {f"{part}_mean": mean, f"{part}_variance": variance, f"{part}_truth": truth}
                 arrays |= {f"{part}_latent_mean": prediction.latent_mean.cpu().numpy(), f"{part}_times": part_times}
-                arrays |= {f"{part}_{key}": value for key, value in scores(truth, mean, variance).items()}
+                values = all_scores(truth, mean, trending, variance)
+                arrays |= {f"{part}_{key}": value for key, value in values.items()}
             config = {"sequence": args.sequence, "frame_step": args.frame_step, **vars(run), **trained.config()}
-            store.save(result, config, y_train=y_train, train_times=times[train_frames], **arrays)
+            store.save(result, config, y_train=y_train, train_times=train_times, trending=trending, **arrays)
         saved = store.load(result)
+        keys = ("rmse", "trend_rmse", "log_density")
         rows.extend(
-            (label, part, {"rmse": float(saved[f"{part}_rmse"]), "log_density": float(saved[f"{part}_log_density"])})
+            (label, part, {key: float(saved[f"{part}_{key}"]) for key in keys if f"{part}_{key}" in saved})
             for part in held_out
         )
         save_figure(store.directory / f"{result}_latent.pdf", partial(plot_latent_space, saved))
     print("\nPrediction of the removed frames (standardised joint angles):")
     for label, part, values in sorted(rows, key=lambda row: (row[1], row[0])):
-        density = f"{values['log_density']:8.3f}" if "log_density" in values else "       -"
-        print(f"  {part:6s} {label:22s} RMSE {values['rmse']:6.3f}   mean log density {density}")
+        trend, density = (
+            f"{values[key]:7.3f}" if key in values else "      -" for key in ("trend_rmse", "log_density")
+        )
+        print(
+            f"  {part:6s} {label:22s} RMSE {values['rmse']:6.3f}   RMSE of the columns with a trend {trend}"
+            f"   mean log density {density}"
+        )
     return 0
 
 

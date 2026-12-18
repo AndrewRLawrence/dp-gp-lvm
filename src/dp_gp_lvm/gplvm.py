@@ -16,7 +16,15 @@ import torch
 from torch import nn
 
 from dp_gp_lvm._base import DEFAULT_INDUCING_POINTS, DEFAULT_LATENT_DIMS, LatentVariableModel, check_positive_int
-from dp_gp_lvm._bound import collapsed_factors, predictive_variance
+from dp_gp_lvm._bound import (
+    CollapsedKernel,
+    check_psi_mean,
+    collapsed_factors,
+    inducing_cholesky,
+    predictive_variance,
+    whitened_posterior,
+    with_mean,
+)
 from dp_gp_lvm._numerics import (
     DTYPE,
     ArrayInput,
@@ -31,6 +39,14 @@ from dp_gp_lvm._numerics import trace as batch_trace
 from dp_gp_lvm.distributions import log_normal_log_pdf
 from dp_gp_lvm.kernels import ARDRBFKernel
 from dp_gp_lvm.latent_priors import JointLatents, LatentPrior
+from dp_gp_lvm.means import (
+    PsiMeanFunction,
+    check_mean_function,
+    positive_mean_parameters,
+    raw_mean_parameters,
+    total_ard_weights,
+    weight_moments,
+)
 from dp_gp_lvm.optim import OptimiserName
 from dp_gp_lvm.prediction import (
     InputPrediction,
@@ -52,7 +68,7 @@ _LOG_2PI = math.log(2.0 * math.pi)
 class _ViewState:
     """The training quantities of one kernel that the test bounds and the predictions reuse."""
 
-    kernel: ARDRBFKernel
+    kernel: CollapsedKernel
     beta: torch.Tensor
     beta_b11: torch.Tensor
     psi_0: torch.Tensor
@@ -98,7 +114,12 @@ def _free_energy(
 
 
 def _view_state(
-    kernel: ARDRBFKernel, beta: torch.Tensor, x_u: torch.Tensor, mean: torch.Tensor, var: torch.Tensor, y: torch.Tensor
+    kernel: CollapsedKernel,
+    beta: torch.Tensor,
+    x_u: torch.Tensor,
+    mean: torch.Tensor,
+    var: torch.Tensor,
+    y: torch.Tensor,
 ) -> _ViewState:
     """Return the training quantities and the free energy ``F̂`` of one kernel with batch size one.
 
@@ -108,7 +129,7 @@ def _view_state(
     psi_0 = kernel.psi_0(x_u, mean, var)
     psi_1 = kernel.psi_1(x_u, mean, var)
     psi_2 = kernel.psi_2(x_u, mean, var)
-    l_uu = torch.linalg.cholesky(kernel.covariance_matrix(x_u, include_jitter=True))
+    l_uu = inducing_cholesky(kernel, x_u)
     whitened, l_a, c = collapsed_factors(beta_b11, l_uu, psi_1, psi_2)
     f_hat = _free_energy(beta, l_a, whitened, psi_0, c, y)
     return _ViewState(kernel, beta, beta_b11, psi_0, psi_1, psi_2, l_uu, whitened, l_a, c, f_hat)
@@ -133,6 +154,14 @@ def _augmented_free_energy(
     psi_2 = state.psi_2 + kernel.psi_2(x_u, test_mean, test_variance)
     whitened, l_a, c = collapsed_factors(state.beta_b11, state.l_uu, psi_1, psi_2)
     return _free_energy(state.beta, l_a, whitened, psi_0, c, torch.cat([y_train, y_test]))
+
+
+def _view_weights(
+    state: _ViewState, mean_function: PsiMeanFunction, y: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return the posterior means and variances, each ``(Dv, K)``, of the weights of the mean function."""
+    mean, variance = whitened_posterior(state.beta_b11, state.l_a, state.c, y.unsqueeze(0))
+    return weight_moments(mean_function, mean.squeeze(0).T, variance)
 
 
 def _view_moments(
@@ -194,6 +223,9 @@ class BayesianGPLVM(LatentVariableModel):
     latent_prior : LatentPrior, optional
         The prior on the latent space. The default is the standard normal prior. Use a
         :class:`~dp_gp_lvm.GPPrior` for sequence data.
+    mean_function : type of PsiMeanFunction, optional
+        The mean function of the mapping from the latent space to the data: :class:`~dp_gp_lvm.LinearMean` or
+        :class:`~dp_gp_lvm.ConstantMean`. The model integrates its weights out. The default is a zero mean.
     seed : int, optional
         The seed of the random generator for the initial values.
     dtype : torch.dtype, default torch.float64
@@ -214,6 +246,7 @@ class BayesianGPLVM(LatentVariableModel):
         num_inducing_points: int = DEFAULT_INDUCING_POINTS,
         *,
         latent_prior: LatentPrior | None = None,
+        mean_function: type[PsiMeanFunction] | None = None,
         seed: int | None = None,
         dtype: torch.dtype = DTYPE,
         device: torch.device | str | None = None,
@@ -228,6 +261,7 @@ class BayesianGPLVM(LatentVariableModel):
         if num_inducing_points >= num_samples:
             msg = "The number of inducing points must be less than the number of observations."
             raise ValueError(msg)
+        check_psi_mean(mean_function)
         rng = np.random.default_rng(seed)
         super().__init__(
             y_np,
@@ -240,6 +274,8 @@ class BayesianGPLVM(LatentVariableModel):
         )
         self.register_buffer("y_train", self._tensor(y_np))
         self.kernel_raw = _kernel_parameters(num_latent_dims, dtype, device)
+        self.mean_function_family = mean_function
+        self.mean_raw = raw_mean_parameters(mean_function, num_latent_dims, 1, dtype, device)
         self.x_u = nn.Parameter(self._tensor(self._inducing_init(num_inducing_points)))
 
     @property
@@ -248,9 +284,16 @@ class BayesianGPLVM(LatentVariableModel):
         return ARDRBFKernel(positive(self.kernel_raw[0]), positive(self.kernel_raw[1]))
 
     @property
+    def mean_function(self) -> PsiMeanFunction | None:
+        """The mean function with the current weight variances, or ``None`` for a zero mean. The batch size is one."""
+        if self.mean_function_family is None:
+            return None
+        return self.mean_function_family.build(positive_mean_parameters(self.mean_raw))
+
+    @property
     def ard_weights(self) -> torch.Tensor:
-        """The ARD weights, with the shape ``(1, Q)``."""
-        return self.kernel.ard_weights
+        """The ARD weights, with the shape ``(1, Q)``. They include the weights of the mean function."""
+        return total_ard_weights(self.kernel, self.mean_function)
 
     @property
     def signal_variance(self) -> torch.Tensor:
@@ -270,11 +313,24 @@ class BayesianGPLVM(LatentVariableModel):
     def _state(self, latents: JointLatents | None = None) -> _ViewState:
         """Return the training quantities. A coupled ``latents`` gives the training marginals of q(X, X*)."""
         mean, variance = self._training_marginals(latents)
-        return _view_state(self.kernel, self.noise_precision, self.x_u, mean, variance, self.y_train)
+        kernel = with_mean(self.kernel, self.mean_function)
+        return _view_state(kernel, self.noise_precision, self.x_u, mean, variance, self.y_train)
+
+    def mean_weights(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return the posterior means and variances of the weights of the mean function, each with the shape ``(D, K)``.
+
+        The order of the weights is the order of the basis functions: for :class:`~dp_gp_lvm.LinearMean`, the offset
+        and then the slopes.
+        """
+        mean_function = check_mean_function(self.mean_function)
+        with torch.no_grad():
+            return _view_weights(self._state(), mean_function, self.y_train)
 
     def hyperprior_log_likelihood(self) -> torch.Tensor:
-        """Return the standard log-normal log density of the kernel hyperparameters and of the noise precision."""
-        return self.kernel.prior_log_likelihood + log_normal_log_pdf(self.noise_precision).sum()
+        """Return the standard log-normal log density of the kernel, the mean function, and the noise precision."""
+        prior = self.kernel.prior_log_likelihood + log_normal_log_pdf(self.noise_precision).sum()
+        mean_function = self.mean_function
+        return prior if mean_function is None else prior + mean_function.prior_log_likelihood
 
     def elbo(self) -> torch.Tensor:
         """Return the evidence lower bound ``F̂ - KL``.
@@ -543,6 +599,9 @@ class MRD(LatentVariableModel):
     latent_prior : LatentPrior, optional
         The prior on the latent space. The default is the standard normal prior. Use a
         :class:`~dp_gp_lvm.GPPrior` for sequence data.
+    mean_function : type of PsiMeanFunction, optional
+        The mean function of the mapping from the latent space to the data: :class:`~dp_gp_lvm.LinearMean` or
+        :class:`~dp_gp_lvm.ConstantMean`. The model integrates its weights out. The default is a zero mean.
     seed : int, optional
         The seed of the random generator for the initial values.
     dtype : torch.dtype, default torch.float64
@@ -561,6 +620,7 @@ class MRD(LatentVariableModel):
         num_inducing_points: int = DEFAULT_INDUCING_POINTS,
         *,
         latent_prior: LatentPrior | None = None,
+        mean_function: type[PsiMeanFunction] | None = None,
         seed: int | None = None,
         dtype: torch.dtype = DTYPE,
         device: torch.device | str | None = None,
@@ -582,6 +642,7 @@ class MRD(LatentVariableModel):
         if num_inducing_points >= n:
             msg = "The number of inducing points must be less than the number of observations."
             raise ValueError(msg)
+        check_psi_mean(mean_function)
         rng = np.random.default_rng(seed)
         super().__init__(
             np.hstack(views),
@@ -596,6 +657,9 @@ class MRD(LatentVariableModel):
         for index, view in enumerate(views):
             self.register_buffer(f"view_train_{index}", self._tensor(view))
         self.kernels_raw = nn.ModuleList([_kernel_parameters(num_latent_dims, dtype, device) for _ in views])
+        self.mean_function_family = mean_function
+        means_raw = [raw_mean_parameters(mean_function, num_latent_dims, 1, dtype, device) for _ in views]
+        self.means_raw = nn.ModuleList([raw for raw in means_raw if raw is not None])
         self.x_us = nn.ParameterList(
             [nn.Parameter(self._tensor(self._inducing_init(num_inducing_points))) for _ in views]
         )
@@ -620,9 +684,17 @@ class MRD(LatentVariableModel):
         return kernels
 
     @property
+    def mean_functions(self) -> list[PsiMeanFunction | None]:
+        """The mean function of each view with the current weight variances, or ``None`` for a zero mean."""
+        if self.mean_function_family is None:
+            return [None] * self.number_of_views
+        values = [{name: positive(p) for name, p in raw.named_parameters()} for raw in self.means_raw]
+        return [self.mean_function_family.build(value) for value in values]
+
+    @property
     def ard_weights(self) -> list[torch.Tensor]:
-        """The ARD weights of each view, each with the shape ``(1, Q)``."""
-        return [k.ard_weights for k in self.kernels]
+        """The ARD weights of each view, each with the shape ``(1, Q)``. They include those of the mean function."""
+        return [total_ard_weights(k, m) for k, m in zip(self.kernels, self.mean_functions, strict=True)]
 
     @property
     def signal_variance(self) -> list[torch.Tensor]:
@@ -642,18 +714,34 @@ class MRD(LatentVariableModel):
     def _states(self, latents: JointLatents | None = None) -> list[_ViewState]:
         """Return the training quantities of each view. A coupled ``latents`` gives the training marginals."""
         mean, var = self._training_marginals(latents)
+        kernels = [with_mean(k, m) for k, m in zip(self.kernels, self.mean_functions, strict=True)]
         return [
             _view_state(kernel, beta, x_u, mean, var, y)
-            for kernel, beta, x_u, y in zip(
-                self.kernels, self.noise_precision, self.x_us, self.views_train, strict=True
-            )
+            for kernel, beta, x_u, y in zip(kernels, self.noise_precision, self.x_us, self.views_train, strict=True)
         ]
+
+    def mean_weights(self) -> list[tuple[torch.Tensor, torch.Tensor]]:
+        """Return the posterior distribution of the weights of the mean function for each view.
+
+        Returns
+        -------
+        list of tuple of torch.Tensor
+            The means and the variances of the weights of each view, each with the shape ``(Dv, K)``. The order of
+            the weights is the order of the basis functions.
+        """
+        mean_functions = [check_mean_function(m) for m in self.mean_functions]
+        with torch.no_grad():
+            return [
+                _view_weights(state, mean_function, y)
+                for state, mean_function, y in zip(self._states(), mean_functions, self.views_train, strict=True)
+            ]
 
     def hyperprior_log_likelihood(self) -> torch.Tensor:
         """Return the standard log-normal log density of the hyperparameters and noise precisions of all views."""
         kernels = [k.prior_log_likelihood for k in self.kernels]
         noises = [log_normal_log_pdf(beta).sum() for beta in self.noise_precision]
-        return torch.stack(kernels + noises).sum()
+        means = [m.prior_log_likelihood for m in self.mean_functions if m is not None]
+        return torch.stack(kernels + noises + means).sum()
 
     def elbo(self) -> torch.Tensor:
         """Return the evidence lower bound: the sum of ``F̂`` over the views, minus the KL divergence.

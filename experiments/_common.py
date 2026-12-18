@@ -28,9 +28,11 @@ from dp_gp_lvm import (
     BayesianGPLVM,
     BernoulliLikelihood,
     BetaLikelihood,
+    ConstantMean,
     GaussianLikelihood,
     GPPrior,
     LaplaceLikelihood,
+    LinearMean,
     PoissonLikelihood,
     Restarts,
     StudentTLikelihood,
@@ -42,6 +44,7 @@ from dp_gp_lvm._numerics import column_scale
 from dp_gp_lvm.distributions import mvn_log_pdf
 from dp_gp_lvm.kernels import KernelFamily
 from dp_gp_lvm.likelihoods import Likelihood
+from dp_gp_lvm.means import PsiMeanFunction
 from dp_gp_lvm.optim import OptimiserName
 from dp_gp_lvm.svi import SVIModel
 
@@ -82,6 +85,13 @@ LIKELIHOODS: dict[str, Callable[[], Likelihood]] = {
     "beta": BetaLikelihood,
 }
 
+#: The mean functions of the ``--mean-function`` and ``--time-mean`` options.
+MEAN_FUNCTIONS: dict[str, type[PsiMeanFunction] | None] = {
+    "zero": None,
+    "constant": ConstantMean,
+    "linear": LinearMean,
+}
+
 #: The likelihoods for data that the experiments must not scale to zero mean and unit variance.
 RAW_DATA_LIKELIHOODS = frozenset({"bernoulli", "poisson", "beta"})
 
@@ -119,6 +129,8 @@ class Settings:
     likelihood: str = "gaussian"
     latent_prior: Literal["standard", "time"] = "standard"
     time_kernel: str = "matern32"
+    mean_function: str = "zero"
+    time_mean: str = "zero"
     sampling: Literal["fresh", "fixed"] | None = None
     samples: int = 8
     batch_size: int | None = None
@@ -143,8 +155,10 @@ class Settings:
         parts = ["svi"] if self.inference == "svi" else []
         parts += [self.kernel] if self.kernel != "rbf" else []
         parts += [self.likelihood] if self.likelihood != "gaussian" else []
+        parts += [f"mean-{self.mean_function}"] if self.mean_function != "zero" else []
         if self.latent_prior == "time":
             parts += ["time"] if self.time_kernel == "matern32" else ["time", self.time_kernel]
+            parts += [f"timemean-{self.time_mean}"] if self.time_mean != "zero" else []
         parts += ["fresh"] if self.inference == "svi" and self.sampling == "fresh" else []
         parts += [f"warm{self.warm_up}"] if self.warm_up > 0 else []
         return "-".join(parts)
@@ -213,6 +227,18 @@ def parser(description: str, defaults: Defaults, name: str) -> argparse.Argument
     )
     p.add_argument("--time-kernel", choices=sorted(KERNELS), default="matern32", help="The kernel of the time prior.")
     p.add_argument(
+        "--mean-function",
+        choices=sorted(MEAN_FUNCTIONS),
+        default="zero",
+        help="The mean function of the mapping from the latent space to the data.",
+    )
+    p.add_argument(
+        "--time-mean",
+        choices=sorted(MEAN_FUNCTIONS),
+        default="zero",
+        help="The mean function of the time prior: each latent dimension has its own offset and slope.",
+    )
+    p.add_argument(
         "--sampling",
         choices=["fresh", "fixed"],
         default=None,
@@ -267,6 +293,8 @@ def settings(args: argparse.Namespace) -> Settings:
         likelihood=args.likelihood,
         latent_prior=args.latent_prior,
         time_kernel=args.time_kernel,
+        mean_function=args.mean_function,
+        time_mean=args.time_mean,
         sampling=args.sampling,
         samples=args.samples,
         batch_size=args.batch_size,
@@ -315,7 +343,7 @@ def make_model(
     mask_size: int = 1,
     times: np.ndarray | None = None,
 ) -> Model:
-    """Return a new model of one kind, with the inference, kernel, likelihood, and prior of the run settings.
+    """Return a new model of one kind, with the inference, kernel, mean function, likelihood, and prior of the run.
 
     Parameters
     ----------
@@ -341,17 +369,19 @@ def make_model(
     num_points = views[0].shape[0]
     prior = None
     if run.latent_prior == "time":
-        prior = GPPrior(np.arange(num_points) if times is None else times, KERNELS[run.time_kernel])
+        inputs = np.arange(num_points) if times is None else times
+        prior = GPPrior(inputs, KERNELS[run.time_kernel], mean_function=MEAN_FUNCTIONS[run.time_mean])
+    mean = MEAN_FUNCTIONS[run.mean_function]
     q, m, t = run.latent_dims, run.inducing_points, run.truncation_level
     if run.inference == "collapsed":
         if run.kernel != "rbf" or run.likelihood != "gaussian":
             msg = "The collapsed models need the RBF kernel and the Gaussian likelihood. Use --inference svi."
             raise ValueError(msg)
         if kind == "bgplvm":
-            return BayesianGPLVM(views[0], q, m, latent_prior=prior, seed=seed)
+            return BayesianGPLVM(views[0], q, m, latent_prior=prior, mean_function=mean, seed=seed)
         if kind == "mrd":
-            return MRD(views, q, m, latent_prior=prior, seed=seed)
-        return DPGPLVM(views[0], q, m, t, mask_size=mask_size, latent_prior=prior, seed=seed)
+            return MRD(views, q, m, latent_prior=prior, mean_function=mean, seed=seed)
+        return DPGPLVM(views[0], q, m, t, mask_size=mask_size, latent_prior=prior, mean_function=mean, seed=seed)
     kernel, likelihood = KERNELS[run.kernel], LIKELIHOODS[run.likelihood]()
     if kind == "bgplvm":
         return SVIBayesianGPLVM(
@@ -361,6 +391,7 @@ def make_model(
             kernel=kernel,
             likelihood=likelihood,
             latent_prior=prior,
+            mean_function=mean,
             num_samples=run.samples,
             batch_size=run.batch_size,
             sampling=run.sampling,
@@ -374,6 +405,7 @@ def make_model(
             kernel=kernel,
             likelihood=likelihood,
             latent_prior=prior,
+            mean_function=mean,
             num_samples=run.samples,
             batch_size=run.batch_size,
             sampling=run.sampling,
@@ -388,6 +420,7 @@ def make_model(
         kernel=kernel,
         likelihood=likelihood,
         latent_prior=prior,
+        mean_function=mean,
         num_samples=run.samples,
         batch_size=run.batch_size,
         sampling=run.sampling,

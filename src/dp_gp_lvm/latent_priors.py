@@ -14,6 +14,9 @@ an observed input, for example the time:
 
 The free parameters are :math:`\bar\mu` and the diagonal of :math:`\Lambda_q`, so their number is the same as for the
 standard normal prior.
+
+A mean function with Gaussian weights, for example a linear trend, adds its covariance to :math:`K_t`. The prior
+integrates the weights out (Rasmussen and Williams 2006, eq. 2.40), so the equations above do not change.
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ from torch import nn
 from dp_gp_lvm._numerics import DTYPE, ArrayInput, as_tensor, positive, solve_lower
 from dp_gp_lvm.distributions import kl_standard_normal
 from dp_gp_lvm.kernels import ARDRBFKernel, Kernel, KernelFamily
+from dp_gp_lvm.means import MeanFunction
 
 __all__ = ["INITIAL_LAMBDA", "GPPrior", "JointLatents", "LatentPrior", "StandardNormalPrior"]
 
@@ -45,6 +49,9 @@ INITIAL_LENGTH_SCALES = 10.0
 #: The number of periods in the range of the inputs, for the initial period of a periodic time kernel. This is the
 #: longest period that occurs two times in the data. A first value that is too short stays at a short period.
 INITIAL_PERIODS = 2.0
+
+#: The start of the name of each hyperparameter of the mean function, for example ``"mean_slope_variance"``.
+MEAN_PREFIX = "mean_"
 
 
 @dataclass(frozen=True)
@@ -267,6 +274,11 @@ class GPPrior(LatentPrior):
     kernel : KernelFamily, default ARDRBFKernel
         The kernel on the inputs, for example :class:`~dp_gp_lvm.ARDMatern32Kernel` or
         ``SumKernel.of(ARDRBFKernel, ARDPeriodicKernel)``.
+    mean_function : type of MeanFunction, optional
+        The mean function of the inputs: :class:`~dp_gp_lvm.LinearMean` for a trend, or
+        :class:`~dp_gp_lvm.ConstantMean` for an offset. The default is a zero mean. Far from the data, the forecast
+        with a zero mean goes back to zero. With a linear mean, it continues the trend. Each latent dimension and each
+        sequence has its own weights. All of them share the prior variances of the weights.
     sequence_ids : array_like, optional
         The sequence of each training point, as integers with the shape ``(N,)``. Points of different sequences are
         independent in the prior. If you do not give this argument, all points are in one sequence.
@@ -275,7 +287,8 @@ class GPPrior(LatentPrior):
         scale of one tenth of the range of the inputs. The default period of a periodic kernel is one half of the
         range, with ARD weights of 1. If you know the period, give it: the bound has many local optima in the period.
         The default ARD weight of a linear kernel is ``1 / max(t²)``, so the prior variance is not more than 1.
-        The default for the other hyperparameters is 1.
+        The default for the other hyperparameters is 1. The names of the hyperparameters of the mean function start
+        with ``"mean_"``, for example ``"mean_slope_variance"``.
     fixed : collection of str, optional
         The names of the hyperparameters that the model does not learn. They keep their initial values. The default
         is ``("signal_variance",)`` for a kernel that has this hyperparameter. With a fixed signal variance of 1, the
@@ -304,6 +317,19 @@ class GPPrior(LatentPrior):
 
     The cost of one evaluation is ``O(Q N³)``. The prior does not need the inverse of ``K_t``. It uses the Cholesky
     factor of ``B_q = I + Λ_q^½ K_t Λ_q^½``, which has no eigenvalue less than one.
+
+    The mean function gets the inputs on a scale where the training inputs are in the range from -1 to 1. Thus, the
+    unit of the inputs does not change the prior of the weights. At the ends of the range, a linear mean function adds
+    the variance ``offset_variance + slope_variance`` to the prior.
+
+    Examples
+    --------
+    A seasonal sequence has a trend, a period, and a smooth remainder:
+
+    >>> import numpy as np
+    >>> from dp_gp_lvm import ARDPeriodicKernel, ARDRBFKernel, GPPrior, LinearMean, SumKernel
+    >>> kernel = SumKernel.of(ARDRBFKernel, ARDPeriodicKernel)
+    >>> prior = GPPrior(np.arange(48), kernel, mean_function=LinearMean, initial={"k1_period": 12.0})
     """
 
     coupled: ClassVar[bool] = True
@@ -315,6 +341,7 @@ class GPPrior(LatentPrior):
         inputs: ArrayInput,
         kernel: KernelFamily = ARDRBFKernel,
         *,
+        mean_function: type[MeanFunction] | None = None,
         sequence_ids: ArrayInput | None = None,
         initial: Mapping[str, float | ArrayInput] | None = None,
         fixed: Collection[str] | None = None,
@@ -332,23 +359,46 @@ class GPPrior(LatentPrior):
         else:
             self.register_buffer("sequence_ids", self._as_ids(sequence_ids, num_points, device))
         self.kernel_family = kernel
+        self.mean_function_family = mean_function
         shapes = kernel.hyperparameter_shapes(num_input_dims)
+        mean_shapes = {} if mean_function is None else mean_function.hyperparameter_shapes(num_input_dims)
+        all_shapes = shapes | {MEAN_PREFIX + name: shape for name, shape in mean_shapes.items()}
         initial = dict(initial or {})
-        unknown = sorted((set(initial) | set(fixed or ())) - set(shapes))
+        unknown = sorted((set(initial) | set(fixed or ())) - set(all_shapes))
         if unknown:
-            msg = f"The kernel has no hyperparameters with the names {unknown}. The names are {sorted(shapes)}."
+            msg = f"The prior has no hyperparameters with the names {unknown}. The names are {sorted(all_shapes)}."
             raise ValueError(msg)
         fixed = ("signal_variance",) if fixed is None else fixed
-        self._names = tuple(shapes)
-        self.kernel_raw = nn.ParameterDict()
+        self.kernel_raw = self._raw_parameters(shapes, "", initial, fixed)
+        self.mean_raw = (
+            None if mean_function is None else self._raw_parameters(mean_shapes, MEAN_PREFIX, initial, fixed)
+        )
+
+    def _raw_parameters(
+        self,
+        shapes: Mapping[str, tuple[int, ...]],
+        prefix: str,
+        initial: Mapping[str, float | ArrayInput],
+        fixed: Collection[str],
+    ) -> nn.ParameterDict:
+        """Return the raw hyperparameters to learn. The fixed hyperparameters become buffers of the prior.
+
+        ``prefix`` is the start of each name in ``initial`` and ``fixed``, and in the names of the buffers.
+        """
+        parameters = nn.ParameterDict()
         for name, shape in shapes.items():
-            value = initial[name] if name in initial else self._default_initial(name, shapes)
+            value = initial[prefix + name] if prefix + name in initial else self._default_initial(name, shapes)
             values = np.broadcast_to(np.asarray(value, dtype=np.float64), (1, *shape))
-            raw = as_tensor(_inverse_softplus(values), dtype=dtype, device=device)
-            if name in fixed:
-                self.register_buffer(f"fixed_{name}", raw)
+            raw = as_tensor(_inverse_softplus(values), dtype=self.inputs.dtype, device=self.inputs.device)
+            if prefix + name in fixed:
+                self.register_buffer(f"fixed_{prefix}{name}", raw)
             else:
-                self.kernel_raw[name] = nn.Parameter(raw)
+                parameters[name] = nn.Parameter(raw)
+        return parameters
+
+    def _positive_values(self, raw: nn.ParameterDict, names: Collection[str], prefix: str) -> dict[str, torch.Tensor]:
+        """Return the value of each hyperparameter, learned or fixed."""
+        return {name: positive(raw[name] if name in raw else getattr(self, f"fixed_{prefix}{name}")) for name in names}
 
     @staticmethod
     def _as_inputs(inputs: ArrayInput, dtype: torch.dtype, device: torch.device | str | None) -> torch.Tensor:
@@ -392,11 +442,33 @@ class GPPrior(LatentPrior):
     @property
     def kernel(self) -> Kernel:
         """The kernel on the inputs with the current hyperparameters. The batch size is one."""
-        values = {}
-        for name in self._names:
-            raw = self.kernel_raw[name] if name in self.kernel_raw else getattr(self, f"fixed_{name}")
-            values[name] = positive(raw)
-        return self.kernel_family.build(values)
+        names = self.kernel_family.hyperparameter_shapes(self.inputs.shape[1])
+        return self.kernel_family.build(self._positive_values(self.kernel_raw, names, ""))
+
+    @property
+    def mean_function(self) -> MeanFunction | None:
+        """The mean function of the scaled inputs, or ``None`` for a zero mean. The batch size is one."""
+        if self.mean_function_family is None or self.mean_raw is None:
+            return None
+        names = self.mean_function_family.hyperparameter_shapes(self.inputs.shape[1])
+        return self.mean_function_family.build(self._positive_values(self.mean_raw, names, MEAN_PREFIX))
+
+    def scaled_inputs(self, inputs: torch.Tensor) -> torch.Tensor:
+        """Return inputs on the scale of the mean function: the training inputs are in the range from -1 to 1.
+
+        Parameters
+        ----------
+        inputs : torch.Tensor
+            The inputs, with the shape ``(N, P)``.
+
+        Returns
+        -------
+        torch.Tensor
+            The scaled inputs, with the shape ``(N, P)``. An input dimension with one value is not scaled.
+        """
+        low, high = self.inputs.amin(dim=0), self.inputs.amax(dim=0)
+        half_range = torch.where(high > low, 0.5 * (high - low), 1.0)
+        return (inputs - 0.5 * (low + high)) / half_range
 
     def _test_inputs(
         self, test_inputs: ArrayInput | None, test_sequence_ids: ArrayInput | None
@@ -431,10 +503,21 @@ class GPPrior(LatentPrior):
     ) -> torch.Tensor:
         """Return the prior covariance between two sets of inputs. Points of different sequences have zero."""
         k = self.kernel.covariance_matrix(inputs_0, inputs_1)[0]
+        mean_function = self.mean_function
+        if mean_function is not None:
+            scaled_1 = None if inputs_1 is None else self.scaled_inputs(inputs_1)
+            k = k + mean_function.covariance_matrix(self.scaled_inputs(inputs_0), scaled_1)[0]
         if ids_0 is None:
             return k
         same_sequence = ids_0.unsqueeze(-1) == (ids_0 if ids_1 is None else ids_1).unsqueeze(0)
         return k * same_sequence
+
+    def _covariance_diag(self, inputs: torch.Tensor) -> torch.Tensor:
+        """Return the prior variance of each input, with the shape ``(N,)``."""
+        mean_function, variance = self.mean_function, self.kernel.covariance_diag(inputs)[0]
+        if mean_function is None:
+            return variance
+        return variance + mean_function.covariance_diag(self.scaled_inputs(inputs))[0]
 
     def _train_covariance(self) -> torch.Tensor:
         """Return ``K_t`` of the training inputs, with the shape ``(N, N)``."""
@@ -601,5 +684,5 @@ class GPPrior(LatentPrior):
         k_test_train = self._covariance(inputs, ids, self.inputs, self.sequence_ids)
         sqrt_lambda, l_b = self._cholesky_b(k, free_variance)
         w = solve_lower(l_b, sqrt_lambda.unsqueeze(-1) * k_test_train.T)
-        variance = (self.kernel.covariance_diag(inputs)[0] - (w**2).sum(dim=1)).T
+        variance = (self._covariance_diag(inputs) - (w**2).sum(dim=1)).T
         return k_test_train @ free_mean, variance

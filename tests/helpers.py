@@ -2,13 +2,35 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import numpy as np
 import torch
 
-from dp_gp_lvm import DPGPLVM, MRD, ARDRBFKernel, BayesianGPLVM, SVIBayesianGPLVM
-from dp_gp_lvm._bound import whiten
+from dp_gp_lvm import DPGPLVM, MRD, BayesianGPLVM, SVIBayesianGPLVM
+from dp_gp_lvm._bound import CollapsedKernel, inducing_cholesky, whiten
 from dp_gp_lvm._numerics import solve_lower, transpose
 from dp_gp_lvm._numerics import trace as batch_trace
+from dp_gp_lvm.means import MeanFunction
+
+
+@dataclass(frozen=True, eq=False)
+class QuadraticMean(MeanFunction):
+    """An offset and the square of each input dimension. It shows what a new mean function must have."""
+
+    offset_variance: torch.Tensor
+    quadratic_variance: torch.Tensor
+
+    @classmethod
+    def hyperparameter_shapes(cls, num_input_dims: int) -> dict[str, tuple[int, ...]]:
+        return {"offset_variance": (1,), "quadratic_variance": (num_input_dims,)}
+
+    @property
+    def ard_weights(self) -> torch.Tensor:
+        return self.quadratic_variance
+
+    def basis(self, inputs: torch.Tensor) -> torch.Tensor:
+        return torch.cat([torch.ones_like(inputs[:, :1]), inputs**2], dim=-1)
 
 
 def copy_(target: torch.nn.Parameter, source: torch.Tensor) -> None:
@@ -23,10 +45,20 @@ def randomise(model: torch.nn.Module, rng: np.random.Generator, scale: float = 0
             parameter.add_(torch.as_tensor(scale * rng.standard_normal(parameter.shape), dtype=parameter.dtype))
 
 
+def copy_mean(target: torch.nn.ParameterDict | None, source: torch.nn.ParameterDict | None) -> None:
+    """Copy the raw weight variances of a mean function. Both models can also have a zero mean."""
+    assert (target is None) == (source is None)
+    if target is not None and source is not None:
+        for name, value in source.items():
+            copy_(target[name], value)
+
+
 def matching_dp_gp_lvm(model: BayesianGPLVM, y: np.ndarray, *, expectation: str = "plug_in") -> DPGPLVM:
     """Make a DP-GP-LVM with T = 1 and the same parameters as a Bayesian GP-LVM."""
     q, m = model.x_mean.shape[1], model.x_u.shape[0]
-    dp_model = DPGPLVM(y, q, m, truncation_level=1, expectation=expectation, seed=1)  # ty: ignore[invalid-argument-type]
+    mean_function = model.mean_function_family
+    dp_model = DPGPLVM(y, q, m, 1, expectation=expectation, mean_function=mean_function, seed=1)  # ty: ignore[invalid-argument-type]
+    copy_mean(dp_model.mean_atoms_raw, model.mean_raw)
     copy_(dp_model.x_mean, model.x_mean)
     copy_(dp_model.x_covar_raw, model.x_covar_raw)
     copy_(dp_model.x_u, model.x_u)
@@ -37,24 +69,33 @@ def matching_dp_gp_lvm(model: BayesianGPLVM, y: np.ndarray, *, expectation: str 
     return dp_model
 
 
-def kernel_columns(model: BayesianGPLVM | MRD | DPGPLVM) -> list[tuple[np.ndarray, np.ndarray, float, float]]:
-    """Return the inducing inputs and the hyperparameters (x_u, gamma, alpha, beta) of each observed dimension."""
+def kernel_columns(
+    model: BayesianGPLVM | MRD | DPGPLVM,
+) -> list[tuple[np.ndarray, np.ndarray, float, float, np.ndarray | None]]:
+    """Return the inducing inputs and the hyperparameters (x_u, gamma, alpha, beta, v) of each observed dimension.
+
+    ``v`` holds the prior variances of the weights of the mean function. It is ``None`` for a zero mean.
+    """
     if isinstance(model, MRD):
         kernels, betas, x_us, dims = model.kernels, model.noise_precision, list(model.x_us), model.view_dims
+        means = model.mean_functions
     elif isinstance(model, BayesianGPLVM):
         kernels, betas, x_us, dims = [model.kernel], [model.noise_precision], [model.x_u], [model.y_train.shape[1]]
+        means = [model.mean_function]
     else:
-        kernel, num_dims = model.kernel, model.y_train.shape[1]
+        kernel, mean, num_dims = model.kernel, model.mean_function, model.y_train.shape[1]
         kernels = [kernel.select(slice(d, d + 1)) for d in range(num_dims)]
+        means = [None if mean is None else mean.select(slice(d, d + 1)) for d in range(num_dims)]
         betas = [model.noise_precision[d : d + 1] for d in range(num_dims)]
         x_us, dims = [model.x_u] * num_dims, [1] * num_dims
     columns = []
-    for kernel, beta, x_u, size in zip(kernels, betas, x_us, dims, strict=True):
+    for kernel, beta, x_u, size, mean in zip(kernels, betas, x_us, dims, means, strict=True):
         values = (
             x_u.detach().numpy(),
             kernel.ard_weights[0].detach().numpy(),
             kernel.signal_variance.detach().item(),
             beta.detach().item(),
+            None if mean is None else mean.weight_variances[0].detach().numpy(),
         )
         columns.extend([values] * size)
     return columns
@@ -63,7 +104,8 @@ def kernel_columns(model: BayesianGPLVM | MRD | DPGPLVM) -> list[tuple[np.ndarra
 def matching_svi_bgplvm(model: BayesianGPLVM, y: np.ndarray, **kwargs: object) -> SVIBayesianGPLVM:
     """Make an SVI Bayesian GP-LVM with the q(X), inducing inputs, and hyperparameters of a Bayesian GP-LVM."""
     q, m = model.x_mean.shape[1], model.x_u.shape[0]
-    svi_model = SVIBayesianGPLVM(y, q, m, seed=1, **kwargs)  # ty: ignore[invalid-argument-type]
+    svi_model = SVIBayesianGPLVM(y, q, m, mean_function=model.mean_function_family, seed=1, **kwargs)  # ty: ignore[invalid-argument-type]
+    copy_mean(svi_model.mean_raw, model.mean_raw)
     copy_(svi_model.x_mean, model.x_mean)
     copy_(svi_model.x_covar_raw, model.x_covar_raw)
     copy_(svi_model.x_u, model.x_u)
@@ -75,7 +117,7 @@ def matching_svi_bgplvm(model: BayesianGPLVM, y: np.ndarray, **kwargs: object) -
 
 
 def gaussian_rbf_expected_log_likelihood(
-    kernel: ARDRBFKernel,
+    kernel: CollapsedKernel,
     beta: torch.Tensor,
     x_u: torch.Tensor,
     mean: torch.Tensor,
@@ -94,7 +136,7 @@ def gaussian_rbf_expected_log_likelihood(
     psi_0 = kernel.psi_0(x_u, mean, variance).expand(-1, 1)
     psi_1 = kernel.psi_1(x_u, mean, variance)
     psi_2 = kernel.psi_2(x_u, mean, variance)
-    l_uu = torch.linalg.cholesky(kernel.covariance_matrix(x_u, include_jitter=True))
+    l_uu = inducing_cholesky(kernel, x_u)
     whitened = whiten(l_uu, psi_2)
     projected = solve_lower(l_uu, transpose(psi_1)) @ y.T.unsqueeze(-1)  # (B, M, N) @ (D, N, 1) -> (D, M, 1)
     covariance = u_tril @ transpose(u_tril)
@@ -112,7 +154,7 @@ def gaussian_rbf_expected_log_likelihood(
 
 
 def optimal_inducing_distribution(
-    kernel: ARDRBFKernel,
+    kernel: CollapsedKernel,
     beta: torch.Tensor,
     x_u: torch.Tensor,
     mean: torch.Tensor,
@@ -127,8 +169,8 @@ def optimal_inducing_distribution(
     num_dims = y.shape[1]
     psi_1 = kernel.psi_1(x_u, mean, variance)
     psi_2 = kernel.psi_2(x_u, mean, variance)
-    l_uu = torch.linalg.cholesky(kernel.covariance_matrix(x_u, include_jitter=True))
-    num_inducing = x_u.shape[0]
+    l_uu = inducing_cholesky(kernel, x_u)
+    num_inducing = l_uu.shape[-1]
     beta_b11 = beta.unsqueeze(-1)
     a = beta_b11 * whiten(l_uu, psi_2) + torch.eye(num_inducing, dtype=y.dtype)
     covariance = torch.linalg.inv(a)

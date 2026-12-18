@@ -63,13 +63,45 @@ def psi_2(x_mean, x_var, x_u, gamma, alpha):
     return result
 
 
-def free_energy(y, x_mean, x_var, x_u, gamma, alpha, beta):
+def statistics(x_mean, x_var, x_u, gamma, alpha, v=None):
+    """K_uu and the psi statistics of an RBF kernel, and of a mean function h(x)ᵀ w with w ~ N(0, diag(v)).
+
+    v is (K,) for the first K functions of h(x) = (1, x). The weights are more inducing variables: their block of K_uu
+    is diag(v), and their features are diag(v) h(x). The package uses the features sqrt(v) h(x), with an identity block.
+    """
+    n, q = x_mean.shape
+    k_uu = rbf_covariance(x_u, gamma, alpha, None, include_jitter=True)
+    p0, p1, p2 = psi_0(n, alpha), psi_1(x_mean, x_var, x_u, gamma, alpha), psi_2(x_mean, x_var, x_u, gamma, alpha)
+    if v is None:
+        return k_uu, p0, p1, p2
+    m, k = x_u.shape[0], len(v)
+    all_k_uu, all_p1, all_p2 = np.zeros((m + k, m + k)), np.zeros((n, m + k)), np.zeros((m + k, m + k))
+    all_k_uu[:m, :m], all_p1[:, :m], all_p2[:m, :m] = k_uu, p1, p2
+    all_k_uu[m:, m:] = np.diag(v)
+    for i in range(n):
+        # The moments of (1, x_i): the first function is constant, so its variance is zero.
+        mean = np.concatenate([[1.0], x_mean[i]])[:k]
+        outer = np.outer(mean, mean) + np.diag(np.concatenate([[0.0], x_var[i]])[:k])
+        p0 += np.sum(v * np.diag(outer))
+        all_p1[i, m:] = v * mean
+        all_p2[m:, m:] += np.diag(v) @ outer @ np.diag(v)
+        for a in range(m):
+            all_p2[a, m] += v[0] * p1[i, a]
+            for j in range(min(q, k - 1)):
+                gamma_s = gamma[j] * x_var[i, j]
+                all_p2[a, m + 1 + j] += v[1 + j] * p1[i, a] * (x_mean[i, j] + gamma_s * x_u[a, j]) / (1.0 + gamma_s)
+    all_p2[m:, :m] = all_p2[:m, m:].T
+    return all_k_uu, p0, all_p1, all_p2
+
+
+def free_energy(y, x_mean, x_var, x_u, gamma, alpha, beta, v=None):
+    """The free energy F of one kernel, with or without a mean function."""
+    return free_energy_of_statistics(y, beta, *statistics(x_mean, x_var, x_u, gamma, alpha, v))
+
+
+def free_energy_of_statistics(y, beta, k_uu, p0, p1, p2):
     """The free energy F of supplemental eq. 14, with explicit inverses and determinants."""
     n, d = y.shape
-    k_uu = rbf_covariance(x_u, gamma, alpha, beta, include_jitter=True)
-    p0 = psi_0(n, alpha)
-    p1 = psi_1(x_mean, x_var, x_u, gamma, alpha)
-    p2 = psi_2(x_mean, x_var, x_u, gamma, alpha)
     w = beta * np.eye(n) - beta**2 * p1 @ np.linalg.inv(beta * p2 + k_uu) @ p1.T
     yy_t = y @ y.T
     return (
@@ -118,16 +150,25 @@ def softplus(x):
     return np.log1p(np.exp(x))
 
 
-def gp_log_marginal_likelihood(y, x, gamma, alpha, beta):
-    """The exact log marginal likelihood of independent GP columns with RBF covariance."""
+def covariance_with_mean(x0, x1, gamma, alpha, v=None):
+    """The covariance k(x, x') + h(x)ᵀ diag(v) h(x') of Rasmussen and Williams (2006), eq. (2.40)."""
+    k = rbf_covariance(x0, gamma, alpha, None, x1)
+    if v is None:
+        return k
+    size = len(v)
+    return k + linear_basis(x0)[:, :size] @ np.diag(v) @ linear_basis(x1)[:, :size].T
+
+
+def gp_log_marginal_likelihood(y, x, gamma, alpha, beta, v=None):
+    """The exact log marginal likelihood of independent GP columns with RBF covariance, and a mean function."""
     n, d = y.shape
-    k = rbf_covariance(x, gamma, alpha, beta, include_noise=True)
+    k = covariance_with_mean(x, x, gamma, alpha, v) + np.eye(n) / beta
     sign, log_det = np.linalg.slogdet(k)
     assert sign > 0
     return -0.5 * (d * log_det + np.trace(y.T @ np.linalg.solve(k, y)) + n * d * np.log(2.0 * np.pi))
 
 
-def predictive_moments(y_unobserved, x_mean, x_var, x_u, gamma, alpha, beta, test_mean, test_var):
+def predictive_moments(y_unobserved, x_mean, x_var, x_u, gamma, alpha, beta, v, test_mean, test_var):
     """The predictive mean and variance of each test point and unobserved dimension, for one kernel.
 
     This is the formula of Titsias and Lawrence (2010), section 4, and Damianou et al. (2016), eqs. (40) and (41), for
@@ -135,17 +176,15 @@ def predictive_moments(y_unobserved, x_mean, x_var, x_u, gamma, alpha, beta, tes
     I, with Λ = β (K_uu + β Ψ2)⁻¹ Ψ1ᵀ Y_U. The training statistics use q(X). The predictive variance of y* adds β⁻¹.
     Returns the means and the variances, each with the shape (N*, Du).
     """
-    k_uu = rbf_covariance(x_u, gamma, alpha, beta, include_jitter=True)
-    sigma = np.linalg.inv(k_uu + beta * psi_2(x_mean, x_var, x_u, gamma, alpha))
-    lam = beta * sigma @ psi_1(x_mean, x_var, x_u, gamma, alpha).T @ y_unobserved
+    k_uu, _, train_p1, train_p2 = statistics(x_mean, x_var, x_u, gamma, alpha, v)
+    sigma = np.linalg.inv(k_uu + beta * train_p2)
+    lam = beta * sigma @ train_p1.T @ y_unobserved
     difference = np.linalg.inv(k_uu) - sigma
     num_test, num_unobserved = test_mean.shape[0], y_unobserved.shape[1]
     mean, variance = np.zeros((num_test, num_unobserved)), np.zeros((num_test, num_unobserved))
     for n in range(num_test):
-        point_mean, point_var = test_mean[n : n + 1], test_var[n : n + 1]
-        p0 = psi_0(1, alpha)
-        p1 = psi_1(point_mean, point_var, x_u, gamma, alpha)[0]
-        p2 = psi_2(point_mean, point_var, x_u, gamma, alpha)
+        _, p0, p1, p2 = statistics(test_mean[n : n + 1], test_var[n : n + 1], x_u, gamma, alpha, v)
+        p1 = p1[0]
         mean[n] = lam.T @ p1
         covariance = lam.T @ (p2 - np.outer(p1, p1)) @ lam + (p0 - np.trace(difference @ p2)) * np.eye(num_unobserved)
         variance[n] = np.diag(covariance) + 1.0 / beta
@@ -153,10 +192,10 @@ def predictive_moments(y_unobserved, x_mean, x_var, x_u, gamma, alpha, beta, tes
 
 
 def training_bound(y_train, x_mean, x_var, kernels):
-    """The lower bound F(q(X)) of the training data. kernels has one (x_u, gamma, alpha, beta) for each column."""
+    """The lower bound F(q(X)) of the training data. kernels has one (x_u, gamma, alpha, beta, v) for each column."""
     total = -kl_standard_normal(x_mean, x_var)
-    for d, (x_u, gamma, alpha, beta) in enumerate(kernels):
-        total += free_energy(y_train[:, d : d + 1], x_mean, x_var, x_u, gamma, alpha, beta)
+    for d, kernel in enumerate(kernels):
+        total += free_energy(y_train[:, d : d + 1], x_mean, x_var, *kernel)
     return total
 
 
@@ -165,17 +204,18 @@ def augmented_bound(y_train, x_mean, x_var, y_test, test_mean, test_var, kernels
 
     This is Damianou et al. (2016), eq. (52). The observed columns are the first columns of y_test. They use one bound
     on the augmented data (Y, Y*). The other columns use the training term only. If y_test has all columns, this is
-    the bound of section 4.1 for fully observed test data. kernels has one (x_u, gamma, alpha, beta) for each column.
+    the bound of section 4.1 for fully observed test data. kernels has one (x_u, gamma, alpha, beta, v) for each
+    column.
     """
     num_observed = y_test.shape[1]
     y_aug = np.vstack([y_train[:, :num_observed], y_test])
     mean_aug, var_aug = np.vstack([x_mean, test_mean]), np.vstack([x_var, test_var])
     total = -kl_standard_normal(x_mean, x_var) - kl_standard_normal(test_mean, test_var)
-    for d, (x_u, gamma, alpha, beta) in enumerate(kernels):
+    for d, kernel in enumerate(kernels):
         if d < num_observed:
-            total += free_energy(y_aug[:, d : d + 1], mean_aug, var_aug, x_u, gamma, alpha, beta)
+            total += free_energy(y_aug[:, d : d + 1], mean_aug, var_aug, *kernel)
         else:
-            total += free_energy(y_train[:, d : d + 1], x_mean, x_var, x_u, gamma, alpha, beta)
+            total += free_energy(y_train[:, d : d + 1], x_mean, x_var, *kernel)
     return total
 
 
@@ -208,3 +248,39 @@ def kernel_matrix(name, x0, x1, gamma, alpha=1.0, extra=1.0):
         for j in range(x1.shape[0]):
             k[i, j] = kernel_value(name, x0[i], x1[j], gamma, alpha, extra)
     return k
+
+
+def linear_basis(x):
+    """The basis functions h(x) = (1, x) of a linear mean function, with explicit loops."""
+    n, q = x.shape
+    h = np.zeros((n, q + 1))
+    for i in range(n):
+        h[i, 0] = 1.0
+        for j in range(q):
+            h[i, j + 1] = x[i, j]
+    return h
+
+
+def gaussian_expectation(function, mean, var, num_nodes=40):
+    """E[function(x)] for x ~ N(mean, diag(var)), with a Gauss-Hermite rule on a grid. mean and var are (Q,)."""
+    nodes, weights = np.polynomial.hermite.hermgauss(num_nodes)
+    total = 0.0
+    for index in np.ndindex(*(num_nodes,) * mean.size):
+        point = mean + np.sqrt(2.0 * var) * nodes[list(index)]
+        total = total + np.prod(weights[list(index)]) / np.pi ** (0.5 * mean.size) * function(point)
+    return total
+
+
+def mean_statistics(basis, x_mean, x_var, x_u, gamma, alpha):
+    """The sums over the data of E[h hᵀ] (K, K) and E[k(x_u, x) hᵀ] (M, K), and E[h] of each point (N, K)."""
+
+    def kernel_times_basis(x):
+        k = np.array([alpha * np.exp(-0.5 * np.sum(gamma * (z - x) ** 2)) for z in x_u])
+        return np.outer(k, basis(x[None])[0])
+
+    points = list(zip(x_mean, x_var, strict=True))
+    expected = np.stack([gaussian_expectation(lambda x: basis(x[None])[0], m, v) for m, v in points])
+    product = sum(
+        gaussian_expectation(lambda x: np.outer(basis(x[None])[0], basis(x[None])[0]), m, v) for m, v in points
+    )
+    return expected, product, sum(gaussian_expectation(kernel_times_basis, m, v) for m, v in points)

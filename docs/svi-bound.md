@@ -75,7 +75,9 @@ Gaussian marginal:
 q(f_d | x) = N(aᵀ m_d,  k_d(x, x) − aᵀ a + aᵀ S_d a),      a = L_d⁻¹ k_d(X_u, x).
 ```
 
-`dp_gp_lvm.svi._bound.function_moments` computes these moments for all dimensions and all points.
+`dp_gp_lvm.svi._bound.function_moments` computes these moments for all dimensions and all points. With a mean
+function, its weights are more inducing variables, and the bias `b_d` has a fixed value.
+[Mean functions](mean-functions.md#the-svi-bound) gives the moments for this case.
 
 **The expectation over `f`.** `Likelihood.expected_log_prob` gives `E_{q(f)}[log p(y | f)]`. The Gaussian, Laplace,
 and Poisson likelihoods have closed forms. The other likelihoods use a Gauss-Hermite quadrature with 20 points.
@@ -122,7 +124,8 @@ The tests use this result as an oracle. `tests/helpers.py` has the closed form a
 
 One more property is useful to know. The initial `q(U)` is the prior (`m = 0`, `S = I`). For a stationary kernel,
 the function value then has the moments `0` and `σ²` at each point. So the initial bound does not depend on the
-latent points, and the first optimiser steps change only `q(U)` and the hyperparameters.
+latent points, and the first optimiser steps change only `q(U)` and the hyperparameters. With a linear kernel or a
+linear mean function, the initial bound depends on the latent points.
 
 ## The Dirichlet process
 
@@ -149,6 +152,8 @@ paper. Each latent dimension is a GP on an observed input `t`, for example the t
 ```text
 p(X | t) = Π_q N(x_q | 0, K_t).
 ```
+
+The GP has a zero mean by default. [Mean functions](mean-functions.md#the-time-prior) describes the prior with a trend.
 
 All latent dimensions share one kernel on `t`. Its signal variance has the fixed value 1. A different value gives the
 same functions, because the ARD weights of the kernel on the latent space can scale each latent dimension.

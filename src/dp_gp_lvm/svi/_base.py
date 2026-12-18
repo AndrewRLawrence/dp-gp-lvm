@@ -19,6 +19,7 @@ from dp_gp_lvm._numerics import DTYPE, ArrayInput, inverse_softplus, positive
 from dp_gp_lvm.distributions import log_normal_log_pdf
 from dp_gp_lvm.latent_priors import JointLatents, LatentPrior
 from dp_gp_lvm.likelihoods import GaussianLikelihood, Likelihood
+from dp_gp_lvm.means import MeanFunction, check_mean_function, count_weights, weight_moments
 from dp_gp_lvm.optim import OptimiserName
 from dp_gp_lvm.prediction import (
     InputPrediction,
@@ -163,6 +164,11 @@ class SVIModel(LatentVariableModel):
         The likelihood of the observed values. The default is :class:`~dp_gp_lvm.GaussianLikelihood`.
     latent_prior : LatentPrior, optional
         The prior on the latent space. The default is the standard normal prior.
+    mean_function : type of MeanFunction, optional
+        The mean function of the mapping from the latent space to the data, for example
+        :class:`~dp_gp_lvm.LinearMean`. The default is a zero mean. q(U) then also has the weights of the mean
+        function. The bias of each observed dimension keeps its first value, because the offset of the mean function
+        has the same effect.
     num_samples : int, default 8
         The number of samples of each latent point for one evaluation of the objective.
     batch_size : int, optional
@@ -188,7 +194,7 @@ class SVIModel(LatentVariableModel):
 
     y_train: torch.Tensor
     base_samples: torch.Tensor | None
-    bias: nn.Parameter | None
+    bias: torch.Tensor | None
 
     def __init__(
         self,
@@ -198,6 +204,7 @@ class SVIModel(LatentVariableModel):
         *,
         likelihood: Likelihood | None = None,
         latent_prior: LatentPrior | None = None,
+        mean_function: type[MeanFunction] | None = None,
         num_samples: int = DEFAULT_SAMPLES,
         batch_size: int | None = None,
         sampling: Sampling | None = None,
@@ -251,10 +258,16 @@ class SVIModel(LatentVariableModel):
         self.batch_size = None if batch_size == num_data else batch_size
         self.sampling: Sampling = sampling
         self.register_buffer("y_train", self._tensor(y_train))
+        self.mean_function_family = mean_function
         bias = likelihood.initial_bias(y_train)
-        self.bias = None if bias is None else nn.Parameter(self._tensor(bias))
-        self.u_mean = nn.Parameter(self._tensor(np.zeros((num_dims, num_inducing_points))))
-        self.u_tril_raw = nn.Parameter(self._tensor(initial_tril_raw(num_dims, num_inducing_points)))
+        if bias is not None and mean_function is not None:
+            self.register_buffer("bias", self._tensor(bias))
+        else:
+            self.bias = None if bias is None else nn.Parameter(self._tensor(bias))
+        # The weights of the mean function are the last inducing variables.
+        num_variables = num_inducing_points + count_weights(mean_function, num_latent_dims)
+        self.u_mean = nn.Parameter(self._tensor(np.zeros((num_dims, num_variables))))
+        self.u_tril_raw = nn.Parameter(self._tensor(initial_tril_raw(num_dims, num_variables)))
         self._generator = torch.Generator()
         self._generator.manual_seed(int(rng.integers(2**31)) if seed is None else seed)
         if sampling == "fixed":
@@ -274,8 +287,19 @@ class SVIModel(LatentVariableModel):
 
     @property
     def u_tril(self) -> torch.Tensor:
-        """The Cholesky factors of the covariances of the whitened q(U), with the shape ``(D, M, M)``."""
+        """The Cholesky factors of the covariances of the whitened q(U), with the shape ``(D, M, M)``.
+
+        With a mean function, its ``K`` weights are more inducing variables, and the shape is ``(D, M + K, M + K)``.
+        """
         return lower_triangular(self.u_tril_raw)
+
+    def _weight_moments(
+        self, mean_function: MeanFunction | None, dims: slice = slice(None)
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return the moments of q(w) of the weights of some observed dimensions, each with the shape ``(D, K)``."""
+        mean_function = check_mean_function(mean_function)
+        with torch.no_grad():
+            return weight_moments(mean_function, self.u_mean[dims], (self.u_tril[dims] ** 2).sum(dim=-1))
 
     @property
     @abstractmethod
@@ -306,9 +330,10 @@ class SVIModel(LatentVariableModel):
         Parameters
         ----------
         mean : torch.Tensor
-            The means ``m_d``, with the shape ``(D, M)``.
+            The means ``m_d``, with the shape ``(D, M)``, or ``(D, M + K)`` with a mean function.
         covariance : torch.Tensor
-            The covariances ``S_d``, with the shape ``(D, M, M)``. Each one must be positive definite.
+            The covariances ``S_d``, with the shape ``(D, M, M)``, or ``(D, M + K, M + K)`` with a mean function. Each
+            one must be positive definite.
         """
         with torch.no_grad():
             self.u_mean.copy_(mean)

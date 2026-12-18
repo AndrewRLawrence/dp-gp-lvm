@@ -5,7 +5,7 @@ from types import ModuleType
 import pytest
 
 import dp_gp_lvm
-from dp_gp_lvm import kernels, latent_priors, likelihoods, svi
+from dp_gp_lvm import kernels, latent_priors, likelihoods, means, svi
 
 #: The names that a user imports from ``dp_gp_lvm``: what a user makes, calls, or gets as a result.
 TOP_LEVEL = {
@@ -32,6 +32,7 @@ TOP_LEVEL = {
         "MixedLikelihood",
     ],
     "priors on the latent space": ["GPPrior", "StandardNormalPrior"],
+    "mean functions": ["ConstantMean", "LinearMean"],
     "results": [
         "LatentPrediction",
         "MissingDataPrediction",
@@ -58,6 +59,7 @@ MODULES: dict[ModuleType, list[str]] = {
     ],
     likelihoods: [*TOP_LEVEL["likelihoods"], "Likelihood", "UNIT_INTERVAL_MARGIN"],
     latent_priors: [*TOP_LEVEL["priors on the latent space"], "LatentPrior", "JointLatents", "INITIAL_LAMBDA"],
+    means: [*TOP_LEVEL["mean functions"], "MeanFunction", "PsiMeanFunction"],
     svi: [
         "SVIBayesianGPLVM",
         "SVIMRD",

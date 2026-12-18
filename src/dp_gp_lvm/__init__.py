@@ -30,6 +30,7 @@ from dp_gp_lvm.likelihoods import (
     PoissonLikelihood,
     StudentTLikelihood,
 )
+from dp_gp_lvm.means import ConstantMean, LinearMean
 from dp_gp_lvm.prediction import (
     InputPrediction,
     LatentPrediction,
@@ -60,12 +61,14 @@ __all__ = [
     "BayesianGPLVM",
     "BernoulliLikelihood",
     "BetaLikelihood",
+    "ConstantMean",
     "DirichletProcess",
     "GPPrior",
     "GaussianLikelihood",
     "InputPrediction",
     "LaplaceLikelihood",
     "LatentPrediction",
+    "LinearMean",
     "MissingDataBound",
     "MissingDataPrediction",
     "MixedLikelihood",
