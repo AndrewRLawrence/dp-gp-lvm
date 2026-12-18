@@ -67,19 +67,8 @@ def nearest_observed_neighbour(x_train: np.ndarray, x_test: np.ndarray) -> np.nd
 
     The distance between two rows is the mean squared difference of the values that the two rows have. The function
     uses matrix products, so its largest array has the shape ``(N, N*)``. A test row that has no value in common with
-    a training row gets the index 0.
-
-    Parameters
-    ----------
-    x_train : numpy.ndarray
-        The training rows, with the shape ``(N, K)``. ``NaN`` marks a missing value.
-    x_test : numpy.ndarray
-        The test rows, with the shape ``(N*, K)``. ``NaN`` marks a missing value.
-
-    Returns
-    -------
-    numpy.ndarray
-        The integer indices, with the shape ``(N*,)``.
+    a training row gets the index 0. ``x_train`` has the shape ``(N, K)`` and ``x_test`` has the shape ``(N*, K)``.
+    ``NaN`` marks a missing value.
     """
     observed_train = (~np.isnan(x_train)).astype(np.float64)
     observed_test = (~np.isnan(x_test)).astype(np.float64)

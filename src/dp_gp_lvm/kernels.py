@@ -18,7 +18,7 @@ import math
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Self
+from typing import TYPE_CHECKING, Self, override
 
 import torch
 
@@ -66,18 +66,7 @@ class Kernel(ABC):
 
     @abstractmethod
     def select(self, index: slice | torch.Tensor) -> Self:
-        """Return the kernels of some batch entries.
-
-        Parameters
-        ----------
-        index : slice or torch.Tensor
-            The batch entries to keep.
-
-        Returns
-        -------
-        Kernel
-            A kernel batch with the selected entries.
-        """
+        """Return the kernels of some batch entries."""
 
     @property
     def batch_size(self) -> int:
@@ -139,53 +128,27 @@ class ElementaryKernel(Kernel):
     @classmethod
     @abstractmethod
     def hyperparameter_shapes(cls, num_input_dims: int) -> dict[str, tuple[int, ...]]:
-        """Return the shape of each hyperparameter of one kernel of the batch.
+        """Return the shape of each hyperparameter of one kernel of the batch, for ``Q`` input dimensions.
 
-        Parameters
-        ----------
-        num_input_dims : int
-            The number of input dimensions ``Q``.
-
-        Returns
-        -------
-        dict of str to tuple of int
-            The shape of each hyperparameter without the batch dimension, for example ``{"ard_weights": (Q,)}``.
+        The shapes do not have the batch dimension, for example ``{"ard_weights": (Q,)}``.
         """
 
     @classmethod
     def build(cls, values: Mapping[str, torch.Tensor]) -> Self:
-        """Return a kernel batch from the hyperparameter values.
+        """Return a kernel batch from the value of each hyperparameter of :meth:`hyperparameter_shapes`.
 
-        Parameters
-        ----------
-        values : mapping of str to torch.Tensor
-            The value of each hyperparameter of :meth:`hyperparameter_shapes`, with the shape ``(B, K)``.
-
-        Returns
-        -------
-        ElementaryKernel
-            The kernel batch.
+        Each value has the shape ``(B, K)``.
         """
         return cls(**values)
 
     @property
+    @override
     def hyperparameters(self) -> dict[str, torch.Tensor]:
         """The value of each hyperparameter, with the shape ``(B, K)``."""
         return {name: getattr(self, name) for name in self.hyperparameter_shapes(1)}
 
+    @override
     def select(self, index: slice | torch.Tensor) -> Self:
-        """Return the kernels of some batch entries.
-
-        Parameters
-        ----------
-        index : slice or torch.Tensor
-            The batch entries to keep.
-
-        Returns
-        -------
-        ElementaryKernel
-            A kernel batch with the selected entries.
-        """
         return self.build({name: value[index] for name, value in self.hyperparameters.items()})
 
 
@@ -212,40 +175,14 @@ class ARDRBFKernel(ElementaryKernel):
     signal_variance: torch.Tensor
 
     @classmethod
+    @override
     def hyperparameter_shapes(cls, num_input_dims: int) -> dict[str, tuple[int, ...]]:
-        """Return the shapes of the ARD weights ``(Q,)`` and of the signal variance ``(1,)``.
-
-        Parameters
-        ----------
-        num_input_dims : int
-            The number of input dimensions ``Q``.
-
-        Returns
-        -------
-        dict of str to tuple of int
-            The shape of each hyperparameter without the batch dimension.
-        """
         return {"ard_weights": (num_input_dims,), "signal_variance": (1,)}
 
+    @override
     def covariance_matrix(
         self, input_0: torch.Tensor, input_1: torch.Tensor | None = None, *, include_jitter: bool = False
     ) -> torch.Tensor:
-        """Return the covariance matrix between two sets of inputs.
-
-        Parameters
-        ----------
-        input_0 : torch.Tensor
-            The first inputs, with the shape ``(N0, Q)``.
-        input_1 : torch.Tensor, optional
-            The second inputs, with the shape ``(N1, Q)``. If you do not give them, the kernel uses ``input_0``.
-        include_jitter : bool, default False
-            If true, add a small jitter to the diagonal. This applies only when ``input_1`` is not given.
-
-        Returns
-        -------
-        torch.Tensor
-            The covariance matrices, with the shape ``(B, N0, N1)``.
-        """
         sqrt_gamma = torch.sqrt(self.ard_weights.unsqueeze(1))
         x_gamma = sqrt_gamma * input_0.unsqueeze(0)
         z_gamma = x_gamma if input_1 is None else sqrt_gamma * input_1.unsqueeze(0)
@@ -254,21 +191,8 @@ class ARDRBFKernel(ElementaryKernel):
         k = self.signal_variance.unsqueeze(-1) * torch.exp(xx + transpose(zz) + x_gamma @ transpose(z_gamma))
         return _add_jitter(k) if input_1 is None and include_jitter else k
 
+    @override
     def covariance_diag(self, input_0: torch.Tensor, *, include_jitter: bool = False) -> torch.Tensor:
-        """Return the diagonal of the covariance matrix of one set of inputs.
-
-        Parameters
-        ----------
-        input_0 : torch.Tensor
-            The inputs, with the shape ``(N, Q)``.
-        include_jitter : bool, default False
-            If true, add a small jitter.
-
-        Returns
-        -------
-        torch.Tensor
-            The diagonals, with the shape ``(B, N)``.
-        """
         ones = torch.ones((1, input_0.shape[0]), dtype=input_0.dtype, device=input_0.device)
         k = self.signal_variance * ones
         return k + JITTER if include_jitter else k
@@ -417,74 +341,24 @@ class StationaryKernel(ElementaryKernel):
     signal_variance: torch.Tensor
 
     @classmethod
+    @override
     def hyperparameter_shapes(cls, num_input_dims: int) -> dict[str, tuple[int, ...]]:
-        """Return the shapes of the ARD weights ``(Q,)`` and of the signal variance ``(1,)``.
-
-        Parameters
-        ----------
-        num_input_dims : int
-            The number of input dimensions ``Q``.
-
-        Returns
-        -------
-        dict of str to tuple of int
-            The shape of each hyperparameter without the batch dimension.
-        """
         return {"ard_weights": (num_input_dims,), "signal_variance": (1,)}
 
     @abstractmethod
     def correlation(self, squared_distance: torch.Tensor) -> torch.Tensor:
-        """Return the correlation for each scaled squared distance.
+        """Return the correlation for each scaled squared distance, with the shape ``(B, N0, N1)``."""
 
-        Parameters
-        ----------
-        squared_distance : torch.Tensor
-            The scaled squared distances, with the shape ``(B, N0, N1)``.
-
-        Returns
-        -------
-        torch.Tensor
-            The correlations, with the shape ``(B, N0, N1)``.
-        """
-
+    @override
     def covariance_matrix(
         self, input_0: torch.Tensor, input_1: torch.Tensor | None = None, *, include_jitter: bool = False
     ) -> torch.Tensor:
-        """Return the covariance matrix between two sets of inputs.
-
-        Parameters
-        ----------
-        input_0 : torch.Tensor
-            The first inputs, with the shape ``(N0, Q)``.
-        input_1 : torch.Tensor, optional
-            The second inputs, with the shape ``(N1, Q)``. If you do not give them, the kernel uses ``input_0``.
-        include_jitter : bool, default False
-            If true, add a small jitter to the diagonal. This applies only when ``input_1`` is not given.
-
-        Returns
-        -------
-        torch.Tensor
-            The covariance matrices, with the shape ``(B, N0, N1)``.
-        """
         squared_distance = _scaled_squared_distance(self.ard_weights, input_0, input_1)
         k = self.signal_variance.unsqueeze(-1) * self.correlation(squared_distance)
         return _add_jitter(k) if input_1 is None and include_jitter else k
 
+    @override
     def covariance_diag(self, input_0: torch.Tensor, *, include_jitter: bool = False) -> torch.Tensor:
-        """Return the diagonal of the covariance matrix of one set of inputs.
-
-        Parameters
-        ----------
-        input_0 : torch.Tensor
-            The inputs, with the shape ``(N, Q)``.
-        include_jitter : bool, default False
-            If true, add a small jitter.
-
-        Returns
-        -------
-        torch.Tensor
-            The diagonals, with the shape ``(B, N)``.
-        """
         ones = torch.ones((1, input_0.shape[0]), dtype=input_0.dtype, device=input_0.device)
         k = self.signal_variance * ones
         return k + JITTER if include_jitter else k
@@ -504,19 +378,9 @@ class ARDMatern12Kernel(StationaryKernel):
         The signal variance, with the shape ``(B, 1)``.
     """
 
+    @override
     def correlation(self, squared_distance: torch.Tensor) -> torch.Tensor:
-        """Return ``exp(-r)`` for each scaled squared distance ``r²``.
-
-        Parameters
-        ----------
-        squared_distance : torch.Tensor
-            The scaled squared distances, with the shape ``(B, N0, N1)``.
-
-        Returns
-        -------
-        torch.Tensor
-            The correlations, with the shape ``(B, N0, N1)``.
-        """
+        """Return ``exp(-r)`` for each scaled squared distance ``r²``."""
         return torch.exp(-_safe_sqrt(squared_distance))
 
 
@@ -534,19 +398,9 @@ class ARDMatern32Kernel(StationaryKernel):
         The signal variance, with the shape ``(B, 1)``.
     """
 
+    @override
     def correlation(self, squared_distance: torch.Tensor) -> torch.Tensor:
-        """Return ``(1 + √3 r) exp(-√3 r)`` for each scaled squared distance ``r²``.
-
-        Parameters
-        ----------
-        squared_distance : torch.Tensor
-            The scaled squared distances, with the shape ``(B, N0, N1)``.
-
-        Returns
-        -------
-        torch.Tensor
-            The correlations, with the shape ``(B, N0, N1)``.
-        """
+        """Return ``(1 + √3 r) exp(-√3 r)`` for each scaled squared distance ``r²``."""
         scaled = math.sqrt(3.0) * _safe_sqrt(squared_distance)
         return (1.0 + scaled) * torch.exp(-scaled)
 
@@ -566,19 +420,9 @@ class ARDMatern52Kernel(StationaryKernel):
         The signal variance, with the shape ``(B, 1)``.
     """
 
+    @override
     def correlation(self, squared_distance: torch.Tensor) -> torch.Tensor:
-        """Return ``(1 + √5 r + 5 r² / 3) exp(-√5 r)`` for each scaled squared distance ``r²``.
-
-        Parameters
-        ----------
-        squared_distance : torch.Tensor
-            The scaled squared distances, with the shape ``(B, N0, N1)``.
-
-        Returns
-        -------
-        torch.Tensor
-            The correlations, with the shape ``(B, N0, N1)``.
-        """
+        """Return ``(1 + √5 r + 5 r² / 3) exp(-√5 r)`` for each scaled squared distance ``r²``."""
         scaled = math.sqrt(5.0) * _safe_sqrt(squared_distance)
         return (1.0 + scaled + (5.0 / 3.0) * squared_distance) * torch.exp(-scaled)
 
@@ -603,34 +447,13 @@ class ARDRationalQuadraticKernel(StationaryKernel):
     scale_mixture: torch.Tensor
 
     @classmethod
+    @override
     def hyperparameter_shapes(cls, num_input_dims: int) -> dict[str, tuple[int, ...]]:
-        """Return the shapes of the ARD weights ``(Q,)``, the signal variance ``(1,)``, and the scale mixture ``(1,)``.
-
-        Parameters
-        ----------
-        num_input_dims : int
-            The number of input dimensions ``Q``.
-
-        Returns
-        -------
-        dict of str to tuple of int
-            The shape of each hyperparameter without the batch dimension.
-        """
         return {"ard_weights": (num_input_dims,), "signal_variance": (1,), "scale_mixture": (1,)}
 
+    @override
     def correlation(self, squared_distance: torch.Tensor) -> torch.Tensor:
-        """Return ``(1 + r² / (2 a))^(-a)`` for each scaled squared distance ``r²``.
-
-        Parameters
-        ----------
-        squared_distance : torch.Tensor
-            The scaled squared distances, with the shape ``(B, N0, N1)``.
-
-        Returns
-        -------
-        torch.Tensor
-            The correlations, with the shape ``(B, N0, N1)``.
-        """
+        """Return ``(1 + r² / (2 a))^(-a)`` for each scaled squared distance ``r²``."""
         scale_mixture = self.scale_mixture.unsqueeze(-1)
         return torch.exp(-scale_mixture * torch.log1p(squared_distance / (2.0 * scale_mixture)))
 
@@ -659,44 +482,18 @@ class ARDPeriodicKernel(ElementaryKernel):
     period: torch.Tensor
 
     @classmethod
+    @override
     def hyperparameter_shapes(cls, num_input_dims: int) -> dict[str, tuple[int, ...]]:
-        """Return the shapes of the ARD weights ``(Q,)``, the signal variance ``(1,)``, and the periods ``(Q,)``.
-
-        Parameters
-        ----------
-        num_input_dims : int
-            The number of input dimensions ``Q``.
-
-        Returns
-        -------
-        dict of str to tuple of int
-            The shape of each hyperparameter without the batch dimension.
-        """
         return {"ard_weights": (num_input_dims,), "signal_variance": (1,), "period": (num_input_dims,)}
 
+    @override
     def covariance_matrix(
         self, input_0: torch.Tensor, input_1: torch.Tensor | None = None, *, include_jitter: bool = False
     ) -> torch.Tensor:
-        """Return the covariance matrix between two sets of inputs.
+        """Return the covariance matrix without a ``(B, N0, N1, Q)`` tensor.
 
-        Parameters
-        ----------
-        input_0 : torch.Tensor
-            The first inputs, with the shape ``(N0, Q)``.
-        input_1 : torch.Tensor, optional
-            The second inputs, with the shape ``(N1, Q)``. If you do not give them, the kernel uses ``input_0``.
-        include_jitter : bool, default False
-            If true, add a small jitter to the diagonal. This applies only when ``input_1`` is not given.
-
-        Returns
-        -------
-        torch.Tensor
-            The covariance matrices, with the shape ``(B, N0, N1)``.
-
-        Notes
-        -----
         The identity ``-2 sin²(θ) = cos(2θ) - 1`` and the cosine of a difference give the exponent as two matrix
-        products. Thus, the function does not make a ``(B, N0, N1, Q)`` tensor.
+        products.
         """
         gamma = self.ard_weights.unsqueeze(1)
         frequency = 2.0 * math.pi / self.period.unsqueeze(1)
@@ -710,21 +507,8 @@ class ARDPeriodicKernel(ElementaryKernel):
         k = self.signal_variance.unsqueeze(-1) * torch.exp(exponent)
         return _add_jitter(k) if input_1 is None and include_jitter else k
 
+    @override
     def covariance_diag(self, input_0: torch.Tensor, *, include_jitter: bool = False) -> torch.Tensor:
-        """Return the diagonal of the covariance matrix of one set of inputs.
-
-        Parameters
-        ----------
-        input_0 : torch.Tensor
-            The inputs, with the shape ``(N, Q)``.
-        include_jitter : bool, default False
-            If true, add a small jitter.
-
-        Returns
-        -------
-        torch.Tensor
-            The diagonals, with the shape ``(B, N)``.
-        """
         ones = torch.ones((1, input_0.shape[0]), dtype=input_0.dtype, device=input_0.device)
         k = self.signal_variance * ones
         return k + JITTER if include_jitter else k
@@ -750,58 +534,19 @@ class ARDLinearKernel(ElementaryKernel):
     ard_weights: torch.Tensor
 
     @classmethod
+    @override
     def hyperparameter_shapes(cls, num_input_dims: int) -> dict[str, tuple[int, ...]]:
-        """Return the shape of the ARD weights ``(Q,)``.
-
-        Parameters
-        ----------
-        num_input_dims : int
-            The number of input dimensions ``Q``.
-
-        Returns
-        -------
-        dict of str to tuple of int
-            The shape of each hyperparameter without the batch dimension.
-        """
         return {"ard_weights": (num_input_dims,)}
 
+    @override
     def covariance_matrix(
         self, input_0: torch.Tensor, input_1: torch.Tensor | None = None, *, include_jitter: bool = False
     ) -> torch.Tensor:
-        """Return the covariance matrix between two sets of inputs.
-
-        Parameters
-        ----------
-        input_0 : torch.Tensor
-            The first inputs, with the shape ``(N0, Q)``.
-        input_1 : torch.Tensor, optional
-            The second inputs, with the shape ``(N1, Q)``. If you do not give them, the kernel uses ``input_0``.
-        include_jitter : bool, default False
-            If true, add a small jitter to the diagonal. This applies only when ``input_1`` is not given.
-
-        Returns
-        -------
-        torch.Tensor
-            The covariance matrices, with the shape ``(B, N0, N1)``.
-        """
         k = (self.ard_weights.unsqueeze(1) * input_0) @ (input_0 if input_1 is None else input_1).T
         return _add_jitter(k) if input_1 is None and include_jitter else k
 
+    @override
     def covariance_diag(self, input_0: torch.Tensor, *, include_jitter: bool = False) -> torch.Tensor:
-        """Return the diagonal of the covariance matrix of one set of inputs.
-
-        Parameters
-        ----------
-        input_0 : torch.Tensor
-            The inputs, with the shape ``(N, Q)``.
-        include_jitter : bool, default False
-            If true, add a small jitter.
-
-        Returns
-        -------
-        torch.Tensor
-            The diagonals, with the shape ``(B, N)``.
-        """
         k = self.ard_weights @ (input_0**2).T
         return k + JITTER if include_jitter else k
 
@@ -828,15 +573,8 @@ class CombinationKernel(Kernel):
     def of(cls, *families: KernelFamily) -> KernelCombination:
         """Return the kernel family of a combination of kernel families.
 
-        Parameters
-        ----------
-        *families : KernelFamily
-            The kernel families to combine: kernel classes, or the results of other calls of this method.
-
-        Returns
-        -------
-        KernelCombination
-            The kernel family. Give it to a model as the ``kernel`` argument.
+        The arguments are kernel classes, or the results of other calls of this method. Give the result to a model as
+        the ``kernel`` argument.
         """
         return KernelCombination(cls, families)
 
@@ -852,6 +590,7 @@ class CombinationKernel(Kernel):
         return torch.stack([kernel.ard_weights for kernel in self.kernels]).sum(dim=0)
 
     @property
+    @override
     def hyperparameters(self) -> dict[str, torch.Tensor]:
         """The value of each hyperparameter. The name of each one starts with the position of its kernel."""
         return {
@@ -860,74 +599,24 @@ class CombinationKernel(Kernel):
             for name, value in kernel.hyperparameters.items()
         }
 
+    @override
     def select(self, index: slice | torch.Tensor) -> Self:
-        """Return the kernels of some batch entries.
-
-        Parameters
-        ----------
-        index : slice or torch.Tensor
-            The batch entries to keep.
-
-        Returns
-        -------
-        CombinationKernel
-            A kernel batch with the selected entries.
-        """
         return type(self)([kernel.select(index) for kernel in self.kernels])
 
     @staticmethod
     @abstractmethod
     def combine(terms: torch.Tensor) -> torch.Tensor:
-        """Combine the values of the kernels.
+        """Combine the values of the kernels, which are stacked along the first dimension."""
 
-        Parameters
-        ----------
-        terms : torch.Tensor
-            The value of each kernel, stacked along the first dimension.
-
-        Returns
-        -------
-        torch.Tensor
-            The combined value, without the first dimension.
-        """
-
+    @override
     def covariance_matrix(
         self, input_0: torch.Tensor, input_1: torch.Tensor | None = None, *, include_jitter: bool = False
     ) -> torch.Tensor:
-        """Return the covariance matrix between two sets of inputs.
-
-        Parameters
-        ----------
-        input_0 : torch.Tensor
-            The first inputs, with the shape ``(N0, Q)``.
-        input_1 : torch.Tensor, optional
-            The second inputs, with the shape ``(N1, Q)``. If you do not give them, the kernel uses ``input_0``.
-        include_jitter : bool, default False
-            If true, add a small jitter to the diagonal. This applies only when ``input_1`` is not given.
-
-        Returns
-        -------
-        torch.Tensor
-            The covariance matrices, with the shape ``(B, N0, N1)``.
-        """
         k = self.combine(torch.stack([kernel.covariance_matrix(input_0, input_1) for kernel in self.kernels]))
         return _add_jitter(k) if input_1 is None and include_jitter else k
 
+    @override
     def covariance_diag(self, input_0: torch.Tensor, *, include_jitter: bool = False) -> torch.Tensor:
-        """Return the diagonal of the covariance matrix of one set of inputs.
-
-        Parameters
-        ----------
-        input_0 : torch.Tensor
-            The inputs, with the shape ``(N, Q)``.
-        include_jitter : bool, default False
-            If true, add a small jitter.
-
-        Returns
-        -------
-        torch.Tensor
-            The diagonals, with the shape ``(B, N)``.
-        """
         k = self.combine(torch.stack([kernel.covariance_diag(input_0) for kernel in self.kernels]))
         return k + JITTER if include_jitter else k
 
@@ -942,19 +631,8 @@ class SumKernel(CombinationKernel):
     """
 
     @staticmethod
+    @override
     def combine(terms: torch.Tensor) -> torch.Tensor:
-        """Return the sum of the values of the kernels.
-
-        Parameters
-        ----------
-        terms : torch.Tensor
-            The value of each kernel, stacked along the first dimension.
-
-        Returns
-        -------
-        torch.Tensor
-            The sum, without the first dimension.
-        """
         return terms.sum(dim=0)
 
 
@@ -968,19 +646,8 @@ class ProductKernel(CombinationKernel):
     """
 
     @staticmethod
+    @override
     def combine(terms: torch.Tensor) -> torch.Tensor:
-        """Return the product of the values of the kernels.
-
-        Parameters
-        ----------
-        terms : torch.Tensor
-            The value of each kernel, stacked along the first dimension.
-
-        Returns
-        -------
-        torch.Tensor
-            The product, without the first dimension.
-        """
         return terms.prod(dim=0)
 
 
@@ -1000,18 +667,9 @@ class KernelCombination:
     families: tuple[KernelFamily, ...]
 
     def hyperparameter_shapes(self, num_input_dims: int) -> dict[str, tuple[int, ...]]:
-        """Return the shape of each hyperparameter of one kernel of the batch.
+        """Return the shape of each hyperparameter, as :meth:`ElementaryKernel.hyperparameter_shapes`.
 
-        Parameters
-        ----------
-        num_input_dims : int
-            The number of input dimensions ``Q``.
-
-        Returns
-        -------
-        dict of str to tuple of int
-            The shape of each hyperparameter without the batch dimension. The name of each hyperparameter starts with
-            the position of its kernel, for example ``"k0_ard_weights"``.
+        The name of each hyperparameter starts with the position of its kernel, for example ``"k0_ard_weights"``.
         """
         return {
             f"k{position}_{name}": shape
@@ -1020,18 +678,7 @@ class KernelCombination:
         }
 
     def build(self, values: Mapping[str, torch.Tensor]) -> CombinationKernel:
-        """Return a kernel batch from the hyperparameter values.
-
-        Parameters
-        ----------
-        values : mapping of str to torch.Tensor
-            The value of each hyperparameter of :meth:`hyperparameter_shapes`, with the shape ``(B, K)``.
-
-        Returns
-        -------
-        CombinationKernel
-            The kernel batch.
-        """
+        """Return a kernel batch from the hyperparameter values, as :meth:`ElementaryKernel.build`."""
         kernels = []
         for position, family in enumerate(self.families):
             prefix = f"k{position}_"

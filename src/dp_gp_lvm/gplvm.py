@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import override
 
 import numpy as np
 import torch
@@ -272,13 +273,7 @@ class BayesianGPLVM(LatentVariableModel):
         return _view_state(self.kernel, self.noise_precision, self.x_u, mean, variance, self.y_train)
 
     def hyperprior_log_likelihood(self) -> torch.Tensor:
-        """Return the standard log-normal log density of the kernel hyperparameters and of the noise precision.
-
-        Returns
-        -------
-        torch.Tensor
-            The log density as a scalar.
-        """
+        """Return the standard log-normal log density of the kernel hyperparameters and of the noise precision."""
         return self.kernel.prior_log_likelihood + log_normal_log_pdf(self.noise_precision).sum()
 
     def elbo(self) -> torch.Tensor:
@@ -291,6 +286,7 @@ class BayesianGPLVM(LatentVariableModel):
         """
         return self._state().f_hat - self.kl_divergence()
 
+    @override
     def objective(self) -> torch.Tensor:
         """Return the negative sum of the lower bound and the hyperprior log density.
 
@@ -320,13 +316,8 @@ class BayesianGPLVM(LatentVariableModel):
             The means of q(X*), with the shape ``(N*, Q)``.
         test_variance : torch.Tensor
             The diagonal variances of q(X*), with the shape ``(N*, Q)``.
-        test_inputs : array_like, optional
-            The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``. Give them only if the prior on
-            the latent space is a :class:`~dp_gp_lvm.GPPrior`. ``test_mean`` and ``test_variance`` are then the free
-            parameters of the test points, not the marginals of q(X*). They can also have the free parameters of the
-            ``N`` training points in their first rows. These rows then replace the values of the model.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it only if the prior has more than one sequence.
+        test_inputs, test_sequence_ids : array_like, optional
+            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
 
         Returns
         -------
@@ -371,13 +362,8 @@ class BayesianGPLVM(LatentVariableModel):
             The means of q(X*), with the shape ``(N*, Q)``.
         test_variance : torch.Tensor
             The diagonal variances of q(X*), with the shape ``(N*, Q)``.
-        test_inputs : array_like, optional
-            The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``. Give them only if the prior on
-            the latent space is a :class:`~dp_gp_lvm.GPPrior`. ``test_mean`` and ``test_variance`` are then the free
-            parameters of the test points, not the marginals of q(X*). They can also have the free parameters of the
-            ``N`` training points in their first rows. These rows then replace the values of the model.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it only if the prior has more than one sequence.
+        test_inputs, test_sequence_ids : array_like, optional
+            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
 
         Returns
         -------
@@ -441,11 +427,8 @@ class BayesianGPLVM(LatentVariableModel):
             If true, start q(X*) at the PCA of the test data. If false, start at the nearest training points.
         optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
             The optimiser. See :func:`~dp_gp_lvm.optim.minimise`.
-        test_inputs : array_like, optional
-            The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``. Give them only if the prior on
-            the latent space is a :class:`~dp_gp_lvm.GPPrior`.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it only if the prior has more than one sequence.
+        test_inputs, test_sequence_ids : array_like, optional
+            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
 
         Returns
         -------
@@ -494,11 +477,8 @@ class BayesianGPLVM(LatentVariableModel):
             If true, start q(X*) at the PCA of the test data. If false, start at the nearest training points.
         optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
             The optimiser. See :func:`~dp_gp_lvm.optim.minimise`.
-        test_inputs : array_like, optional
-            The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``. Give them only if the prior on
-            the latent space is a :class:`~dp_gp_lvm.GPPrior`.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it only if the prior has more than one sequence.
+        test_inputs, test_sequence_ids : array_like, optional
+            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
 
         Returns
         -------
@@ -670,13 +650,7 @@ class MRD(LatentVariableModel):
         ]
 
     def hyperprior_log_likelihood(self) -> torch.Tensor:
-        """Return the standard log-normal log density of the hyperparameters and noise precisions of all views.
-
-        Returns
-        -------
-        torch.Tensor
-            The log density as a scalar.
-        """
+        """Return the standard log-normal log density of the hyperparameters and noise precisions of all views."""
         kernels = [k.prior_log_likelihood for k in self.kernels]
         noises = [log_normal_log_pdf(beta).sum() for beta in self.noise_precision]
         return torch.stack(kernels + noises).sum()
@@ -691,6 +665,7 @@ class MRD(LatentVariableModel):
         """
         return torch.stack([s.f_hat for s in self._states()]).sum() - self.kl_divergence()
 
+    @override
     def objective(self) -> torch.Tensor:
         """Return the negative sum of the lower bound and the hyperprior log densities of all views.
 
@@ -759,13 +734,8 @@ class MRD(LatentVariableModel):
             The means of q(X*), with the shape ``(N*, Q)``.
         test_variance : torch.Tensor
             The diagonal variances of q(X*), with the shape ``(N*, Q)``.
-        test_inputs : array_like, optional
-            The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``. Give them only if the prior on
-            the latent space is a :class:`~dp_gp_lvm.GPPrior`. ``test_mean`` and ``test_variance`` are then the free
-            parameters of the test points, not the marginals of q(X*). They can also have the free parameters of the
-            ``N`` training points in their first rows. These rows then replace the values of the model.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it only if the prior has more than one sequence.
+        test_inputs, test_sequence_ids : array_like, optional
+            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
 
         Returns
         -------
@@ -797,13 +767,8 @@ class MRD(LatentVariableModel):
             The means of q(X*), with the shape ``(N*, Q)``.
         test_variance : torch.Tensor
             The diagonal variances of q(X*), with the shape ``(N*, Q)``.
-        test_inputs : array_like, optional
-            The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``. Give them only if the prior on
-            the latent space is a :class:`~dp_gp_lvm.GPPrior`. ``test_mean`` and ``test_variance`` are then the free
-            parameters of the test points, not the marginals of q(X*). They can also have the free parameters of the
-            ``N`` training points in their first rows. These rows then replace the values of the model.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it only if the prior has more than one sequence.
+        test_inputs, test_sequence_ids : array_like, optional
+            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
 
         Returns
         -------
@@ -846,11 +811,8 @@ class MRD(LatentVariableModel):
             If true, start q(X*) at the PCA of the test data. If false, start at the nearest training points.
         optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
             The optimiser. See :func:`~dp_gp_lvm.optim.minimise`.
-        test_inputs : array_like, optional
-            The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``. Give them only if the prior on
-            the latent space is a :class:`~dp_gp_lvm.GPPrior`.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it only if the prior has more than one sequence.
+        test_inputs, test_sequence_ids : array_like, optional
+            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
 
         Returns
         -------
@@ -900,11 +862,8 @@ class MRD(LatentVariableModel):
             If true, start q(X*) at the PCA of the test data. If false, start at the nearest training points.
         optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
             The optimiser. See :func:`~dp_gp_lvm.optim.minimise`.
-        test_inputs : array_like, optional
-            The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``. Give them only if the prior on
-            the latent space is a :class:`~dp_gp_lvm.GPPrior`.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it only if the prior has more than one sequence.
+        test_inputs, test_sequence_ids : array_like, optional
+            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
 
         Returns
         -------

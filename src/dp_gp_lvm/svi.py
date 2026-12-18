@@ -21,7 +21,7 @@ import warnings
 from abc import abstractmethod
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal, get_args
+from typing import Literal, get_args, override
 
 import numpy as np
 import torch
@@ -115,23 +115,10 @@ INITIAL_HYPERPARAMETER = 1.0
 def raw_parameters(
     shapes: Mapping[str, tuple[int, ...]], batch: int, dtype: torch.dtype, device: torch.device | str | None
 ) -> nn.ParameterDict:
-    """Return raw parameters for positive hyperparameters. Each one starts at :data:`INITIAL_HYPERPARAMETER`.
+    """Return raw parameters for positive hyperparameters.
 
-    Parameters
-    ----------
-    shapes : mapping of str to tuple of int
-        The shape of each hyperparameter without the batch dimension.
-    batch : int
-        The size of the batch dimension.
-    dtype : torch.dtype
-        The floating point type of the parameters.
-    device : torch.device or str, optional
-        The device of the parameters.
-
-    Returns
-    -------
-    torch.nn.ParameterDict
-        One raw parameter with the shape ``(batch, *shape)`` for each hyperparameter.
+    Each name of ``shapes`` gets one parameter with the shape ``(batch, *shape)``. Each parameter starts at
+    :data:`INITIAL_HYPERPARAMETER`.
     """
     parameters = nn.ParameterDict()
     for name, shape in shapes.items():
@@ -141,33 +128,14 @@ def raw_parameters(
 
 
 def positive_values(raw: nn.ParameterDict) -> dict[str, torch.Tensor]:
-    """Return the positive value of each raw parameter.
-
-    Parameters
-    ----------
-    raw : torch.nn.ParameterDict
-        The raw parameters.
-
-    Returns
-    -------
-    dict of str to torch.Tensor
-        The values after the softplus function.
-    """
+    """Return the value of each raw parameter after the softplus function."""
     return {name: positive(value) for name, value in raw.items()}
 
 
 def log_normal_prior(values: Mapping[str, torch.Tensor]) -> torch.Tensor:
     """Return the sum of the standard log-normal log densities of some hyperparameters (paper eq. 9).
 
-    Parameters
-    ----------
-    values : mapping of str to torch.Tensor
-        The positive values of the hyperparameters.
-
-    Returns
-    -------
-    torch.Tensor
-        The log density as a scalar. It is zero if there are no hyperparameters.
+    The result is zero if there are no hyperparameters.
     """
     terms = [log_normal_log_pdf(value).sum() for value in values.values()]
     return torch.stack(terms).sum() if terms else torch.zeros(())
@@ -347,25 +315,15 @@ class SVIModel(LatentVariableModel):
     def function_moments(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Return the mean and the variance of the function value of each observed dimension at some latent points.
 
-        Parameters
-        ----------
-        x : torch.Tensor
-            The latent points, with the shape ``(P, Q)``.
-
-        Returns
-        -------
-        tuple of torch.Tensor
-            The means and the variances of ``q(f | x)``, each with the shape ``(D, P)``. They do not include the bias.
+        ``x`` has the shape ``(P, Q)``. The moments of ``q(f | x)`` each have the shape ``(D, P)``. They do not include
+        the bias.
         """
 
     @abstractmethod
     def prior_terms(self) -> torch.Tensor:
         """Return the terms of the lower bound that do not depend on the data or on q(X) and q(U).
 
-        Returns
-        -------
-        torch.Tensor
-            The log density of the hyperparameters, plus the lower bound of each other prior, as a scalar.
+        The result is the log density of the hyperparameters, plus the lower bound of each other prior, as a scalar.
         """
 
     def set_inducing_distribution(self, mean: torch.Tensor, covariance: torch.Tensor) -> None:
@@ -386,13 +344,10 @@ class SVIModel(LatentVariableModel):
             self.u_tril_raw.copy_(raw_from_lower_triangular(torch.linalg.cholesky(covariance)))
 
     def _draw(self) -> tuple[torch.Tensor | None, torch.Tensor]:
-        """Return the training points and the standard normal samples for one evaluation of the objective.
+        """Return the points and the standard normal samples for one evaluation of the objective.
 
-        Returns
-        -------
-        tuple
-            The indices of the training points of the mini-batch, or ``None`` for all training points, and the
-            samples with the shape ``(S, n, Q)``.
+        The first result has the indices of a mini-batch, or ``None`` for all training points. The samples have the
+        shape ``(S, n, Q)``.
         """
         if self.base_samples is not None:
             return None, self.base_samples
@@ -402,20 +357,10 @@ class SVIModel(LatentVariableModel):
         return index, self._standard_normal(self.num_samples, self.batch_size, self._generator)
 
     def _expected_log_likelihood(self, index: torch.Tensor | None, base_samples: torch.Tensor) -> torch.Tensor:
-        """Return a Monte Carlo estimate of the expected log-likelihood of all training data.
+        """Return a Monte Carlo estimate of ``Σ_n Σ_d E[log p(y_nd | f_nd)]`` for all training data.
 
-        Parameters
-        ----------
-        index : torch.Tensor or None
-            The indices of the training points to use, or ``None`` for all training points.
-        base_samples : torch.Tensor
-            Standard normal samples for these points, with the shape ``(S, n, Q)``.
-
-        Returns
-        -------
-        torch.Tensor
-            The estimate of ``Σ_n Σ_d E[log p(y_nd | f_nd)]`` as a scalar. With a mini-batch, the sum over the
-            points of the mini-batch is scaled by ``N / n``.
+        ``index`` has the training points of a mini-batch, or ``None`` for all training points. ``base_samples`` has
+        the shape ``(S, n, Q)``. The sum over a mini-batch is scaled by ``N / n``.
         """
         mean, variance, y = self.latent_mean, self.latent_variance, self.y_train
         if index is not None:
@@ -423,41 +368,17 @@ class SVIModel(LatentVariableModel):
         return self._data_term(y, mean, variance, base_samples) * (self.num_data / base_samples.shape[1])
 
     def _biased_function_moments(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return the moments of :meth:`function_moments`, with the bias of each observed dimension in the mean.
-
-        Parameters
-        ----------
-        x : torch.Tensor
-            The latent points, with the shape ``(P, Q)``.
-
-        Returns
-        -------
-        tuple of torch.Tensor
-            The means and the variances of the function values plus the bias, each with the shape ``(D, P)``.
-        """
+        """Return the moments of :meth:`function_moments`, with the bias of each observed dimension in the mean."""
         f_mean, f_variance = self.function_moments(x)
         return (f_mean if self.bias is None else f_mean + self.bias.unsqueeze(-1)), f_variance
 
     def _data_term(
         self, y: torch.Tensor, mean: torch.Tensor, variance: torch.Tensor, base_samples: torch.Tensor
     ) -> torch.Tensor:
-        """Return a Monte Carlo estimate of the expected log-likelihood of some data at some latent points.
+        """Return a Monte Carlo estimate of ``Σ_n Σ_d E[log p(y_nd | f_nd)]`` for some data at some latent points.
 
-        Parameters
-        ----------
-        y : torch.Tensor
-            The data, with the shape ``(n, D)``. ``NaN`` marks a missing value.
-        mean : torch.Tensor
-            The marginal means of the latent points, with the shape ``(n, Q)``.
-        variance : torch.Tensor
-            The marginal variances of the latent points, with the shape ``(n, Q)``.
-        base_samples : torch.Tensor
-            Standard normal samples, with the shape ``(S, n, Q)``.
-
-        Returns
-        -------
-        torch.Tensor
-            The estimate of ``Σ_n Σ_d E[log p(y_nd | f_nd)]`` over the given points, as a scalar.
+        ``y`` has the shape ``(n, D)``, and ``NaN`` marks a missing value. ``mean`` and ``variance`` have the shape
+        ``(n, Q)``, and ``base_samples`` has the shape ``(S, n, Q)``.
         """
         num_samples = base_samples.shape[0]
         f_mean, f_variance = self._biased_function_moments(sample_points(mean, variance, base_samples))
@@ -475,20 +396,15 @@ class SVIModel(LatentVariableModel):
     def elbo(self) -> torch.Tensor:
         """Return an estimate of the lower bound from one draw of the samples.
 
-        Returns
-        -------
-        torch.Tensor
-            The lower bound as a scalar. It includes the log density of the hyperparameters.
+        The value includes the log density of the hyperparameters.
         """
         return self._bound(self._expected_log_likelihood(*self._draw()))
 
+    @override
     def objective(self) -> torch.Tensor:
         """Return the negative lower bound, which training minimises.
 
-        Returns
-        -------
-        torch.Tensor
-            The objective as a scalar. With ``sampling="fresh"``, each call gives a different value.
+        With ``sampling="fresh"``, each call gives a different value.
         """
         return -self.elbo()
 
@@ -616,20 +532,6 @@ class SVIModel(LatentVariableModel):
         GP prior, the free means of a test point in a training sequence start at zero. The latent means are then the
         GP prediction at the test inputs. See :meth:`~dp_gp_lvm.GPPrior.initial_test_free_mean` for a sequence that
         is not in the training data. The noise has a fixed seed, so each call gives the same values.
-
-        Parameters
-        ----------
-        y_test : torch.Tensor
-            The test data, with the shape ``(N*, D)``. ``NaN`` marks a missing value.
-        test_inputs : array_like, optional
-            The inputs of the test points. Give them only if the prior is a :class:`~dp_gp_lvm.GPPrior`.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it only if the prior has more than one sequence.
-
-        Returns
-        -------
-        torch.Tensor
-            The initial free means, with the shape ``(N*, Q)``.
         """
         train, test = self.y_train.detach().cpu().numpy(), y_test.detach().cpu().numpy()
         index = torch.as_tensor(nearest_observed_neighbour(train, test), device=self.x_mean.device)
@@ -676,29 +578,6 @@ class SVIModel(LatentVariableModel):
         these samples, so the objective of the fit is too high. Thus, the result has the lower bounds for
         :data:`EVALUATION_SAMPLES` other samples, as in :meth:`evaluate`. The samples have fixed seeds, so a second
         call with the same arguments gives the same result.
-
-        Parameters
-        ----------
-        y_test : torch.Tensor
-            The test data, with the shape ``(N*, D)``. ``NaN`` marks a missing value.
-        iterations : int
-            The maximum number of optimiser steps.
-        learning_rate : float
-            The Adam learning rate.
-        optimiser : {"adam-lbfgs", "adam", "legacy"}
-            The optimiser. See :func:`~dp_gp_lvm.optim.minimise`.
-        num_samples : int, optional
-            The number of fixed samples of each latent point in the fit. The default is the larger of the number of
-            the model and :data:`TEST_FIT_SAMPLES`.
-        test_inputs : array_like, optional
-            The inputs of the test points. Give them only if the prior is a :class:`~dp_gp_lvm.GPPrior`.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it only if the prior has more than one sequence.
-
-        Returns
-        -------
-        TestFit
-            The marginals of q(X*), the lower bound terms, and the history of the fit.
         """
         if torch.isnan(y_test).all():
             msg = "The test data must have at least one observed value."
@@ -804,11 +683,8 @@ class SingleViewSVIModel(SVIModel):
         num_samples : int, optional
             The number of fixed samples of each latent point in the fit. The default is the larger of the number of
             the model and 32. With fewer samples, the fit can stop far from the best q(X*).
-        test_inputs : array_like, optional
-            The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``. Give them only if the prior on
-            the latent space is a :class:`~dp_gp_lvm.GPPrior`.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it only if the prior has more than one sequence.
+        test_inputs, test_sequence_ids : array_like, optional
+            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
 
         Returns
         -------
@@ -856,11 +732,8 @@ class SingleViewSVIModel(SVIModel):
         num_samples : int, optional
             The number of fixed samples of each latent point in the fit. The default is the larger of the number of
             the model and 32. With fewer samples, the fit can stop far from the best q(X*).
-        test_inputs : array_like, optional
-            The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``. Give them only if the prior on
-            the latent space is a :class:`~dp_gp_lvm.GPPrior`.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it only if the prior has more than one sequence.
+        test_inputs, test_sequence_ids : array_like, optional
+            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
 
         Returns
         -------
@@ -1000,43 +873,22 @@ class SVIBayesianGPLVM(SingleViewSVIModel):
         return self.x_u
 
     @property
+    @override
     def likelihood_hyperparameters(self) -> dict[str, torch.Tensor]:
         """The hyperparameters of the likelihood, each with the shape ``(1, K)``. All dimensions share them."""
         return positive_values(self.likelihood_raw)
 
+    @override
     def function_moments(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return the mean and the variance of the function value of each observed dimension at some latent points.
-
-        Parameters
-        ----------
-        x : torch.Tensor
-            The latent points, with the shape ``(P, Q)``.
-
-        Returns
-        -------
-        tuple of torch.Tensor
-            The means and the variances of ``q(f | x)``, each with the shape ``(D, P)``. They do not include the bias.
-        """
         return function_moments(self.kernel, self.x_u, x, self.u_mean, self.u_tril)
 
     def hyperprior_log_likelihood(self) -> torch.Tensor:
-        """Return the standard log-normal log density of the hyperparameters of the kernel and of the likelihood.
-
-        Returns
-        -------
-        torch.Tensor
-            The log density as a scalar.
-        """
+        """Return the standard log-normal log density of the hyperparameters of the kernel and of the likelihood."""
         return self.kernel.prior_log_likelihood + log_normal_prior(self.likelihood_hyperparameters)
 
+    @override
     def prior_terms(self) -> torch.Tensor:
-        """Return the log density of the hyperparameters. This model has no other prior terms.
-
-        Returns
-        -------
-        torch.Tensor
-            The log density as a scalar.
-        """
+        """Return the log density of the hyperparameters. This model has no other prior terms."""
         return self.hyperprior_log_likelihood()
 
 
@@ -1167,6 +1019,7 @@ class SVIMRD(SVIModel):
         return list(self.x_us)
 
     @property
+    @override
     def likelihood_hyperparameters(self) -> dict[str, torch.Tensor]:
         """The hyperparameters of the likelihood, each with the shape ``(D, K)``. Each view has its own values."""
         values: dict[str, list[torch.Tensor]] = {name: [] for name in self.likelihood.hyperparameter_shapes()}
@@ -1175,19 +1028,8 @@ class SVIMRD(SVIModel):
                 values[name].append(value.expand(size, *value.shape[1:]))
         return {name: torch.cat(parts) for name, parts in values.items()}
 
+    @override
     def function_moments(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return the mean and the variance of the function value of each observed dimension at some latent points.
-
-        Parameters
-        ----------
-        x : torch.Tensor
-            The latent points, with the shape ``(P, Q)``.
-
-        Returns
-        -------
-        tuple of torch.Tensor
-            The means and the variances of ``q(f | x)``, each with the shape ``(D, P)``. They do not include the bias.
-        """
         u_tril = self.u_tril
         moments = [
             function_moments(kernel, x_u, x, self.u_mean[dims], u_tril[dims])
@@ -1196,25 +1038,14 @@ class SVIMRD(SVIModel):
         return torch.cat([mean for mean, _ in moments]), torch.cat([variance for _, variance in moments])
 
     def hyperprior_log_likelihood(self) -> torch.Tensor:
-        """Return the standard log-normal log density of the hyperparameters of all views.
-
-        Returns
-        -------
-        torch.Tensor
-            The log density as a scalar.
-        """
+        """Return the standard log-normal log density of the hyperparameters of all views."""
         kernels = [kernel.prior_log_likelihood for kernel in self.kernels]
         likelihoods = [log_normal_prior(positive_values(raw)) for raw in self.likelihood_parameters]
         return torch.stack(kernels + likelihoods).sum()
 
+    @override
     def prior_terms(self) -> torch.Tensor:
-        """Return the log density of the hyperparameters. This model has no other prior terms.
-
-        Returns
-        -------
-        torch.Tensor
-            The log density as a scalar.
-        """
+        """Return the log density of the hyperparameters. This model has no other prior terms."""
         return self.hyperprior_log_likelihood()
 
     def _test_data(self, views_test: Sequence[ArrayInput], *, partial: bool) -> torch.Tensor:
@@ -1264,11 +1095,8 @@ class SVIMRD(SVIModel):
         num_samples : int, optional
             The number of fixed samples of each latent point in the fit. The default is the larger of the number of
             the model and 32. With fewer samples, the fit can stop far from the best q(X*).
-        test_inputs : array_like, optional
-            The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``. Give them only if the prior on
-            the latent space is a :class:`~dp_gp_lvm.GPPrior`.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it only if the prior has more than one sequence.
+        test_inputs, test_sequence_ids : array_like, optional
+            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
 
         Returns
         -------
@@ -1313,11 +1141,8 @@ class SVIMRD(SVIModel):
         num_samples : int, optional
             The number of fixed samples of each latent point in the fit. The default is the larger of the number of
             the model and 32. With fewer samples, the fit can stop far from the best q(X*).
-        test_inputs : array_like, optional
-            The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``. Give them only if the prior on
-            the latent space is a :class:`~dp_gp_lvm.GPPrior`.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it only if the prior has more than one sequence.
+        test_inputs, test_sequence_ids : array_like, optional
+            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
 
         Returns
         -------
@@ -1496,42 +1321,21 @@ class SVIDPGPLVM(SingleViewSVIModel):
         return self.x_u
 
     @property
+    @override
     def likelihood_hyperparameters(self) -> dict[str, torch.Tensor]:
         """The expected likelihood hyperparameters of each observed dimension, each with the shape ``(D, K)``."""
         phi = self.assignments
         return {name: phi @ atom for name, atom in self.likelihood_atoms.items()}
 
+    @override
     def function_moments(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return the mean and the variance of the function value of each observed dimension at some latent points.
-
-        Parameters
-        ----------
-        x : torch.Tensor
-            The latent points, with the shape ``(P, Q)``.
-
-        Returns
-        -------
-        tuple of torch.Tensor
-            The means and the variances of ``q(f | x)``, each with the shape ``(D, P)``. They do not include the bias.
-        """
         return function_moments(self.kernel, self.x_u, x, self.u_mean, self.u_tril)
 
     def hyperprior_log_likelihood(self) -> torch.Tensor:
-        """Return the standard log-normal log density of all DP atoms (paper eq. 9).
-
-        Returns
-        -------
-        torch.Tensor
-            The log density as a scalar.
-        """
+        """Return the standard log-normal log density of all DP atoms (paper eq. 9)."""
         return log_normal_prior(self.kernel_atoms) + log_normal_prior(self.likelihood_atoms)
 
+    @override
     def prior_terms(self) -> torch.Tensor:
-        """Return the log density of the DP atoms plus the lower bound of the DP terms (paper eq. 14).
-
-        Returns
-        -------
-        torch.Tensor
-            The sum as a scalar.
-        """
+        """Return the log density of the DP atoms plus the lower bound of the DP terms (paper eq. 14)."""
         return self.hyperprior_log_likelihood() + self.dp.elbo()

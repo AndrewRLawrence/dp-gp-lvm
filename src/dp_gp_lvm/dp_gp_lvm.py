@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, override
 
 import numpy as np
 import torch
@@ -332,6 +332,7 @@ class DPGPLVM(LatentVariableModel):
         """
         return -self.objective()
 
+    @override
     def objective(self) -> torch.Tensor:
         """Return the negative lower bound, which training minimises.
 
@@ -367,13 +368,8 @@ class DPGPLVM(LatentVariableModel):
             The means of q(X*), with the shape ``(N*, Q)``.
         test_variance : torch.Tensor
             The diagonal variances of q(X*), with the shape ``(N*, Q)``.
-        test_inputs : array_like, optional
-            The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``. Give them only if the prior on
-            the latent space is a :class:`~dp_gp_lvm.GPPrior`. ``test_mean`` and ``test_variance`` are then the free
-            parameters of the test points, not the marginals of q(X*). They can also have the free parameters of the
-            ``N`` training points in their first rows. These rows then replace the values of the model.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it only if the prior has more than one sequence.
+        test_inputs, test_sequence_ids : array_like, optional
+            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
 
         Returns
         -------
@@ -421,13 +417,8 @@ class DPGPLVM(LatentVariableModel):
             The means of q(X*), with the shape ``(N*, Q)``.
         test_variance : torch.Tensor
             The diagonal variances of q(X*), with the shape ``(N*, Q)``.
-        test_inputs : array_like, optional
-            The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``. Give them only if the prior on
-            the latent space is a :class:`~dp_gp_lvm.GPPrior`. ``test_mean`` and ``test_variance`` are then the free
-            parameters of the test points, not the marginals of q(X*). They can also have the free parameters of the
-            ``N`` training points in their first rows. These rows then replace the values of the model.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it only if the prior has more than one sequence.
+        test_inputs, test_sequence_ids : array_like, optional
+            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
 
         Returns
         -------
@@ -527,11 +518,8 @@ class DPGPLVM(LatentVariableModel):
             If true, start q(X*) at the PCA of the test data. If false, start at the nearest training points.
         optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
             The optimiser. See :func:`~dp_gp_lvm.optim.minimise`.
-        test_inputs : array_like, optional
-            The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``. Give them only if the prior on
-            the latent space is a :class:`~dp_gp_lvm.GPPrior`.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it only if the prior has more than one sequence.
+        test_inputs, test_sequence_ids : array_like, optional
+            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
 
         Returns
         -------
@@ -581,11 +569,8 @@ class DPGPLVM(LatentVariableModel):
             If true, start q(X*) at the PCA of the test data. If false, start at the nearest training points.
         optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
             The optimiser. See :func:`~dp_gp_lvm.optim.minimise`.
-        test_inputs : array_like, optional
-            The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``. Give them only if the prior on
-            the latent space is a :class:`~dp_gp_lvm.GPPrior`.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it only if the prior has more than one sequence.
+        test_inputs, test_sequence_ids : array_like, optional
+            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
 
         Returns
         -------

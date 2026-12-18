@@ -22,7 +22,7 @@ import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
-from typing import ClassVar
+from typing import ClassVar, override
 
 import numpy as np
 import torch
@@ -82,6 +82,11 @@ class LatentPrior(nn.Module, ABC):
     A model keeps two free parameters for q(X), each with the shape ``(N, Q)``: the free means and the positive free
     variances. The prior maps them to the marginal means and variances of q(X), and gives the KL divergence.
 
+    In each method, ``free_mean`` and ``free_variance`` are the free parameters of the ``N`` training points.
+    ``test_free_mean`` and ``test_free_variance`` are those of the ``N*`` test points, each with the shape
+    ``(N*, Q)``. The marginal means and variances have the shapes of the free parameters. ``test_inputs`` and
+    ``test_sequence_ids`` are for a prior that has inputs. See :class:`GPPrior`.
+
     Attributes
     ----------
     coupled : bool
@@ -92,43 +97,15 @@ class LatentPrior(nn.Module, ABC):
 
     @abstractmethod
     def check_num_points(self, num_points: int) -> None:
-        """Raise an error if the prior does not fit the number of training points.
-
-        Parameters
-        ----------
-        num_points : int
-            The number of training points ``N``.
-        """
+        """Raise an error if the prior does not fit the number of training points ``N``."""
 
     @abstractmethod
     def initial_free_mean(self, mean: torch.Tensor) -> torch.Tensor:
-        """Return the free means that give the marginal means ``mean``, or values near them.
-
-        Parameters
-        ----------
-        mean : torch.Tensor
-            The initial marginal means, with the shape ``(N, Q)``.
-
-        Returns
-        -------
-        torch.Tensor
-            The initial free means, with the shape ``(N, Q)``.
-        """
+        """Return the free means that give the marginal means ``mean``, or values near them."""
 
     @abstractmethod
     def initial_free_variance(self, variance: float) -> float:
-        """Return the initial value of each free variance.
-
-        Parameters
-        ----------
-        variance : float
-            The initial marginal variance that the model asks for.
-
-        Returns
-        -------
-        float
-            The initial free variance.
-        """
+        """Return the initial value of each free variance, for the marginal variance that the model asks for."""
 
     @abstractmethod
     def initial_test_free_mean(
@@ -139,67 +116,20 @@ class LatentPrior(nn.Module, ABC):
     ) -> torch.Tensor:
         """Return the initial free means of the test points.
 
-        Parameters
-        ----------
-        mean : torch.Tensor
-            The initial marginal means that the model proposes for the test points, with the shape ``(N*, Q)``.
-        test_inputs : array_like, optional
-            The inputs of the test points, for a prior that has inputs.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point, for a prior that has sequences.
-
-        Returns
-        -------
-        torch.Tensor
-            The initial free means of the test points, with the shape ``(N*, Q)``.
+        ``mean`` has the marginal means that the model proposes for the test points, with the shape ``(N*, Q)``.
         """
 
     @abstractmethod
     def mean(self, free_mean: torch.Tensor) -> torch.Tensor:
-        """Return the marginal means of q(X).
-
-        Parameters
-        ----------
-        free_mean : torch.Tensor
-            The free means, with the shape ``(N, Q)``.
-
-        Returns
-        -------
-        torch.Tensor
-            The marginal means, with the shape ``(N, Q)``.
-        """
+        """Return the marginal means of q(X) for the free means."""
 
     @abstractmethod
     def variance(self, free_variance: torch.Tensor) -> torch.Tensor:
-        """Return the marginal variances of q(X).
-
-        Parameters
-        ----------
-        free_variance : torch.Tensor
-            The positive free variances, with the shape ``(N, Q)``.
-
-        Returns
-        -------
-        torch.Tensor
-            The marginal variances, with the shape ``(N, Q)``.
-        """
+        """Return the marginal variances of q(X) for the free variances."""
 
     @abstractmethod
     def kl(self, free_mean: torch.Tensor, free_variance: torch.Tensor) -> torch.Tensor:
-        """Return KL(q(X) || p(X)).
-
-        Parameters
-        ----------
-        free_mean : torch.Tensor
-            The free means, with the shape ``(N, Q)``.
-        free_variance : torch.Tensor
-            The positive free variances, with the shape ``(N, Q)``.
-
-        Returns
-        -------
-        torch.Tensor
-            The KL divergence as a scalar.
-        """
+        """Return KL(q(X) || p(X)) as a scalar."""
 
     @abstractmethod
     def joint(
@@ -213,25 +143,7 @@ class LatentPrior(nn.Module, ABC):
     ) -> JointLatents:
         """Return q(X, X*) for the training points and some test points.
 
-        Parameters
-        ----------
-        free_mean : torch.Tensor
-            The free means of the training points, with the shape ``(N, Q)``.
-        free_variance : torch.Tensor
-            The positive free variances of the training points, with the shape ``(N, Q)``.
-        test_free_mean : torch.Tensor
-            The free means of the test points, with the shape ``(N*, Q)``.
-        test_free_variance : torch.Tensor
-            The positive free variances of the test points, with the shape ``(N*, Q)``.
-        test_inputs : array_like, optional
-            The inputs of the test points, for a prior that has inputs.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point, for a prior that has more than one sequence.
-
-        Returns
-        -------
-        JointLatents
-            The marginals of the training and the test points, and the KL divergence to the joint prior.
+        The result has the marginals of all points, and the KL divergence to the joint prior.
         """
 
     @abstractmethod
@@ -242,24 +154,7 @@ class LatentPrior(nn.Module, ABC):
         test_inputs: ArrayInput,
         test_sequence_ids: ArrayInput | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return the marginals of q(X*) at new inputs, without test data.
-
-        Parameters
-        ----------
-        free_mean : torch.Tensor
-            The free means of the training points, with the shape ``(N, Q)``.
-        free_variance : torch.Tensor
-            The positive free variances of the training points, with the shape ``(N, Q)``.
-        test_inputs : array_like
-            The inputs of the test points.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point, for a prior that has more than one sequence.
-
-        Returns
-        -------
-        tuple of torch.Tensor
-            The marginal means and variances of the test points, each with the shape ``(N*, Q)``.
-        """
+        """Return the marginal means and variances of q(X*) at new inputs, without test data."""
 
 
 class StandardNormalPrior(LatentPrior):
@@ -268,117 +163,47 @@ class StandardNormalPrior(LatentPrior):
     The free parameters of q(X) are its marginal means and variances.
     """
 
+    @override
     def check_num_points(self, num_points: int) -> None:
-        """Do nothing. The prior fits each number of training points.
+        """Do nothing. The prior fits each number of training points."""
 
-        Parameters
-        ----------
-        num_points : int
-            The number of training points ``N``.
-        """
-
+    @override
     def initial_free_mean(self, mean: torch.Tensor) -> torch.Tensor:
-        """Return ``mean``. The free means are the marginal means.
-
-        Parameters
-        ----------
-        mean : torch.Tensor
-            The initial marginal means, with the shape ``(N, Q)``.
-
-        Returns
-        -------
-        torch.Tensor
-            The same tensor.
-        """
+        """Return ``mean``. The free means are the marginal means."""
         return mean
 
+    @override
     def initial_free_variance(self, variance: float) -> float:
-        """Return ``variance``. The free variances are the marginal variances.
-
-        Parameters
-        ----------
-        variance : float
-            The initial marginal variance that the model asks for.
-
-        Returns
-        -------
-        float
-            The same value.
-        """
+        """Return ``variance``. The free variances are the marginal variances."""
         return variance
 
+    @override
     def initial_test_free_mean(
         self,
         mean: torch.Tensor,
         test_inputs: ArrayInput | None = None,
         test_sequence_ids: ArrayInput | None = None,
     ) -> torch.Tensor:
-        """Return ``mean``. The free means are the marginal means.
-
-        Parameters
-        ----------
-        mean : torch.Tensor
-            The initial marginal means of the test points, with the shape ``(N*, Q)``.
-        test_inputs : array_like, optional
-            Not used. The prior has no inputs.
-        test_sequence_ids : array_like, optional
-            Not used. The prior has no sequences.
-
-        Returns
-        -------
-        torch.Tensor
-            The same tensor.
-        """
+        """Return ``mean``. The free means are the marginal means."""
         del test_inputs, test_sequence_ids
         return mean
 
+    @override
     def mean(self, free_mean: torch.Tensor) -> torch.Tensor:
-        """Return the marginal means of q(X), which are the free means.
-
-        Parameters
-        ----------
-        free_mean : torch.Tensor
-            The free means, with the shape ``(N, Q)``.
-
-        Returns
-        -------
-        torch.Tensor
-            The same tensor.
-        """
+        """Return the marginal means of q(X), which are the free means."""
         return free_mean
 
+    @override
     def variance(self, free_variance: torch.Tensor) -> torch.Tensor:
-        """Return the marginal variances of q(X), which are the free variances.
-
-        Parameters
-        ----------
-        free_variance : torch.Tensor
-            The positive free variances, with the shape ``(N, Q)``.
-
-        Returns
-        -------
-        torch.Tensor
-            The same tensor.
-        """
+        """Return the marginal variances of q(X), which are the free variances."""
         return free_variance
 
+    @override
     def kl(self, free_mean: torch.Tensor, free_variance: torch.Tensor) -> torch.Tensor:
-        """Return KL(q(X) || p(X)) for the factorised q(X) (supplemental eq. 32).
-
-        Parameters
-        ----------
-        free_mean : torch.Tensor
-            The means of q(X), with the shape ``(N, Q)``.
-        free_variance : torch.Tensor
-            The variances of q(X), with the shape ``(N, Q)``.
-
-        Returns
-        -------
-        torch.Tensor
-            The KL divergence as a scalar.
-        """
+        """Return KL(q(X) || p(X)) for the factorised q(X) (supplemental eq. 32)."""
         return kl_standard_normal(free_mean, free_variance)
 
+    @override
     def joint(
         self,
         free_mean: torch.Tensor,
@@ -389,26 +214,6 @@ class StandardNormalPrior(LatentPrior):
         test_sequence_ids: ArrayInput | None = None,
     ) -> JointLatents:
         """Return q(X, X*) = q(X) q(X*). The test points do not change the training points.
-
-        Parameters
-        ----------
-        free_mean : torch.Tensor
-            The means of the training points, with the shape ``(N, Q)``.
-        free_variance : torch.Tensor
-            The variances of the training points, with the shape ``(N, Q)``.
-        test_free_mean : torch.Tensor
-            The means of the test points, with the shape ``(N*, Q)``.
-        test_free_variance : torch.Tensor
-            The variances of the test points, with the shape ``(N*, Q)``.
-        test_inputs : array_like, optional
-            Do not give this argument. The prior has no inputs.
-        test_sequence_ids : array_like, optional
-            Do not give this argument. The prior has no sequences.
-
-        Returns
-        -------
-        JointLatents
-            The marginals of the training and the test points, and the sum of their KL divergences.
 
         Raises
         ------
@@ -421,6 +226,7 @@ class StandardNormalPrior(LatentPrior):
         kl = kl_standard_normal(free_mean, free_variance) + kl_standard_normal(test_free_mean, test_free_variance)
         return JointLatents(free_mean, free_variance, test_free_mean, test_free_variance, kl, coupled=False)
 
+    @override
     def predict(
         self,
         free_mean: torch.Tensor,
@@ -429,17 +235,6 @@ class StandardNormalPrior(LatentPrior):
         test_sequence_ids: ArrayInput | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Raise an error. The standard normal prior has no inputs.
-
-        Parameters
-        ----------
-        free_mean : torch.Tensor
-            The means of the training points.
-        free_variance : torch.Tensor
-            The variances of the training points.
-        test_inputs : array_like
-            The inputs of the test points.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point.
 
         Raises
         ------
@@ -495,6 +290,18 @@ class GPPrior(LatentPrior):
 
     Notes
     -----
+    The prediction methods of a model with this prior have the arguments ``test_inputs`` and ``test_sequence_ids``.
+    ``test_inputs`` has the input of each test point, with the shape ``(N*,)`` or ``(N*, P)``. ``test_sequence_ids``
+    has the sequence of each test point, with the shape ``(N*,)``. Give it only if the prior has more than one
+    sequence. A test point in a training sequence depends on the training points of that sequence. The points of a
+    sequence that is not in the training data depend only on each other. Do not give these arguments to a model
+    with the standard normal prior.
+
+    With these arguments, ``test_mean`` and ``test_variance`` of the methods ``new_data_bound`` and
+    ``missing_data_bound`` are the free parameters of the test points, not the marginals of q(X*). They can also
+    have the free parameters of the ``N`` training points in their first rows. These rows then replace the values of
+    the model.
+
     The cost of one evaluation is ``O(Q N³)``. The prior does not need the inverse of ``K_t``. It uses the Cholesky
     factor of ``B_q = I + Λ_q^½ K_t Λ_q^½``, which has no eigenvalue less than one.
     """
@@ -660,13 +467,9 @@ class GPPrior(LatentPrior):
         log_det = 2.0 * torch.log(torch.diagonal(l_b, dim1=-2, dim2=-1)).sum()
         return 0.5 * (trace + quadratic - num_points * num_latent_dims + log_det)
 
+    @override
     def check_num_points(self, num_points: int) -> None:
         """Raise an error if the number of inputs is not the number of training points.
-
-        Parameters
-        ----------
-        num_points : int
-            The number of training points ``N``.
 
         Raises
         ------
@@ -680,44 +483,26 @@ class GPPrior(LatentPrior):
             )
             raise ValueError(msg)
 
+    @override
     def initial_free_mean(self, mean: torch.Tensor) -> torch.Tensor:
         """Return the free means ``(K_t + Λ⁻¹)⁻¹ mean``, with the initial ``Λ``.
 
         The first q(X) is then the GP regression on ``mean`` with the noise variance ``1 / Λ``, so the marginal means
         are a smooth version of ``mean``. Free means that give ``mean`` exactly have a very large KL divergence,
         because ``mean`` is not smooth. Training then removes the latent dimensions, and it does not recover them.
-
-        Parameters
-        ----------
-        mean : torch.Tensor
-            The initial marginal means, with the shape ``(N, Q)``.
-
-        Returns
-        -------
-        torch.Tensor
-            The initial free means, with the shape ``(N, Q)``.
         """
         with torch.no_grad():
             k = self._train_covariance()
             eye = torch.eye(k.shape[0], dtype=k.dtype, device=k.device)
             return torch.linalg.solve(k + eye / INITIAL_LAMBDA, mean)
 
+    @override
     def initial_free_variance(self, variance: float) -> float:
-        """Return the initial value of each diagonal entry of ``Λ``.
-
-        Parameters
-        ----------
-        variance : float
-            The initial marginal variance that the model asks for. The GP prior does not use it.
-
-        Returns
-        -------
-        float
-            :data:`INITIAL_LAMBDA`.
-        """
+        """Return :data:`INITIAL_LAMBDA`, the initial value of each entry of ``Λ``. ``variance`` is not used."""
         del variance
         return INITIAL_LAMBDA
 
+    @override
     def initial_test_free_mean(
         self,
         mean: torch.Tensor,
@@ -733,21 +518,6 @@ class GPPrior(LatentPrior):
         :meth:`initial_free_mean`. Their marginal means are then a smooth version of ``mean``. In 24 tests with one
         CMU walk as the training data and a different walk as the test sequence, this start gave a lower error of
         the predicted dimensions in 14 tests after 1000 steps, and no clear change in the other 10 tests.
-
-        Parameters
-        ----------
-        mean : torch.Tensor
-            The initial marginal means that the model proposes, with the shape ``(N*, Q)``. Only the points of a
-            sequence that is not in the training data use the values.
-        test_inputs : array_like, optional
-            The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it if the prior has more than one sequence.
-
-        Returns
-        -------
-        torch.Tensor
-            The initial free means, with the shape ``(N*, Q)``.
         """
         free_mean = torch.zeros_like(mean)
         if test_inputs is None:
@@ -764,56 +534,25 @@ class GPPrior(LatentPrior):
                 free_mean[new] = torch.linalg.solve(k + eye / INITIAL_LAMBDA, mean[new])
         return free_mean
 
+    @override
     def mean(self, free_mean: torch.Tensor) -> torch.Tensor:
-        """Return the marginal means ``K_t μ̄`` of q(X).
-
-        Parameters
-        ----------
-        free_mean : torch.Tensor
-            The free means ``μ̄``, with the shape ``(N, Q)``.
-
-        Returns
-        -------
-        torch.Tensor
-            The marginal means, with the shape ``(N, Q)``.
-        """
+        """Return the marginal means ``K_t μ̄`` of q(X)."""
         return self._train_covariance() @ free_mean
 
+    @override
     def variance(self, free_variance: torch.Tensor) -> torch.Tensor:
-        """Return the marginal variances of q(X): the diagonal of ``(K_t⁻¹ + Λ_q)⁻¹`` for each latent dimension.
-
-        Parameters
-        ----------
-        free_variance : torch.Tensor
-            The diagonals of ``Λ``, with the shape ``(N, Q)``.
-
-        Returns
-        -------
-        torch.Tensor
-            The marginal variances, with the shape ``(N, Q)``.
-        """
+        """Return the marginal variances of q(X): the diagonal of ``(K_t⁻¹ + Λ_q)⁻¹`` for each latent dimension."""
         k = self._train_covariance()
         return self._variance(k, *self._cholesky_b(k, free_variance))
 
+    @override
     def kl(self, free_mean: torch.Tensor, free_variance: torch.Tensor) -> torch.Tensor:
-        """Return KL(q(X) || p(X | t)) (Damianou et al. 2016, section 3.3.2).
-
-        Parameters
-        ----------
-        free_mean : torch.Tensor
-            The free means ``μ̄``, with the shape ``(N, Q)``.
-        free_variance : torch.Tensor
-            The diagonals of ``Λ``, with the shape ``(N, Q)``.
-
-        Returns
-        -------
-        torch.Tensor
-            The KL divergence as a scalar.
-        """
+        """Return KL(q(X) || p(X | t)) (Damianou et al. 2016, section 3.3.2)."""
         k = self._train_covariance()
         _, l_b = self._cholesky_b(k, free_variance)
         return self._kl(k, free_mean, l_b)
 
+    @override
     def joint(
         self,
         free_mean: torch.Tensor,
@@ -827,26 +566,6 @@ class GPPrior(LatentPrior):
 
         The prior couples the training and the test points, so q(X, X*) does not factorise (Damianou et al. 2016,
         section 4.2). The free parameters of all points give one distribution with the prior of all inputs.
-
-        Parameters
-        ----------
-        free_mean : torch.Tensor
-            The free means of the training points, with the shape ``(N, Q)``.
-        free_variance : torch.Tensor
-            The diagonals of ``Λ`` of the training points, with the shape ``(N, Q)``.
-        test_free_mean : torch.Tensor
-            The free means of the test points, with the shape ``(N*, Q)``.
-        test_free_variance : torch.Tensor
-            The diagonals of ``Λ`` of the test points, with the shape ``(N*, Q)``.
-        test_inputs : array_like
-            The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it if the prior has more than one sequence.
-
-        Returns
-        -------
-        JointLatents
-            The marginals of the training and the test points, and the KL divergence to the joint prior.
         """
         inputs, ids = self._test_inputs(test_inputs, test_sequence_ids)
         num_train = self.inputs.shape[0]
@@ -865,6 +584,7 @@ class GPPrior(LatentPrior):
             coupled=True,
         )
 
+    @override
     def predict(
         self,
         free_mean: torch.Tensor,
@@ -875,22 +595,6 @@ class GPPrior(LatentPrior):
         """Return the marginals of q(X*) at new inputs, without test data (Damianou et al. 2016, section 4.2).
 
         The result is the GP prediction ``μ* = K_*n μ̄`` and ``var* = K_** - K_*n (K_t + Λ⁻¹)⁻¹ K_n*``.
-
-        Parameters
-        ----------
-        free_mean : torch.Tensor
-            The free means of the training points, with the shape ``(N, Q)``.
-        free_variance : torch.Tensor
-            The diagonals of ``Λ`` of the training points, with the shape ``(N, Q)``.
-        test_inputs : array_like
-            The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it if the prior has more than one sequence.
-
-        Returns
-        -------
-        tuple of torch.Tensor
-            The marginal means and variances of the test points, each with the shape ``(N*, Q)``.
         """
         inputs, ids = self._test_inputs(test_inputs, test_sequence_ids)
         k = self._train_covariance()
