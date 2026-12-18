@@ -10,7 +10,7 @@ from dp_gp_lvm import kernels, latent_priors, likelihoods, means, svi
 #: The names that a user imports from ``dp_gp_lvm``: what a user makes, calls, or gets as a result.
 TOP_LEVEL = {
     "models": ["BayesianGPLVM", "MRD", "DPGPLVM", "SVIBayesianGPLVM", "SVIMRD", "SVIDPGPLVM"],
-    "training": ["fit", "fit_restarts", "Restarts"],
+    "training": ["fit", "fit_restarts", "Restarts", "refine", "Refinement", "Move"],
     "kernels": [
         "ARDRBFKernel",
         "ARDMatern12Kernel",
