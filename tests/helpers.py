@@ -7,10 +7,11 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-from dp_gp_lvm import DPGPLVM, MRD, BayesianGPLVM, MeanFunction, SVIBayesianGPLVM
+from dp_gp_lvm import DPGPLVM, MRD, BayesianGPLVM, SVIBayesianGPLVM
 from dp_gp_lvm._bound import CollapsedKernel, inducing_cholesky, whiten
 from dp_gp_lvm._numerics import solve_lower, transpose
 from dp_gp_lvm._numerics import trace as batch_trace
+from dp_gp_lvm.means import MeanFunction
 
 
 @dataclass(frozen=True, eq=False)

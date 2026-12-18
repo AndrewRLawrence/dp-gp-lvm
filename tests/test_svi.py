@@ -29,7 +29,9 @@ from dp_gp_lvm import (
     fit,
     fit_restarts,
 )
-from dp_gp_lvm._svi_bound import (
+from dp_gp_lvm.svi import EVALUATION_SAMPLES
+from dp_gp_lvm.svi._base import log_normal_prior, raw_parameters
+from dp_gp_lvm.svi._bound import (
     function_moments,
     initial_tril_raw,
     lower_triangular,
@@ -37,7 +39,6 @@ from dp_gp_lvm._svi_bound import (
     sample_points,
     whitened_kl,
 )
-from dp_gp_lvm.svi import EVALUATION_SAMPLES, log_normal_prior, raw_parameters
 
 N, D, M, Q = 14, 4, 5, 2
 
@@ -160,7 +161,7 @@ class TestCollapsedOracle:
         generator = torch.Generator().manual_seed(3)
         samples = torch.randn((4000, N, Q), generator=generator, dtype=torch.float64)
         with torch.no_grad():
-            estimate = model.expected_log_likelihood(None, samples)
+            estimate = model._expected_log_likelihood(None, samples)
         torch.testing.assert_close(estimate, expected.detach(), rtol=5e-3, atol=0.0)
 
     def test_evaluate_with_the_optimal_q_u_is_the_collapsed_objective(
@@ -244,6 +245,14 @@ class TestSampling:
         copy.load_state_dict(model.state_dict())
         torch.testing.assert_close(copy.objective(), model.objective(), rtol=0.0, atol=0.0)
 
+    @pytest.mark.parametrize("num_samples", [1, 3])
+    def test_very_few_fixed_samples_give_a_warning(self, y: np.ndarray, num_samples: int) -> None:
+        """The optimiser fits so few fixed samples. With new samples for each evaluation, this cannot occur."""
+        with pytest.warns(UserWarning, match="fewer than 4 fixed samples"):
+            SVIBayesianGPLVM(y, Q, M, num_samples=num_samples, sampling="fixed", seed=0)
+        SVIBayesianGPLVM(y, Q, M, num_samples=4, sampling="fixed", seed=0)
+        SVIBayesianGPLVM(y, Q, M, num_samples=num_samples, sampling="fresh", seed=0)
+
     def test_fresh_samples_give_a_stochastic_objective(self, y: np.ndarray, rng: np.random.Generator) -> None:
         model = SVIBayesianGPLVM(y, Q, M, sampling="fresh", seed=0)
         random_inducing_distribution(model, rng)
@@ -273,21 +282,21 @@ class TestSampling:
         """The scaled terms of the single points have the mean of the term of all points."""
         model = SVIBayesianGPLVM(y, Q, M, batch_size=3, seed=0)
         random_inducing_distribution(model, rng)
-        index, samples = model.draw()
+        index, samples = model._draw()
         assert index is not None
         assert index.shape == (3,)
         assert samples.shape == (model.num_samples, 3, Q)
         zeros = torch.zeros((1, N, Q), dtype=torch.float64)
         with torch.no_grad():
-            full = model.expected_log_likelihood(None, zeros)
-            single = [model.expected_log_likelihood(torch.tensor([i]), zeros[:, :1]) for i in range(N)]
+            full = model._expected_log_likelihood(None, zeros)
+            single = [model._expected_log_likelihood(torch.tensor([i]), zeros[:, :1]) for i in range(N)]
         torch.testing.assert_close(torch.stack(single).mean(), full)
         assert torch.isfinite(model.objective())
 
     def test_full_batch_size_is_no_mini_batch(self, y: np.ndarray) -> None:
         model = SVIBayesianGPLVM(y, Q, M, batch_size=N, sampling="fixed", seed=0)
         assert model.batch_size is None
-        assert model.draw()[0] is None
+        assert model._draw()[0] is None
 
 
 class TestMissingValues:
@@ -332,7 +341,7 @@ class TestMissingValues:
 class TestGradients:
     @pytest.mark.parametrize("kernel", [ARDRBFKernel, ARDMatern52Kernel, SumKernel.of(ARDRBFKernel, ARDLinearKernel)])
     def test_gradients_match_finite_differences(self, y: np.ndarray, kernel: type[ARDRBFKernel]) -> None:
-        model = SVIBayesianGPLVM(y[:6, :3], 2, 3, kernel=kernel, num_samples=2, sampling="fixed", seed=0)
+        model = SVIBayesianGPLVM(y[:6, :3], 2, 3, kernel=kernel, num_samples=4, sampling="fixed", seed=0)
         names = [name for name, _ in model.named_parameters()]
         values = tuple(p.detach().clone().requires_grad_(True) for p in model.parameters())
 
@@ -349,7 +358,7 @@ class TestGradients:
             3,
             likelihood=StudentTLikelihood(),
             latent_prior=prior,
-            num_samples=2,
+            num_samples=4,
             sampling="fixed",
             seed=0,
         )
@@ -384,6 +393,16 @@ class TestTraining:
         history = fit(model, 40, 0.05)
         assert history[-1] < history[0]
         assert np.all(np.diff(history[10:]) <= 1e-9)  # The L-BFGS steps do not increase the objective.
+
+    def test_linear_kernel_with_more_inducing_points_than_latent_dimensions(self, y: np.ndarray) -> None:
+        """The covariance of the inducing inputs then has the rank ``Q``. With float64, the jitter is sufficient."""
+        model = SVIBayesianGPLVM(y, Q, M, kernel=ARDLinearKernel, seed=0)
+        covariance = model.kernel.covariance_matrix(model.x_u)[0].detach()
+        assert covariance.shape == (M, M)
+        assert int(torch.linalg.matrix_rank(covariance, rtol=1e-6)) == Q
+        history = fit(model, 30, 0.05)
+        assert history[-1] < history[0]
+        assert torch.isfinite(model.evaluate())
 
     def test_restarts_use_the_evaluation(self, y: np.ndarray) -> None:
         restarts = fit_restarts(lambda seed: SVIBayesianGPLVM(y, Q, M, seed=seed), [0, 1], 5, 0.05)

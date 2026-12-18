@@ -108,20 +108,11 @@ def as_numpy(value: ArrayInput) -> np.ndarray:
 
 
 def column_scale(values: np.ndarray) -> np.ndarray:
-    """Return the standard deviation of each column, and one for each constant column.
+    """Return the standard deviation of each column of ``(N, D)`` values, and one for each constant column.
 
     The mean of equal values can have a rounding error. Thus, the standard deviation of a constant column is not
-    always exactly zero, and a comparison with zero is not sufficient to find such a column.
-
-    Parameters
-    ----------
-    values : numpy.ndarray
-        The values, with the shape ``(N, D)``.
-
-    Returns
-    -------
-    numpy.ndarray
-        The scale of each column, with the shape ``(D,)``. It is safe as a divisor.
+    always exactly zero, and a comparison with zero is not sufficient to find such a column. The result is safe as a
+    divisor.
     """
     scale = values.std(axis=0)
     scale[scale <= CONSTANT_TOLERANCE * np.abs(values).max(axis=0)] = 1.0
@@ -211,21 +202,8 @@ def gauss_hermite(
     """Return the nodes and the weights of the Gauss-Hermite quadrature for a standard normal variable.
 
     The expectation of a function ``g`` of a standard normal variable is approximately ``Σ_k weights[k] g(nodes[k])``.
-    The rule is exact for a polynomial of degree ``2 * num_points - 1`` or less.
-
-    Parameters
-    ----------
-    num_points : int
-        The number of quadrature points.
-    dtype : torch.dtype, default torch.float64
-        The floating point type of the output.
-    device : torch.device or str, optional
-        The device of the output.
-
-    Returns
-    -------
-    tuple of torch.Tensor
-        The nodes and the weights, each with the shape ``(num_points,)``. The weights sum to one.
+    The rule is exact for a polynomial of degree ``2 * num_points - 1`` or less. The nodes and the weights each have
+    the shape ``(num_points,)``. The weights sum to one.
     """
     if num_points <= 0:
         msg = f"The number of quadrature points must be positive. The value is {num_points}."

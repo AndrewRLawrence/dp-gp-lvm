@@ -8,8 +8,8 @@ import pytest
 import torch
 from torch.distributions import LogNormal
 
-from dp_gp_lvm import ARDRBFKernel, ConstantMean, LinearMean, MeanFunction, PsiMeanFunction
-from dp_gp_lvm.means import positive_mean_parameters, raw_mean_parameters, weight_moments
+from dp_gp_lvm import ARDRBFKernel, ConstantMean, LinearMean
+from dp_gp_lvm.means import MeanFunction, PsiMeanFunction, positive_mean_parameters, raw_mean_parameters, weight_moments
 
 N, M, Q, B = 4, 3, 2, 2
 

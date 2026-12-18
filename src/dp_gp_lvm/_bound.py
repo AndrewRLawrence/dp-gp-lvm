@@ -157,7 +157,7 @@ def check_psi_mean(mean_function: type[MeanFunction] | None) -> None:
     Raises
     ------
     TypeError
-        If the family is not a subclass of :class:`~dp_gp_lvm.PsiMeanFunction`.
+        If the family is not a subclass of :class:`~dp_gp_lvm.means.PsiMeanFunction`.
     """
     if mean_function is not None and not issubclass(mean_function, PsiMeanFunction):
         msg = (

@@ -109,17 +109,20 @@ class LatentVariableModel(nn.Module):
         """The marginal variances of q(X), with the shape ``(N, Q)``."""
         return self.latent_prior.variance(positive(self.x_covar_raw))
 
-    def kl_divergence(self) -> torch.Tensor:
-        """Return KL(q(X) || p(X)).
+    def _training_marginals(self, latents: JointLatents | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return the marginal means and variances of the training points, each with the shape ``(N, Q)``.
 
-        Returns
-        -------
-        torch.Tensor
-            The KL divergence as a scalar.
+        A coupled ``latents`` gives the marginals of q(X, X*). If not, the result has the marginals of q(X).
         """
+        if latents is not None and latents.coupled:
+            return latents.train_mean, latents.train_variance
+        return self.latent_mean, self.latent_variance
+
+    def kl_divergence(self) -> torch.Tensor:
+        """Return KL(q(X) || p(X))."""
         return self.latent_prior.kl(self.x_mean, positive(self.x_covar_raw))
 
-    def joint_latents(
+    def _joint_latents(
         self,
         test_mean: torch.Tensor,
         test_variance: torch.Tensor,
@@ -128,26 +131,9 @@ class LatentVariableModel(nn.Module):
     ) -> JointLatents:
         """Return q(X, X*) of the training points and some test points.
 
-        With a :class:`~dp_gp_lvm.GPPrior`, the free parameters can have ``N + N*`` rows. The first ``N`` rows then
-        replace the free parameters of the training points in the model.
-
-        Parameters
-        ----------
-        test_mean : torch.Tensor
-            The free means of the test points, with the shape ``(N*, Q)``, or of all points, with the shape
-            ``(N + N*, Q)``. With the standard normal prior, they are the means of q(X*).
-        test_variance : torch.Tensor
-            The positive free variances, with the shape of ``test_mean``. With the standard normal prior, they are
-            the variances of q(X*).
-        test_inputs : array_like, optional
-            The inputs of the test points. Give them only if the prior is a :class:`~dp_gp_lvm.GPPrior`.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it only if the prior has more than one sequence.
-
-        Returns
-        -------
-        JointLatents
-            The marginals of the training and the test points, and the KL divergence to the joint prior.
+        ``test_mean`` and ``test_variance`` have the free parameters of the test points, with the shape ``(N*, Q)``.
+        With a :class:`~dp_gp_lvm.GPPrior`, they can have ``N + N*`` rows. The first ``N`` rows then replace the free
+        parameters of the training points in the model.
         """
         mean, variance = self.x_mean, positive(self.x_covar_raw)
         num_train = mean.shape[0]
@@ -158,50 +144,37 @@ class LatentVariableModel(nn.Module):
                 variance, test_variance = test_variance.split([num_train, num_test])
         return self.latent_prior.joint(mean, variance, test_mean, test_variance, test_inputs, test_sequence_ids)
 
-    def initial_test_latents(self, test_mean: torch.Tensor) -> TestLatents:
+    def _initial_test_latents(self, test_mean: torch.Tensor) -> TestLatents:
         """Return the free parameters that a fit of test data changes, at their initial values.
 
         With a prior that couples the points, they include a copy of the free parameters of the training points
         (Damianou et al. 2016, section 4.2 and appendix D.1).
-
-        Parameters
-        ----------
-        test_mean : torch.Tensor
-            The initial free means of the test points, with the shape ``(N*, Q)``.
-
-        Returns
-        -------
-        TestLatents
-            The initial free parameters of q(X*), or of q(X, X*).
         """
         if not self.latent_prior.coupled:
             return TestLatents(test_mean)
         return TestLatents(test_mean, self.x_mean, self.x_covar_raw)
 
-    def predict_latents_from_inputs(
+    def _predict_latents_from_inputs(
         self, test_inputs: ArrayInput, test_sequence_ids: ArrayInput | None = None
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return the marginals of q(X*) at new inputs of a GP prior, without test data.
-
-        Parameters
-        ----------
-        test_inputs : array_like
-            The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it only if the prior has more than one sequence.
-
-        Returns
-        -------
-        tuple of torch.Tensor
-            The marginal means and variances of the test points, each with the shape ``(N*, Q)``.
-        """
+        """Return the marginals of q(X*) at new inputs of a GP prior, without test data."""
         return self.latent_prior.predict(self.x_mean, positive(self.x_covar_raw), test_inputs, test_sequence_ids)
 
-    def initial_test_mean(self, y_reference: torch.Tensor, y_test: torch.Tensor, *, use_pca: bool) -> torch.Tensor:
+    def initial_test_mean(
+        self,
+        y_reference: torch.Tensor,
+        y_test: torch.Tensor,
+        *,
+        use_pca: bool,
+        test_inputs: ArrayInput | None = None,
+        test_sequence_ids: ArrayInput | None = None,
+    ) -> torch.Tensor:
         """Return initial free means for q(X*).
 
         By default, each test row starts at the latent mean of its nearest training row, plus a little noise. With
-        a GP prior, the free means start at zero. The latent means are then the GP prediction at the test inputs.
+        a GP prior, the free means of a test point in a training sequence start at zero. The latent means are then
+        the GP prediction at the test inputs. See :meth:`~dp_gp_lvm.GPPrior.initial_test_free_mean` for a sequence
+        that is not in the training data.
 
         Parameters
         ----------
@@ -211,6 +184,8 @@ class LatentVariableModel(nn.Module):
             The test data, with the shape ``(N*, K)``.
         use_pca : bool
             If true, use PCA of the test data instead of the nearest neighbours.
+        test_inputs, test_sequence_ids : array_like, optional
+            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
 
         Returns
         -------
@@ -219,13 +194,13 @@ class LatentVariableModel(nn.Module):
         """
         y_test_np = y_test.detach().cpu().numpy()
         if use_pca:
-            return self.latent_prior.initial_test_free_mean(
-                self._tensor(pca_latent_init(y_test_np, self.num_latent_dims))
-            )
-        indices = nearest_neighbour(y_reference.detach().cpu().numpy(), y_test_np)
-        noise = self._rng.normal(scale=INIT_NOISE_SCALE, size=(y_test_np.shape[0], self.num_latent_dims))
-        nearest = self.latent_mean.detach()[torch.as_tensor(indices, device=self.x_mean.device)]
-        return self.latent_prior.initial_test_free_mean(nearest + self._tensor(noise))
+            mean = self._tensor(pca_latent_init(y_test_np, self.num_latent_dims))
+        else:
+            indices = nearest_neighbour(y_reference.detach().cpu().numpy(), y_test_np)
+            noise = self._rng.normal(scale=INIT_NOISE_SCALE, size=(y_test_np.shape[0], self.num_latent_dims))
+            nearest = self.latent_mean.detach()[torch.as_tensor(indices, device=self.x_mean.device)]
+            mean = nearest + self._tensor(noise)
+        return self.latent_prior.initial_test_free_mean(mean, test_inputs, test_sequence_ids)
 
     def fit_test_latents(
         self,
@@ -237,6 +212,8 @@ class LatentVariableModel(nn.Module):
         learning_rate: float,
         use_pca: bool,
         optimiser: OptimiserName = "adam-lbfgs",
+        test_inputs: ArrayInput | None = None,
+        test_sequence_ids: ArrayInput | None = None,
     ) -> tuple[TestLatents, list[float]]:
         """Initialise q(X*) and maximise a lower bound with respect to it. The model parameters do not change.
 
@@ -259,13 +236,18 @@ class LatentVariableModel(nn.Module):
             If true, start q(X*) at the PCA of the test data. If false, start at the nearest training points.
         optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
             The optimiser. See :func:`~dp_gp_lvm.optim.minimise`.
+        test_inputs, test_sequence_ids : array_like, optional
+            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
 
         Returns
         -------
         tuple of TestLatents and list of float
             The optimised free parameters and the lower bound before each step.
         """
-        latents = self.initial_test_latents(self.initial_test_mean(y_reference, y_test, use_pca=use_pca))
+        initial = self.initial_test_mean(
+            y_reference, y_test, use_pca=use_pca, test_inputs=test_inputs, test_sequence_ids=test_sequence_ids
+        )
+        latents = self._initial_test_latents(initial)
         with frozen(self):
             history = optimise_test_latents(
                 lower_bound, latents, iterations=iterations, learning_rate=learning_rate, optimiser=optimiser
@@ -280,21 +262,22 @@ class LatentVariableModel(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Return the marginal means and variances of q(X*) for the free parameters of the test points.
 
+        Use it with the result of :meth:`fit_test_latents`. With a :class:`~dp_gp_lvm.GPPrior`, the free parameters
+        are not the marginals.
+
         Parameters
         ----------
         latents : TestLatents
             The free parameters of q(X*), or of q(X, X*).
-        test_inputs : array_like, optional
-            The inputs of the test points. Give them only if the prior is a :class:`~dp_gp_lvm.GPPrior`.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it only if the prior has more than one sequence.
+        test_inputs, test_sequence_ids : array_like, optional
+            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
 
         Returns
         -------
         tuple of torch.Tensor
             The marginal means and variances, each with the shape ``(N*, Q)``.
         """
-        joint = self.joint_latents(latents.free_mean, latents.free_variance, test_inputs, test_sequence_ids)
+        joint = self._joint_latents(latents.free_mean, latents.free_variance, test_inputs, test_sequence_ids)
         return joint.test_mean.detach(), joint.test_variance.detach()
 
     def objective(self) -> torch.Tensor:

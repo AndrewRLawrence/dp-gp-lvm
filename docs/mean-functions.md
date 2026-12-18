@@ -152,15 +152,15 @@ the data, the RBF kernel already gives a smooth curve.
 
 ## A new mean function
 
-A subclass of `MeanFunction` gives the shapes of the variances, the basis functions, and the ARD weights. This is
-sufficient for `GPPrior` and for the SVI models:
+A subclass of `dp_gp_lvm.means.MeanFunction` gives the shapes of the variances, the basis functions, and the ARD
+weights. This is sufficient for `GPPrior` and for the SVI models:
 
 ```python
 from dataclasses import dataclass
 
 import torch
 
-from dp_gp_lvm import MeanFunction
+from dp_gp_lvm.means import MeanFunction
 
 
 @dataclass(frozen=True, eq=False)
@@ -182,7 +182,7 @@ class QuadraticMean(MeanFunction):
 
 The order of the basis functions is the order of the variances. Include a constant, because an SVI model with a mean
 function does not learn its bias. The models with the collapsed bound also need the expectations of the basis functions
-under `q(X)`. For these models, make a subclass of `PsiMeanFunction`.
+under `q(X)`. For these models, make a subclass of `dp_gp_lvm.means.PsiMeanFunction`.
 
 ## Results
 

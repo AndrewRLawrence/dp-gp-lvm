@@ -12,12 +12,12 @@ from dp_gp_lvm import (
     BetaLikelihood,
     GaussianLikelihood,
     LaplaceLikelihood,
-    Likelihood,
     MixedLikelihood,
     PoissonLikelihood,
     StudentTLikelihood,
 )
 from dp_gp_lvm._numerics import gauss_hermite
+from dp_gp_lvm.likelihoods import UNIT_INTERVAL_MARGIN, Likelihood
 
 
 def t(x: float | np.ndarray) -> torch.Tensor:
@@ -258,12 +258,30 @@ def test_start_values_and_initial_bias(rng: np.random.Generator) -> None:
     mean = np.clip(binary.mean(axis=0), 0.05, 0.95)
     np.testing.assert_allclose(bias, np.log(mean / (1.0 - mean)))
 
-    proportions = rng.uniform(0.0, 1.0, size=(10, 2))
-    proportions[0, 0] = 0.0  # The values 0 and 1 are valid data.
+    proportions = rng.uniform(0.01, 0.99, size=(10, 2))
     assert np.all(np.isfinite(BetaLikelihood().start_values(proportions)))
     assert BetaLikelihood().initial_bias(proportions).shape == (2,)
-    density = BetaLikelihood().log_prob(t(np.array([0.0, 1.0])), t(np.zeros(2)), {"concentration": t(np.ones(1))})
+
+
+@pytest.mark.parametrize("value", [0.0, 1.0])
+def test_beta_likelihood_with_a_value_of_exactly_zero_or_one(rng: np.random.Generator, value: float) -> None:
+    """The log density of such a value is finite, but it depends on the margin. Thus, the data gives a warning."""
+    proportions = rng.uniform(0.01, 0.99, size=(10, 2))
+    assert np.all(np.isfinite(BetaLikelihood().start_values(proportions)))
+    proportions[3, 1] = value
+    with pytest.warns(UserWarning, match=r"exactly 0 or 1.*\(y \* \(n - 1\) \+ 0.5\) / n"):
+        start = BetaLikelihood().start_values(proportions)
+    assert np.all(np.isfinite(start))
+    parameters = {"concentration": t(np.full(1, 3.0))}
+    density = BetaLikelihood().log_prob(t(np.array([value])), t(np.zeros(1)), parameters)
+    margin = t(np.array([UNIT_INTERVAL_MARGIN if value == 0.0 else 1.0 - UNIT_INTERVAL_MARGIN]))
+    torch.testing.assert_close(density, BetaLikelihood().log_prob(margin, t(np.zeros(1)), parameters))
     assert torch.isfinite(density).all()
+    # The transformation in the warning moves all values into the open interval.
+    moved = (proportions * (proportions.shape[0] - 1) + 0.5) / proportions.shape[0]
+    assert moved.min() > 0.0
+    assert moved.max() < 1.0
+    assert np.all(np.isfinite(BetaLikelihood().start_values(moved)))  # This call gives no warning.
 
 
 def test_invalid_arguments_raise() -> None:

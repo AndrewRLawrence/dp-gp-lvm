@@ -26,8 +26,8 @@ from dp_gp_lvm import (
     fit,
     fit_restarts,
 )
-from dp_gp_lvm._svi_bound import whitened_kl
 from dp_gp_lvm.svi import SVIModel
+from dp_gp_lvm.svi._bound import whitened_kl
 
 N, D, M, Q, T = 14, 4, 5, 2, 3
 
@@ -190,7 +190,7 @@ class TestDPGPLVM:
         model = SVIDPGPLVM(y, Q, M, T, sampling="fixed", seed=0)
         randomise(model, rng)
         expected = (
-            model.expected_log_likelihood(*model.draw())
+            model._expected_log_likelihood(*model._draw())
             - whitened_kl(model.u_mean, model.u_tril)
             - model.kl_divergence()
             + model.hyperprior_log_likelihood()
@@ -206,7 +206,7 @@ class TestDPGPLVM:
         torch.testing.assert_close(model.assignments[0::2], model.assignments[1::2])
 
     def test_gradients_match_finite_differences(self, y: np.ndarray) -> None:
-        model = SVIDPGPLVM(y[:6, :3], 2, 3, 2, kernel=ARDMatern52Kernel, num_samples=2, sampling="fixed", seed=0)
+        model = SVIDPGPLVM(y[:6, :3], 2, 3, 2, kernel=ARDMatern52Kernel, num_samples=4, sampling="fixed", seed=0)
         names = [name for name, _ in model.named_parameters()]
         values = tuple(p.detach().clone().requires_grad_(True) for p in model.parameters())
 
@@ -227,7 +227,7 @@ class TestDPGPLVM:
 class TestMRD:
     def test_gradients_match_finite_differences(self, y: np.ndarray) -> None:
         views = [y[:6, :1], y[:6, 1:3]]
-        model = SVIMRD(views, 2, 3, kernel=ARDMatern52Kernel, num_samples=2, sampling="fixed", seed=0)
+        model = SVIMRD(views, 2, 3, kernel=ARDMatern52Kernel, num_samples=4, sampling="fixed", seed=0)
         names = [name for name, _ in model.named_parameters()]
         values = tuple(p.detach().clone().requires_grad_(True) for p in model.parameters())
 

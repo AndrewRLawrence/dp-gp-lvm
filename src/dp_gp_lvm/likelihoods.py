@@ -10,14 +10,27 @@ A ``NaN`` in the observed data is a missing value. Its term in each result is ze
 from __future__ import annotations
 
 import math
+import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
+from typing import override
 
 import numpy as np
 import torch
 from torch.nn import functional
 
 from dp_gp_lvm._numerics import column_scale, gauss_hermite
+
+__all__ = [
+    "BernoulliLikelihood",
+    "BetaLikelihood",
+    "GaussianLikelihood",
+    "LaplaceLikelihood",
+    "Likelihood",
+    "MixedLikelihood",
+    "PoissonLikelihood",
+    "StudentTLikelihood",
+]
 
 #: The default number of points of the Gauss-Hermite quadrature.
 GAUSS_HERMITE_POINTS = 20
@@ -49,6 +62,10 @@ class Likelihood(ABC):
     A subclass gives the log density and the mean and variance of ``y`` for a function value. The base class
     computes the expectations over a Gaussian ``q(f)`` with a Gauss-Hermite quadrature.
 
+    In each method, ``y`` has the observed values and ``f`` has the function values. ``f_mean`` and ``f_variance``
+    are the moments of a Gaussian ``q(f)``. These tensors broadcast against each other. ``hyperparameters`` maps
+    each name of :meth:`hyperparameter_shapes` to its positive value. ``NaN`` in ``y`` marks a missing value.
+
     Parameters
     ----------
     num_quadrature_points : int, default 20
@@ -70,97 +87,33 @@ class Likelihood(ABC):
     def hyperparameter_shapes(self) -> dict[str, tuple[int, ...]]:
         """Return the shape of each positive hyperparameter of one observed dimension.
 
-        Returns
-        -------
-        dict of str to tuple of int
-            The shape of each hyperparameter without the first dimension, for example ``{"noise_precision": (1,)}``.
-            The default is no hyperparameters.
+        The shapes do not have the first dimension, for example ``{"noise_precision": (1,)}``. The default is no
+        hyperparameters.
         """
         return {}
 
     @abstractmethod
     def log_prob(self, y: torch.Tensor, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
-        """Return ``log p(y | f)``.
-
-        Parameters
-        ----------
-        y : torch.Tensor
-            The observed values.
-        f : torch.Tensor
-            The function values.
-        hyperparameters : mapping of str to torch.Tensor
-            The value of each hyperparameter of :meth:`hyperparameter_shapes`.
-
-        Returns
-        -------
-        torch.Tensor
-            The log density of each observed value.
-        """
+        """Return ``log p(y | f)`` for each observed value and its function value."""
 
     @abstractmethod
     def conditional_mean(self, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
-        """Return the mean of ``y`` for a function value.
-
-        Parameters
-        ----------
-        f : torch.Tensor
-            The function values.
-        hyperparameters : mapping of str to torch.Tensor
-            The value of each hyperparameter.
-
-        Returns
-        -------
-        torch.Tensor
-            The mean ``E[y | f]``.
-        """
+        """Return the mean ``E[y | f]`` for each function value."""
 
     @abstractmethod
     def conditional_variance(self, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
-        """Return the variance of ``y`` for a function value.
-
-        Parameters
-        ----------
-        f : torch.Tensor
-            The function values.
-        hyperparameters : mapping of str to torch.Tensor
-            The value of each hyperparameter.
-
-        Returns
-        -------
-        torch.Tensor
-            The variance ``Var[y | f]``.
-        """
+        """Return the variance ``Var[y | f]`` for each function value."""
 
     def to_real_line(self, y: np.ndarray) -> np.ndarray:
-        """Map the observed values to the real line, for the PCA start. The default is no change.
-
-        Parameters
-        ----------
-        y : numpy.ndarray
-            The observed data, with the shape ``(N, D)``.
-
-        Returns
-        -------
-        numpy.ndarray
-            The mapped data, with the shape ``(N, D)``.
-        """
+        """Map the observed data ``(N, D)`` to the real line, for the PCA start. The default is no change."""
         return y
 
     def start_values(self, y: np.ndarray) -> np.ndarray:
         """Return real values without missing entries, for the PCA start of the latent means.
 
-        The function maps the data to the real line and replaces each missing value with the mean of its observed
-        dimension. If :attr:`standardise_start` is true, it scales each dimension to zero mean and unit variance.
-
-        Parameters
-        ----------
-        y : numpy.ndarray
-            The observed data, with the shape ``(N, D)``. Each observed dimension must have an observed value.
-
-        Returns
-        -------
-        numpy.ndarray
-            The start values, with the shape ``(N, D)``.
+        The function maps the data ``(N, D)`` to the real line and replaces each missing value with the mean of its
+        observed dimension. If :attr:`standardise_start` is true, it scales each dimension to zero mean and unit
+        variance. Each observed dimension must have an observed value.
         """
         values = self.to_real_line(np.asarray(y, dtype=np.float64))
         values = np.where(np.isnan(values), np.nanmean(values, axis=0), values)
@@ -171,16 +124,8 @@ class Likelihood(ABC):
     def initial_bias(self, y: np.ndarray) -> np.ndarray | None:
         """Return the initial constant that a model adds to the function values of each observed dimension.
 
-        Parameters
-        ----------
-        y : numpy.ndarray
-            The observed data, with the shape ``(N, D)``.
-
-        Returns
-        -------
-        numpy.ndarray or None
-            The initial bias of each observed dimension, with the shape ``(D,)``. ``None`` means that the model has
-            no bias. This is the default, for data with zero mean.
+        The result has the shape ``(D,)`` for data with the shape ``(N, D)``. ``None`` means that the model has no bias.
+        This is the default, for data with zero mean.
         """
         del y
         return None
@@ -201,21 +146,7 @@ class Likelihood(ABC):
     ) -> torch.Tensor:
         """Return the expectation of ``log p(y | f)`` for ``f ~ N(f_mean, f_variance)``.
 
-        Parameters
-        ----------
-        y : torch.Tensor
-            The observed values. ``NaN`` marks a missing value.
-        f_mean : torch.Tensor
-            The means of the function values.
-        f_variance : torch.Tensor
-            The variances of the function values.
-        hyperparameters : mapping of str to torch.Tensor
-            The value of each hyperparameter.
-
-        Returns
-        -------
-        torch.Tensor
-            The expected log density of each observed value. It is zero for a missing value.
+        The result is zero for a missing value of ``y``.
         """
         observed, y = self._observed(y)
         return torch.where(observed, self._expected_log_prob(y, f_mean, f_variance, hyperparameters), 0.0)
@@ -230,22 +161,7 @@ class Likelihood(ABC):
     def predictive_moments(
         self, f_mean: torch.Tensor, f_variance: torch.Tensor, hyperparameters: Hyperparameters
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return the mean and the variance of ``y`` for ``f ~ N(f_mean, f_variance)``.
-
-        Parameters
-        ----------
-        f_mean : torch.Tensor
-            The means of the function values.
-        f_variance : torch.Tensor
-            The variances of the function values.
-        hyperparameters : mapping of str to torch.Tensor
-            The value of each hyperparameter.
-
-        Returns
-        -------
-        tuple of torch.Tensor
-            The predictive mean and the predictive variance.
-        """
+        """Return the mean and the variance of ``y`` for ``f ~ N(f_mean, f_variance)``."""
         f, weights = self._points(f_mean, f_variance)
         last = _last(hyperparameters)
         conditional_mean = self.conditional_mean(f, last)
@@ -258,21 +174,7 @@ class Likelihood(ABC):
     ) -> torch.Tensor:
         """Return ``log ∫ p(y | f) N(f | f_mean, f_variance) df``: the log predictive density of ``y``.
 
-        Parameters
-        ----------
-        y : torch.Tensor
-            The observed values. ``NaN`` marks a missing value.
-        f_mean : torch.Tensor
-            The means of the function values.
-        f_variance : torch.Tensor
-            The variances of the function values.
-        hyperparameters : mapping of str to torch.Tensor
-            The value of each hyperparameter.
-
-        Returns
-        -------
-        torch.Tensor
-            The log predictive density of each observed value. It is zero for a missing value.
+        The result is zero for a missing value of ``y``.
         """
         observed, y = self._observed(y)
         return torch.where(observed, self._predictive_log_prob(y, f_mean, f_variance, hyperparameters), 0.0)
@@ -295,70 +197,24 @@ class GaussianLikelihood(Likelihood):
 
     standardise_start = False
 
+    @override
     def hyperparameter_shapes(self) -> dict[str, tuple[int, ...]]:
-        """Return the shape of the noise precision.
-
-        Returns
-        -------
-        dict of str to tuple of int
-            ``{"noise_precision": (1,)}``.
-        """
         return {"noise_precision": (1,)}
 
+    @override
     def log_prob(self, y: torch.Tensor, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
-        """Return the log density of ``N(y | f, β⁻¹)``.
-
-        Parameters
-        ----------
-        y : torch.Tensor
-            The observed values.
-        f : torch.Tensor
-            The function values.
-        hyperparameters : mapping of str to torch.Tensor
-            The noise precision in ``"noise_precision"``.
-
-        Returns
-        -------
-        torch.Tensor
-            The log density of each observed value.
-        """
         beta = hyperparameters["noise_precision"]
         return 0.5 * (torch.log(beta) - _LOG_2PI - beta * (y - f) ** 2)
 
+    @override
     def conditional_mean(self, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
-        """Return the mean of ``y``, which is the function value.
-
-        Parameters
-        ----------
-        f : torch.Tensor
-            The function values.
-        hyperparameters : mapping of str to torch.Tensor
-            The noise precision in ``"noise_precision"``.
-
-        Returns
-        -------
-        torch.Tensor
-            The mean ``E[y | f] = f``.
-        """
         return f + torch.zeros_like(hyperparameters["noise_precision"])
 
+    @override
     def conditional_variance(self, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
-        """Return the variance of ``y``, which is the noise variance.
-
-        Parameters
-        ----------
-        f : torch.Tensor
-            The function values.
-        hyperparameters : mapping of str to torch.Tensor
-            The noise precision in ``"noise_precision"``.
-
-        Returns
-        -------
-        torch.Tensor
-            The variance ``Var[y | f] = β⁻¹``.
-        """
         return torch.reciprocal(hyperparameters["noise_precision"]) + torch.zeros_like(f)
 
+    @override
     def _expected_log_prob(
         self, y: torch.Tensor, f_mean: torch.Tensor, f_variance: torch.Tensor, hyperparameters: Hyperparameters
     ) -> torch.Tensor:
@@ -366,28 +222,15 @@ class GaussianLikelihood(Likelihood):
         beta = hyperparameters["noise_precision"]
         return 0.5 * (torch.log(beta) - _LOG_2PI - beta * ((y - f_mean) ** 2 + f_variance))
 
+    @override
     def predictive_moments(
         self, f_mean: torch.Tensor, f_variance: torch.Tensor, hyperparameters: Hyperparameters
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return the mean ``f_mean`` and the variance ``f_variance + β⁻¹`` of ``y`` (closed form).
-
-        Parameters
-        ----------
-        f_mean : torch.Tensor
-            The means of the function values.
-        f_variance : torch.Tensor
-            The variances of the function values.
-        hyperparameters : mapping of str to torch.Tensor
-            The noise precision in ``"noise_precision"``.
-
-        Returns
-        -------
-        tuple of torch.Tensor
-            The predictive mean and the predictive variance.
-        """
+        """Return the mean ``f_mean`` and the variance ``f_variance + β⁻¹`` of ``y`` (closed form)."""
         noise_variance = torch.reciprocal(hyperparameters["noise_precision"])
         return f_mean + torch.zeros_like(noise_variance), f_variance + noise_variance
 
+    @override
     def _predictive_log_prob(
         self, y: torch.Tensor, f_mean: torch.Tensor, f_variance: torch.Tensor, hyperparameters: Hyperparameters
     ) -> torch.Tensor:
@@ -420,69 +263,22 @@ class StudentTLikelihood(Likelihood):
             raise ValueError(msg)
         self.degrees_of_freedom = float(degrees_of_freedom)
 
+    @override
     def hyperparameter_shapes(self) -> dict[str, tuple[int, ...]]:
-        """Return the shape of the scale.
-
-        Returns
-        -------
-        dict of str to tuple of int
-            ``{"scale": (1,)}``.
-        """
         return {"scale": (1,)}
 
+    @override
     def log_prob(self, y: torch.Tensor, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
-        """Return the log density of a Student-t distribution with the location ``f``.
-
-        Parameters
-        ----------
-        y : torch.Tensor
-            The observed values.
-        f : torch.Tensor
-            The function values.
-        hyperparameters : mapping of str to torch.Tensor
-            The scale in ``"scale"``.
-
-        Returns
-        -------
-        torch.Tensor
-            The log density of each observed value.
-        """
         nu, scale = self.degrees_of_freedom, hyperparameters["scale"]
         constant = math.lgamma(0.5 * (nu + 1.0)) - math.lgamma(0.5 * nu) - 0.5 * math.log(nu * math.pi)
         return constant - torch.log(scale) - 0.5 * (nu + 1.0) * torch.log1p(((y - f) / scale) ** 2 / nu)
 
+    @override
     def conditional_mean(self, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
-        """Return the mean of ``y``, which is the function value.
-
-        Parameters
-        ----------
-        f : torch.Tensor
-            The function values.
-        hyperparameters : mapping of str to torch.Tensor
-            The scale in ``"scale"``.
-
-        Returns
-        -------
-        torch.Tensor
-            The mean ``E[y | f] = f``.
-        """
         return f + torch.zeros_like(hyperparameters["scale"])
 
+    @override
     def conditional_variance(self, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
-        """Return the variance of the noise.
-
-        Parameters
-        ----------
-        f : torch.Tensor
-            The function values.
-        hyperparameters : mapping of str to torch.Tensor
-            The scale in ``"scale"``.
-
-        Returns
-        -------
-        torch.Tensor
-            The variance ``Var[y | f] = s² ν / (ν - 2)``.
-        """
         nu = self.degrees_of_freedom
         return hyperparameters["scale"] ** 2 * (nu / (nu - 2.0)) + torch.zeros_like(f)
 
@@ -497,70 +293,24 @@ class LaplaceLikelihood(Likelihood):
 
     standardise_start = False
 
+    @override
     def hyperparameter_shapes(self) -> dict[str, tuple[int, ...]]:
-        """Return the shape of the scale.
-
-        Returns
-        -------
-        dict of str to tuple of int
-            ``{"scale": (1,)}``.
-        """
         return {"scale": (1,)}
 
+    @override
     def log_prob(self, y: torch.Tensor, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
-        """Return the log density of a Laplace distribution with the location ``f``.
-
-        Parameters
-        ----------
-        y : torch.Tensor
-            The observed values.
-        f : torch.Tensor
-            The function values.
-        hyperparameters : mapping of str to torch.Tensor
-            The scale in ``"scale"``.
-
-        Returns
-        -------
-        torch.Tensor
-            The log density of each observed value.
-        """
         scale = hyperparameters["scale"]
         return -torch.log(2.0 * scale) - torch.abs(y - f) / scale
 
+    @override
     def conditional_mean(self, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
-        """Return the mean of ``y``, which is the function value.
-
-        Parameters
-        ----------
-        f : torch.Tensor
-            The function values.
-        hyperparameters : mapping of str to torch.Tensor
-            The scale in ``"scale"``.
-
-        Returns
-        -------
-        torch.Tensor
-            The mean ``E[y | f] = f``.
-        """
         return f + torch.zeros_like(hyperparameters["scale"])
 
+    @override
     def conditional_variance(self, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
-        """Return the variance of the noise.
-
-        Parameters
-        ----------
-        f : torch.Tensor
-            The function values.
-        hyperparameters : mapping of str to torch.Tensor
-            The scale in ``"scale"``.
-
-        Returns
-        -------
-        torch.Tensor
-            The variance ``Var[y | f] = 2 b²``.
-        """
         return 2.0 * hyperparameters["scale"] ** 2 + torch.zeros_like(f)
 
+    @override
     def _expected_log_prob(
         self, y: torch.Tensor, f_mean: torch.Tensor, f_variance: torch.Tensor, hyperparameters: Hyperparameters
     ) -> torch.Tensor:
@@ -573,6 +323,7 @@ class LaplaceLikelihood(Likelihood):
         ) + difference * torch.erf(difference / (deviation * math.sqrt(2.0)))
         return -torch.log(2.0 * scale) - absolute / scale
 
+    @override
     def _predictive_log_prob(
         self, y: torch.Tensor, f_mean: torch.Tensor, f_variance: torch.Tensor, hyperparameters: Hyperparameters
     ) -> torch.Tensor:
@@ -598,76 +349,25 @@ class BernoulliLikelihood(Likelihood):
     The observed values are 0 or 1. The likelihood has no hyperparameters.
     """
 
+    @override
     def log_prob(self, y: torch.Tensor, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
-        """Return the log probability of a Bernoulli distribution with the logit ``f``.
-
-        Parameters
-        ----------
-        y : torch.Tensor
-            The observed values, 0 or 1.
-        f : torch.Tensor
-            The function values.
-        hyperparameters : mapping of str to torch.Tensor
-            Not used. The likelihood has no hyperparameters.
-
-        Returns
-        -------
-        torch.Tensor
-            The log probability of each observed value.
-        """
         del hyperparameters
         return y * f - functional.softplus(f)
 
+    @override
     def conditional_mean(self, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
-        """Return the probability that ``y`` is 1.
-
-        Parameters
-        ----------
-        f : torch.Tensor
-            The function values.
-        hyperparameters : mapping of str to torch.Tensor
-            Not used.
-
-        Returns
-        -------
-        torch.Tensor
-            The mean ``E[y | f]``.
-        """
         del hyperparameters
         return torch.sigmoid(f)
 
+    @override
     def conditional_variance(self, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
-        """Return the variance ``p (1 - p)`` of ``y``.
-
-        Parameters
-        ----------
-        f : torch.Tensor
-            The function values.
-        hyperparameters : mapping of str to torch.Tensor
-            Not used.
-
-        Returns
-        -------
-        torch.Tensor
-            The variance ``Var[y | f]``.
-        """
         del hyperparameters
         probability = torch.sigmoid(f)
         return probability * (1.0 - probability)
 
+    @override
     def initial_bias(self, y: np.ndarray) -> np.ndarray:
-        """Return the logit of the mean of each observed dimension.
-
-        Parameters
-        ----------
-        y : numpy.ndarray
-            The observed data, with the shape ``(N, D)``.
-
-        Returns
-        -------
-        numpy.ndarray
-            The initial bias, with the shape ``(D,)``.
-        """
+        """Return the logit of the mean of each observed dimension."""
         return _logit(np.clip(np.nanmean(y, axis=0), 0.05, 0.95))
 
 
@@ -678,92 +378,32 @@ class PoissonLikelihood(Likelihood):
     probability has a closed form.
     """
 
+    @override
     def log_prob(self, y: torch.Tensor, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
-        """Return the log probability of a Poisson distribution with the rate ``exp(f)``.
-
-        Parameters
-        ----------
-        y : torch.Tensor
-            The observed counts.
-        f : torch.Tensor
-            The function values.
-        hyperparameters : mapping of str to torch.Tensor
-            Not used. The likelihood has no hyperparameters.
-
-        Returns
-        -------
-        torch.Tensor
-            The log probability of each observed value.
-        """
         del hyperparameters
         return y * f - torch.exp(f) - torch.lgamma(y + 1.0)
 
+    @override
     def conditional_mean(self, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
-        """Return the rate ``exp(f)``.
-
-        Parameters
-        ----------
-        f : torch.Tensor
-            The function values.
-        hyperparameters : mapping of str to torch.Tensor
-            Not used.
-
-        Returns
-        -------
-        torch.Tensor
-            The mean ``E[y | f]``.
-        """
         del hyperparameters
         return torch.exp(f)
 
+    @override
     def conditional_variance(self, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
-        """Return the rate ``exp(f)``, which is also the variance.
-
-        Parameters
-        ----------
-        f : torch.Tensor
-            The function values.
-        hyperparameters : mapping of str to torch.Tensor
-            Not used.
-
-        Returns
-        -------
-        torch.Tensor
-            The variance ``Var[y | f]``.
-        """
         del hyperparameters
         return torch.exp(f)
 
+    @override
     def to_real_line(self, y: np.ndarray) -> np.ndarray:
-        """Return ``log(1 + y)``.
-
-        Parameters
-        ----------
-        y : numpy.ndarray
-            The observed counts, with the shape ``(N, D)``.
-
-        Returns
-        -------
-        numpy.ndarray
-            The mapped data, with the shape ``(N, D)``.
-        """
+        """Return ``log(1 + y)``."""
         return np.log1p(y)
 
+    @override
     def initial_bias(self, y: np.ndarray) -> np.ndarray:
-        """Return the log of the mean of each observed dimension.
-
-        Parameters
-        ----------
-        y : numpy.ndarray
-            The observed counts, with the shape ``(N, D)``.
-
-        Returns
-        -------
-        numpy.ndarray
-            The initial bias, with the shape ``(D,)``.
-        """
+        """Return the log of the mean of each observed dimension."""
         return np.log(np.nanmean(y, axis=0) + 1.0e-3)
 
+    @override
     def _expected_log_prob(
         self, y: torch.Tensor, f_mean: torch.Tensor, f_variance: torch.Tensor, hyperparameters: Hyperparameters
     ) -> torch.Tensor:
@@ -771,25 +411,11 @@ class PoissonLikelihood(Likelihood):
         del hyperparameters
         return y * f_mean - torch.exp(f_mean + 0.5 * f_variance) - torch.lgamma(y + 1.0)
 
+    @override
     def predictive_moments(
         self, f_mean: torch.Tensor, f_variance: torch.Tensor, hyperparameters: Hyperparameters
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return the mean and the variance of ``y`` from the moments of a log-normal rate (closed form).
-
-        Parameters
-        ----------
-        f_mean : torch.Tensor
-            The means of the function values.
-        f_variance : torch.Tensor
-            The variances of the function values.
-        hyperparameters : mapping of str to torch.Tensor
-            Not used.
-
-        Returns
-        -------
-        tuple of torch.Tensor
-            The predictive mean and the predictive variance.
-        """
+        """Return the mean and the variance of ``y`` from the moments of a log-normal rate (closed form)."""
         del hyperparameters
         mean = torch.exp(f_mean + 0.5 * f_variance)
         return mean, mean + torch.expm1(f_variance) * mean**2
@@ -800,18 +426,19 @@ class BetaLikelihood(Likelihood):
 
     The mean is :math:`\mu = 1 / (1 + e^{-f})`. The hyperparameter is the concentration :math:`s`. A large
     concentration gives a small variance. The observed values are proportions, for example pixel intensities.
+
+    The density of a beta distribution is not finite at 0 and at 1. The class moves each observed value into the
+    interval from :data:`UNIT_INTERVAL_MARGIN` to ``1 - UNIT_INTERVAL_MARGIN``. For a value of exactly 0 or 1, the
+    log density then depends on this margin, and so do the lower bound and the concentration that the model learns.
+    If the data has such values, move all values into the open interval first, for example with
+    ``(y * (n - 1) + 0.5) / n`` for ``n`` rows (Smithson and Verkuilen, 2006). A model gives a warning if the
+    training data has a value of exactly 0 or 1.
     """
 
     fill_value = 0.5
 
+    @override
     def hyperparameter_shapes(self) -> dict[str, tuple[int, ...]]:
-        """Return the shape of the concentration.
-
-        Returns
-        -------
-        dict of str to tuple of int
-            ``{"concentration": (1,)}``.
-        """
         return {"concentration": (1,)}
 
     @staticmethod
@@ -819,22 +446,11 @@ class BetaLikelihood(Likelihood):
         """Keep values in the open unit interval."""
         return value.clamp(UNIT_INTERVAL_MARGIN, 1.0 - UNIT_INTERVAL_MARGIN)
 
+    @override
     def log_prob(self, y: torch.Tensor, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
         """Return the log density of a beta distribution with the mean ``sigmoid(f)``.
 
-        Parameters
-        ----------
-        y : torch.Tensor
-            The observed values in the unit interval. The function moves the values 0 and 1 a little into it.
-        f : torch.Tensor
-            The function values.
-        hyperparameters : mapping of str to torch.Tensor
-            The concentration in ``"concentration"``.
-
-        Returns
-        -------
-        torch.Tensor
-            The log density of each observed value.
+        The function moves ``y`` and the mean into the open interval by :data:`UNIT_INTERVAL_MARGIN`.
         """
         concentration = hyperparameters["concentration"]
         y = self._unit(y)
@@ -848,69 +464,31 @@ class BetaLikelihood(Likelihood):
             + (second - 1.0) * torch.log1p(-y)
         )
 
+    @override
     def conditional_mean(self, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
-        """Return the mean ``sigmoid(f)`` of ``y``.
-
-        Parameters
-        ----------
-        f : torch.Tensor
-            The function values.
-        hyperparameters : mapping of str to torch.Tensor
-            The concentration in ``"concentration"``.
-
-        Returns
-        -------
-        torch.Tensor
-            The mean ``E[y | f]``.
-        """
         return torch.sigmoid(f) + torch.zeros_like(hyperparameters["concentration"])
 
+    @override
     def conditional_variance(self, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
-        """Return the variance ``μ (1 - μ) / (1 + s)`` of ``y``.
-
-        Parameters
-        ----------
-        f : torch.Tensor
-            The function values.
-        hyperparameters : mapping of str to torch.Tensor
-            The concentration in ``"concentration"``.
-
-        Returns
-        -------
-        torch.Tensor
-            The variance ``Var[y | f]``.
-        """
         mean = torch.sigmoid(f)
         return mean * (1.0 - mean) / (1.0 + hyperparameters["concentration"])
 
+    @override
     def to_real_line(self, y: np.ndarray) -> np.ndarray:
-        """Return the logit of the observed values.
-
-        Parameters
-        ----------
-        y : numpy.ndarray
-            The observed proportions, with the shape ``(N, D)``.
-
-        Returns
-        -------
-        numpy.ndarray
-            The mapped data, with the shape ``(N, D)``.
-        """
+        """Return the logit of the observed values. Give a warning if a value is exactly 0 or 1."""
+        if np.any((y == 0.0) | (y == 1.0)):
+            msg = (
+                "The data has values of exactly 0 or 1. The beta likelihood moves them to "
+                f"{UNIT_INTERVAL_MARGIN:g} and 1 - {UNIT_INTERVAL_MARGIN:g}, and the lower bound depends on this "
+                "margin. Move the data into the open interval first, for example with (y * (n - 1) + 0.5) / n for "
+                "n rows."
+            )
+            warnings.warn(msg, UserWarning, stacklevel=2)
         return _logit(np.clip(y, 1.0e-3, 1.0 - 1.0e-3))
 
+    @override
     def initial_bias(self, y: np.ndarray) -> np.ndarray:
-        """Return the logit of the mean of each observed dimension.
-
-        Parameters
-        ----------
-        y : numpy.ndarray
-            The observed proportions, with the shape ``(N, D)``.
-
-        Returns
-        -------
-        numpy.ndarray
-            The initial bias, with the shape ``(D,)``.
-        """
+        """Return the logit of the mean of each observed dimension."""
         return _logit(np.clip(np.nanmean(y, axis=0), 0.05, 0.95))
 
 
@@ -951,14 +529,12 @@ class MixedLikelihood(Likelihood):
         self.num_dims = len(order)
         self._inverse = np.argsort(np.asarray(order))
 
+    @override
     def hyperparameter_shapes(self) -> dict[str, tuple[int, ...]]:
         """Return the shape of each hyperparameter of all likelihoods.
 
-        Returns
-        -------
-        dict of str to tuple of int
-            The shapes. The name of each hyperparameter starts with the position of its likelihood, for example
-            ``"l0_noise_precision"``.
+        The name of each hyperparameter starts with the position of its likelihood, for example
+        ``"l0_noise_precision"``.
         """
         return {
             f"l{position}_{name}": shape
@@ -989,165 +565,57 @@ class MixedLikelihood(Likelihood):
         inverse = torch.as_tensor(self._inverse, dtype=torch.int64, device=device)
         return tuple(torch.cat(column, dim=0)[inverse] for column in zip(*parts, strict=True))
 
+    @override
     def log_prob(self, y: torch.Tensor, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
-        """Return ``log p(y | f)`` with the likelihood of each observed dimension.
-
-        Parameters
-        ----------
-        y : torch.Tensor
-            The observed values, with the observed dimensions first.
-        f : torch.Tensor
-            The function values, with the observed dimensions first.
-        hyperparameters : mapping of str to torch.Tensor
-            The value of each hyperparameter of :meth:`hyperparameter_shapes`.
-
-        Returns
-        -------
-        torch.Tensor
-            The log density of each observed value.
-        """
         return self._dispatch(lambda lik, h, t: (lik.log_prob(t[0], t[1], h),), hyperparameters, y, f)[0]
 
+    @override
     def conditional_mean(self, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
-        """Return the mean of ``y`` with the likelihood of each observed dimension.
-
-        Parameters
-        ----------
-        f : torch.Tensor
-            The function values, with the observed dimensions first.
-        hyperparameters : mapping of str to torch.Tensor
-            The value of each hyperparameter.
-
-        Returns
-        -------
-        torch.Tensor
-            The mean ``E[y | f]``.
-        """
         return self._dispatch(lambda lik, h, t: (lik.conditional_mean(t[0], h),), hyperparameters, f)[0]
 
+    @override
     def conditional_variance(self, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
-        """Return the variance of ``y`` with the likelihood of each observed dimension.
-
-        Parameters
-        ----------
-        f : torch.Tensor
-            The function values, with the observed dimensions first.
-        hyperparameters : mapping of str to torch.Tensor
-            The value of each hyperparameter.
-
-        Returns
-        -------
-        torch.Tensor
-            The variance ``Var[y | f]``.
-        """
         return self._dispatch(lambda lik, h, t: (lik.conditional_variance(t[0], h),), hyperparameters, f)[0]
 
+    @override
     def expected_log_prob(
         self, y: torch.Tensor, f_mean: torch.Tensor, f_variance: torch.Tensor, hyperparameters: Hyperparameters
     ) -> torch.Tensor:
-        """Return the expectation of ``log p(y | f)`` with the likelihood of each observed dimension.
-
-        Parameters
-        ----------
-        y : torch.Tensor
-            The observed values, with the observed dimensions first. ``NaN`` marks a missing value.
-        f_mean : torch.Tensor
-            The means of the function values.
-        f_variance : torch.Tensor
-            The variances of the function values.
-        hyperparameters : mapping of str to torch.Tensor
-            The value of each hyperparameter.
-
-        Returns
-        -------
-        torch.Tensor
-            The expected log density of each observed value. It is zero for a missing value.
-        """
         return self._dispatch(
             lambda lik, h, t: (lik.expected_log_prob(t[0], t[1], t[2], h),), hyperparameters, y, f_mean, f_variance
         )[0]
 
+    @override
     def predictive_moments(
         self, f_mean: torch.Tensor, f_variance: torch.Tensor, hyperparameters: Hyperparameters
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return the mean and the variance of ``y`` with the likelihood of each observed dimension.
-
-        Parameters
-        ----------
-        f_mean : torch.Tensor
-            The means of the function values, with the observed dimensions first.
-        f_variance : torch.Tensor
-            The variances of the function values.
-        hyperparameters : mapping of str to torch.Tensor
-            The value of each hyperparameter.
-
-        Returns
-        -------
-        tuple of torch.Tensor
-            The predictive mean and the predictive variance.
-        """
         mean, variance = self._dispatch(
             lambda lik, h, t: lik.predictive_moments(t[0], t[1], h), hyperparameters, f_mean, f_variance
         )
         return mean, variance
 
+    @override
     def predictive_log_prob(
         self, y: torch.Tensor, f_mean: torch.Tensor, f_variance: torch.Tensor, hyperparameters: Hyperparameters
     ) -> torch.Tensor:
-        """Return the log predictive density of ``y`` with the likelihood of each observed dimension.
-
-        Parameters
-        ----------
-        y : torch.Tensor
-            The observed values, with the observed dimensions first. ``NaN`` marks a missing value.
-        f_mean : torch.Tensor
-            The means of the function values.
-        f_variance : torch.Tensor
-            The variances of the function values.
-        hyperparameters : mapping of str to torch.Tensor
-            The value of each hyperparameter.
-
-        Returns
-        -------
-        torch.Tensor
-            The log predictive density of each observed value. It is zero for a missing value.
-        """
         return self._dispatch(
             lambda lik, h, t: (lik.predictive_log_prob(t[0], t[1], t[2], h),), hyperparameters, y, f_mean, f_variance
         )[0]
 
+    @override
     def start_values(self, y: np.ndarray) -> np.ndarray:
-        """Return the start values of each group from its likelihood.
-
-        Parameters
-        ----------
-        y : numpy.ndarray
-            The observed data, with the shape ``(N, D)``.
-
-        Returns
-        -------
-        numpy.ndarray
-            The start values, with the shape ``(N, D)``.
-        """
+        """Return the start values of each group from its likelihood."""
         y = np.asarray(y, dtype=np.float64)
         values = np.empty_like(y)
         for likelihood, group in zip(self.likelihoods, self.columns, strict=True):
             values[:, list(group)] = likelihood.start_values(y[:, list(group)])
         return values
 
+    @override
     def initial_bias(self, y: np.ndarray) -> np.ndarray | None:
         """Return the initial bias of each observed dimension from its likelihood.
 
-        Parameters
-        ----------
-        y : numpy.ndarray
-            The observed data, with the shape ``(N, D)``.
-
-        Returns
-        -------
-        numpy.ndarray or None
-            The initial bias, with the shape ``(D,)``. It is zero for a likelihood without a bias. If no likelihood
-            has a bias, the result is ``None``.
+        It is zero for a likelihood without a bias. If no likelihood has a bias, the result is ``None``.
         """
         y = np.asarray(y, dtype=np.float64)
         bias = np.zeros(self.num_dims)

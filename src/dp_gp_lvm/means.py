@@ -20,7 +20,7 @@ import math
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Self
+from typing import Self, override
 
 import torch
 from torch import nn
@@ -28,6 +28,8 @@ from torch import nn
 from dp_gp_lvm._numerics import as_tensor, inverse_softplus, positive
 from dp_gp_lvm.distributions import log_normal_log_pdf
 from dp_gp_lvm.kernels import ARDRBFKernel, Kernel
+
+__all__ = ["ConstantMean", "LinearMean", "MeanFunction", "PsiMeanFunction"]
 
 
 class MeanFunction(ABC):
@@ -276,78 +278,36 @@ class ConstantMean(PsiMeanFunction):
     offset_variance: torch.Tensor
 
     @classmethod
+    @override
     def hyperparameter_shapes(cls, num_input_dims: int) -> dict[str, tuple[int, ...]]:
-        """Return the shape ``(1,)`` of the offset variance.
-
-        Parameters
-        ----------
-        num_input_dims : int
-            The number of input dimensions ``Q``. The mean function does not depend on them.
-
-        Returns
-        -------
-        dict of str to tuple of int
-            The shape of each hyperparameter without the batch dimension.
-        """
+        """Return the shape ``(1,)`` of the offset variance."""
         del num_input_dims
         return {"offset_variance": (1,)}
 
     @property
+    @override
     def ard_weights(self) -> torch.Tensor:
         """Zeros with the shape ``(B, 1)``: the function does not depend on the input."""
         return torch.zeros_like(self.offset_variance)
 
+    @override
     def basis(self, inputs: torch.Tensor) -> torch.Tensor:
-        """Return ones: the basis function is ``h(x) = 1``.
-
-        Parameters
-        ----------
-        inputs : torch.Tensor
-            The inputs, with the shape ``(N, Q)``.
-
-        Returns
-        -------
-        torch.Tensor
-            Ones, with the shape ``(N, 1)``.
-        """
+        """Return ones: the basis function is ``h(x) = 1``."""
         return torch.ones_like(inputs[:, :1])
 
+    @override
     def expected_basis(self, latent_mean: torch.Tensor, latent_variance: torch.Tensor) -> torch.Tensor:
-        """Return the expected basis functions ``E[h(x_n)]`` of each latent point.
-
-        Parameters
-        ----------
-        latent_mean : torch.Tensor
-            The means of q(X), with the shape ``(N, Q)``.
-        latent_variance : torch.Tensor
-            The diagonal variances of q(X), with the shape ``(N, Q)``. The function does not use them.
-
-        Returns
-        -------
-        torch.Tensor
-            Ones, with the shape ``(N, 1)``.
-        """
+        """Return the expected basis functions ``E[h(x_n)]`` of each latent point."""
         del latent_variance
         return self.basis(latent_mean)
 
+    @override
     def expected_basis_product(self, latent_mean: torch.Tensor, latent_variance: torch.Tensor) -> torch.Tensor:
-        """Return the number of latent points: the sum of ``E[h(x_n) h(x_n)ᵀ]`` over the data.
-
-        Parameters
-        ----------
-        latent_mean : torch.Tensor
-            The means of q(X), with the shape ``(N, Q)``.
-        latent_variance : torch.Tensor
-            The diagonal variances of q(X), with the shape ``(N, Q)``. The function does not use them.
-
-        Returns
-        -------
-        torch.Tensor
-            The number ``N``, with the shape ``(1, 1)``.
-        """
+        """Return the number of latent points: the sum of ``E[h(x_n) h(x_n)ᵀ]`` over the data."""
         basis = self.expected_basis(latent_mean, latent_variance)
         return basis.T @ basis
 
+    @override
     def expected_kernel_product(
         self,
         kernel: ARDRBFKernel,
@@ -355,24 +315,7 @@ class ConstantMean(PsiMeanFunction):
         latent_mean: torch.Tensor,
         latent_variance: torch.Tensor,
     ) -> torch.Tensor:
-        """Return ``Σ_n E[k(X_u, x_n)]``: the sum of the Psi-1 statistic over the data.
-
-        Parameters
-        ----------
-        kernel : ARDRBFKernel
-            The kernel batch, with the batch size ``B``.
-        inducing_input : torch.Tensor
-            The inducing inputs, with the shape ``(M, Q)``.
-        latent_mean : torch.Tensor
-            The means of q(X), with the shape ``(N, Q)``.
-        latent_variance : torch.Tensor
-            The diagonal variances of q(X), with the shape ``(N, Q)``.
-
-        Returns
-        -------
-        torch.Tensor
-            The expectations, with the shape ``(B, M, 1)``.
-        """
+        """Return ``Σ_n E[k(X_u, x_n)]``: the sum of the Psi-1 statistic over the data."""
         return kernel.psi_1(inducing_input, latent_mean, latent_variance).sum(dim=1).unsqueeze(-1)
 
 
@@ -395,78 +338,36 @@ class LinearMean(PsiMeanFunction):
     slope_variance: torch.Tensor
 
     @classmethod
+    @override
     def hyperparameter_shapes(cls, num_input_dims: int) -> dict[str, tuple[int, ...]]:
-        """Return the shapes of the offset variance ``(1,)`` and of the slope variances ``(Q,)``.
-
-        Parameters
-        ----------
-        num_input_dims : int
-            The number of input dimensions ``Q``.
-
-        Returns
-        -------
-        dict of str to tuple of int
-            The shape of each hyperparameter without the batch dimension.
-        """
+        """Return the shapes of the offset variance ``(1,)`` and of the slope variances ``(Q,)``."""
         return {"offset_variance": (1,), "slope_variance": (num_input_dims,)}
 
     @property
+    @override
     def ard_weights(self) -> torch.Tensor:
         """The slope variances, with the shape ``(B, Q)``."""
         return self.slope_variance
 
+    @override
     def basis(self, inputs: torch.Tensor) -> torch.Tensor:
-        """Return the basis functions ``h(x) = (1, x)``.
-
-        Parameters
-        ----------
-        inputs : torch.Tensor
-            The inputs, with the shape ``(N, Q)``.
-
-        Returns
-        -------
-        torch.Tensor
-            A column of ones and the inputs, with the shape ``(N, 1 + Q)``.
-        """
+        """Return the basis functions ``h(x) = (1, x)``."""
         return torch.cat([torch.ones_like(inputs[:, :1]), inputs], dim=-1)
 
+    @override
     def expected_basis(self, latent_mean: torch.Tensor, latent_variance: torch.Tensor) -> torch.Tensor:
-        """Return the expected basis functions ``E[h(x_n)] = (1, μ_n)`` of each latent point.
-
-        Parameters
-        ----------
-        latent_mean : torch.Tensor
-            The means of q(X), with the shape ``(N, Q)``.
-        latent_variance : torch.Tensor
-            The diagonal variances of q(X), with the shape ``(N, Q)``. The function does not use them.
-
-        Returns
-        -------
-        torch.Tensor
-            The expectations, with the shape ``(N, 1 + Q)``.
-        """
+        """Return the expected basis functions ``E[h(x_n)] = (1, μ_n)`` of each latent point."""
         del latent_variance
         return self.basis(latent_mean)
 
+    @override
     def expected_basis_product(self, latent_mean: torch.Tensor, latent_variance: torch.Tensor) -> torch.Tensor:
-        """Return ``Σ_n E[h(x_n) h(x_n)ᵀ]``, with ``E[x_n x_nᵀ] = μ_n μ_nᵀ + diag(s_n)``.
-
-        Parameters
-        ----------
-        latent_mean : torch.Tensor
-            The means of q(X), with the shape ``(N, Q)``.
-        latent_variance : torch.Tensor
-            The diagonal variances of q(X), with the shape ``(N, Q)``.
-
-        Returns
-        -------
-        torch.Tensor
-            The expectations, with the shape ``(1 + Q, 1 + Q)``.
-        """
+        """Return ``Σ_n E[h(x_n) h(x_n)ᵀ]``, with ``E[x_n x_nᵀ] = μ_n μ_nᵀ + diag(s_n)``."""
         basis = self.expected_basis(latent_mean, latent_variance)
         variance = latent_variance.sum(dim=0)
         return basis.T @ basis + torch.diag(torch.cat([torch.zeros_like(variance[:1]), variance]))
 
+    @override
     def expected_kernel_product(
         self,
         kernel: ARDRBFKernel,
@@ -474,24 +375,7 @@ class LinearMean(PsiMeanFunction):
         latent_mean: torch.Tensor,
         latent_variance: torch.Tensor,
     ) -> torch.Tensor:
-        """Return ``Σ_n E[k(X_u, x_n) h(x_n)ᵀ]``.
-
-        Parameters
-        ----------
-        kernel : ARDRBFKernel
-            The kernel batch, with the batch size ``B``.
-        inducing_input : torch.Tensor
-            The inducing inputs, with the shape ``(M, Q)``.
-        latent_mean : torch.Tensor
-            The means of q(X), with the shape ``(N, Q)``.
-        latent_variance : torch.Tensor
-            The diagonal variances of q(X), with the shape ``(N, Q)``.
-
-        Returns
-        -------
-        torch.Tensor
-            The expectations, with the shape ``(B, M, 1 + Q)``.
-        """
+        """Return ``Σ_n E[k(X_u, x_n) h(x_n)ᵀ]``."""
         offset = kernel.psi_1(inducing_input, latent_mean, latent_variance).sum(dim=1).unsqueeze(-1)
         return torch.cat([offset, kernel.psi_1_times_input(inducing_input, latent_mean, latent_variance)], dim=-1)
 

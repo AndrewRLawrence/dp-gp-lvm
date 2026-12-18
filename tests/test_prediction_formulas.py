@@ -16,7 +16,8 @@ import torch
 from helpers import kernel_columns, matching_dp_gp_lvm, randomise
 from synthetic import smooth_data
 
-from dp_gp_lvm import DPGPLVM, MRD, BayesianGPLVM, ConstantMean, LinearMean, PsiMeanFunction
+from dp_gp_lvm import DPGPLVM, MRD, BayesianGPLVM, ConstantMean, LinearMean
+from dp_gp_lvm.means import PsiMeanFunction
 
 N, N_TEST, D, D_OBS, M, Q, T = 15, 4, 5, 3, 4, 2, 3
 

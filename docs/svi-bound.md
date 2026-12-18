@@ -75,8 +75,8 @@ Gaussian marginal:
 q(f_d | x) = N(aᵀ m_d,  k_d(x, x) − aᵀ a + aᵀ S_d a),      a = L_d⁻¹ k_d(X_u, x).
 ```
 
-`dp_gp_lvm._svi_bound.function_moments` computes these moments for all dimensions and all points. With a mean function,
-its weights are more inducing variables, and the bias `b_d` has a fixed value.
+`dp_gp_lvm.svi._bound.function_moments` computes these moments for all dimensions and all points. With a mean
+function, its weights are more inducing variables, and the bias `b_d` has a fixed value.
 [Mean functions](mean-functions.md#the-svi-bound) gives the moments for this case.
 
 **The expectation over `f`.** `Likelihood.expected_log_prob` gives `E_{q(f)}[log p(y | f)]`. The Gaussian, Laplace,
@@ -115,7 +115,8 @@ S* = A⁻¹,      m* = β A⁻¹ L⁻¹ Ψ1ᵀ y_d,      A = β W + I.
 With this `q(U)`, the SVI bound is the collapsed free energy `F_d` of the paper (eq. 18), in the stable form of
 supplemental section B. Thus:
 
-- The SVI bound is never above the collapsed bound.
+- For the exact expectation over `q(X)`, the SVI bound is never above the collapsed bound. A sample estimate can be
+  above it. After training with fixed samples, it usually is. See [Samples and optimisers](#samples-and-optimisers).
 - With the optimal `q(U)` and many samples, the two bounds agree.
 
 The tests use this result as an oracle. `tests/helpers.py` has the closed form and the optimal `q(U)`.
@@ -234,15 +235,38 @@ converge, a part of this difference can come from a better `q(X)` of the trainin
 | `"fixed"` (default) | The same samples for each evaluation. Deterministic. | `"adam-lbfgs"` | Data that fits in one batch. |
 | `"fresh"` | New samples for each evaluation. Unbiased. | `"adam"` | The usual SVI. Mini-batches need it. |
 
-With fixed samples, the objective is a sample average approximation. The optimiser can fit the fixed samples if
-their number is small. `evaluate()` uses other samples, so it shows this effect.
+With fixed samples, the objective is a sample average approximation, and the optimiser fits the samples. The KL
+term prefers a large variance of `q(X)`. The means then move, so that each of the fixed sample points stays at a good
+position. Other samples are far from these positions. Thus:
+
+- The training history of a model with fixed samples is too good. Its lower bound can be above the collapsed bound of
+  the same parameters.
+- `evaluate()` gives the objective with 64 other samples for each latent point, and always with the same samples.
+  Use it to report a model or to compare models. `fit_restarts` uses it to select a restart.
+
+This table gives the size of the effect after 600 steps of `"adam-lbfgs"`: the lower bound with the fixed samples
+minus the lower bound with 256 other samples, in nats for each observed value. Each range is from 6 tests:
+`SVIBayesianGPLVM` and `SVIDPGPLVM` with 60 rows and 8 observed dimensions, and `SVIBayesianGPLVM` with 100 rows and
+30 observed dimensions, each with two data sets.
+
+| `num_samples` | Difference for each observed value |
+|---|---|
+| 1 | 18 to 211 |
+| 2 | 1.6 to 10 |
+| 3 | 0.4 to 2.4 |
+| 4 | 0.16 to 1.3 |
+| 6 | 0.08 to 0.23 |
+| 8 (default) | 0.04 to 0.13 |
+| 16 | 0.02 to 0.05 |
+| 32 | 0.01 to 0.03 |
+
+With 1 to 3 fixed samples, the trained model is not useful with other samples. The model gives a warning for these
+values. For 2 or more samples, the lowest value of each range is from the data with 30 observed dimensions.
 
 Fixed samples are the default because L-BFGS then works. On the two-function synthetic data of the paper, the
 DP-GP-LVM with fixed samples gets an objective of 1718 in 1500 steps, and the collapsed model gets 1547. With new
-samples and Adam, the objective is 3020 after 1500 steps.
-
-`evaluate()` gives the objective with 64 samples for each latent point, and always with the same samples.
-`fit_restarts` uses it to select a restart.
+samples and Adam, the objective is 3020 after 1500 steps. The two SVI values are from `evaluate()`, as in the
+changelog. Thus, the fit to the fixed samples has no effect on this comparison.
 
 ## Prediction
 
@@ -252,9 +276,19 @@ samples and Adam, the objective is 3020 after 1500 steps.
 L*(q(X*)) = Σ_observed E_{q(x*)} E_{q(f | x*)} [log p(y* | f)] − KL(q(X*) ‖ p(X*)).
 ```
 
-The models fit `q(X*)` with fixed samples and the frozen model. They then predict the missing values from samples
-of `q(X*)`: each sample gives a Gaussian `q(f*)`, the likelihood gives the moments of `y*`, and the result is the
-mean and the variance of the mixture over the samples.
+The models fit `q(X*)` with fixed samples and the frozen model. The fit uses 32 samples for each latent point, or
+the number of the model if this is larger. In 6 tests, the test log-likelihood of a fit with 8 samples was 9 to 282
+nats lower than that of a fit with 256 samples. With 32 samples, it was 1.1 to 1.8 nats lower. The test points are
+few, so the cost of more samples is small.
+
+The optimiser fits the fixed samples of the fit, as in training. Thus, the result does not have the objective of
+the fit. It has the lower bound and the test log-likelihood for 64 other samples. The test log-likelihood is the
+difference of two lower bounds. The two bounds use the same samples for the training points, so the noise of these
+samples is not in the difference. All samples have fixed seeds: a second call gives the same result, and a call
+does not change the random generators of the model.
+
+The models then predict the missing values from samples of `q(X*)`: each sample gives a Gaussian `q(f*)`, the
+likelihood gives the moments of `y*`, and the result is the mean and the variance of the mixture over the samples.
 
 ## References
 

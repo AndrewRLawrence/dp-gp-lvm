@@ -29,16 +29,14 @@ from dp_gp_lvm import (
     BayesianGPLVM,
     ConstantMean,
     LinearMean,
-    MeanFunction,
     PoissonLikelihood,
-    PsiMeanFunction,
     SVIBayesianGPLVM,
     fit,
 )
 from dp_gp_lvm._bound import with_mean
-from dp_gp_lvm._svi_bound import function_moments, lower_triangular, whitened_kl
 from dp_gp_lvm.distributions import log_normal_log_pdf
-from dp_gp_lvm.means import count_weights
+from dp_gp_lvm.means import MeanFunction, PsiMeanFunction, count_weights
+from dp_gp_lvm.svi._bound import function_moments, lower_triangular, whitened_kl
 
 N, N_TEST, D, D_OBS, M, Q, T = 12, 5, 4, 3, 5, 2, 3
 
@@ -353,12 +351,12 @@ class TestCollapsedOracles:
     def test_svi_model_with_known_latents_is_the_collapsed_model(
         self, name: str, y: np.ndarray, rng: np.random.Generator, mean_function: type[PsiMeanFunction]
     ) -> None:
-        """Without variance in q(X), one sample gives the exact SVI bound. All terms then agree with the collapsed
+        """Without variance in q(X), each sample gives the exact SVI bound. All terms then agree with the collapsed
         model: the objective, the weights, and the predictions."""
         collapsed = make_collapsed(name, y, mean_function)
         randomise(collapsed, rng)
         copy_(collapsed.x_covar_raw, torch.full((N, Q), KNOWN, dtype=torch.float64))
-        model = matching_svi(collapsed, y, num_samples=1)
+        model = matching_svi(collapsed, y, num_samples=4)
         optimal = [optimal_inducing_distribution(*arguments) for arguments in bound_arguments(collapsed, y)]
         model.set_inducing_distribution(torch.cat([m for m, _ in optimal]), torch.cat([s for _, s in optimal]))
         torch.testing.assert_close(model.hyperprior_log_likelihood(), collapsed.hyperprior_log_likelihood())
@@ -487,7 +485,7 @@ class TestSVIModels:
         assert "bias" in dict(linear.named_buffers())
         torch.testing.assert_close(linear.bias, biased.bias.detach())
         points = t(rng.standard_normal((3, Q)))
-        torch.testing.assert_close(linear.biased_function_moments(points)[0], linear.bias.unsqueeze(-1).expand(D, 3))
+        torch.testing.assert_close(linear._biased_function_moments(points)[0], linear.bias.unsqueeze(-1).expand(D, 3))
         assert make_svi(name, counts, LinearMean).bias is None
 
     @pytest.mark.parametrize("name", ["bgplvm", "mrd", "dp_gp_lvm"])
@@ -495,7 +493,7 @@ class TestSVIModels:
     def test_gradients_match_finite_differences(
         self, name: str, family: type[MeanFunction], y: np.ndarray, rng: np.random.Generator
     ) -> None:
-        model = make_svi(name, y[:8], family, kernel=ARDMatern52Kernel, num_samples=2)
+        model = make_svi(name, y[:8], family, kernel=ARDMatern52Kernel, num_samples=4)
         randomise(model, rng)
         names = [key for key, _ in model.named_parameters()]
         values = tuple(p.detach().clone().requires_grad_(True) for p in model.parameters())

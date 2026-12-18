@@ -217,7 +217,8 @@ Other properties of the SVI models:
 
 - A `NaN` in the data is a missing value, in the training data and in the test data.
 - The models keep the samples of the latent points (`sampling="fixed"`). The objective is then deterministic, so
-  the default optimiser `"adam-lbfgs"` works. `num_samples` sets the number of samples.
+  the default optimiser `"adam-lbfgs"` works. `num_samples` sets the number of samples. The optimiser fits these
+  samples, so the last value of the training history is too good. Use `evaluate()` to report the objective.
 - `sampling="fresh"` draws new samples in each step, and `batch_size=` uses a mini-batch of the rows. `fit` then
   uses Adam. Use these settings for large data. Adam needs many more steps than L-BFGS.
 - `fit_restarts` selects the restart with the lowest `evaluate()` value.
@@ -335,7 +336,8 @@ in this repository. `data/README.md` gives the source and the licence of each da
 
 ## Numerical notes
 
-- The models use float64 by default. The Cholesky factors need double precision.
+- The models use float64 by default. The Cholesky factors need double precision. With float32, a `GPPrior` and an
+  `ARDLinearKernel` with more inducing points than latent dimensions fail.
 - Use the CPU or a CUDA GPU. Apple MPS does not support float64.
 - The Psi-2 statistic uses memory in proportion to `B x N x M²`. `B` is the size of the kernel batch. For DP-GP-LVM,
   `B` is `D`, or `T` with `expectation="mixture"`. For the Bayesian GP-LVM and for each view of MRD, `B` is 1.
@@ -354,9 +356,13 @@ in this repository. `data/README.md` gives the source and the licence of each da
   of kernels: `D` for `SVIDPGPLVM`, 1 for `SVIBayesianGPLVM`, and 1 for each view of `SVIMRD`. `S` is `num_samples`
   and `n` is the number of rows, or `batch_size`. If the memory is not sufficient, use a smaller `num_samples` or a
   `batch_size`.
-- The lower bound of an SVI model is never above the lower bound of the collapsed model with the same parameters.
-  For the RBF kernel and Gaussian noise, the two bounds agree if q(U) is optimal. Use the collapsed models for this
-  combination, and the SVI models for the others.
+- For the exact expectation over q(X), the lower bound of an SVI model is never above the lower bound of the
+  collapsed model with the same parameters. A sample estimate can be above it. After training with fixed samples, it
+  usually is, because the optimiser fits the samples. For the RBF kernel and Gaussian noise, the two bounds agree if
+  q(U) is optimal. Use the collapsed models for this combination, and the SVI models for the others.
+- The training history of an SVI model with fixed samples is too good. With the default of 8 samples, the difference
+  is approximately 0.1 nats for each observed value. To report a model or to compare models, use `evaluate()`, which
+  uses other samples. [docs/svi-bound.md][svi-bound] gives the measured values.
 - A `GPPrior` adds a cost of `O(Q N³)` to each evaluation, for `N` rows.
 - The default optimiser of `fit`, `fit_restarts`, and the prediction methods is `optimiser="adam-lbfgs"`. For an SVI
   model with `sampling="fresh"`, the default of `fit` and `fit_restarts` is `optimiser="adam"`.

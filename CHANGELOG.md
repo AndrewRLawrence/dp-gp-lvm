@@ -8,6 +8,13 @@ This file records the notable changes of each version. The format follows
 
 ### Added
 
+- The top level of the package has the names that a user makes, calls, or gets as a result: the models, the kernels, the
+  likelihoods, the priors on the latent space, the training functions, and the result types. The base classes and the
+  types are in their modules: `Kernel`, `ElementaryKernel`, `StationaryKernel`, `CombinationKernel`, `KernelFamily`, and
+  `KernelCombination` in `dp_gp_lvm.kernels`, `Likelihood` in `dp_gp_lvm.likelihoods`, `LatentPrior` and `JointLatents`
+  in `dp_gp_lvm.latent_priors`, `SVIModel` and `SingleViewSVIModel` in `dp_gp_lvm.svi`, and `MeanFunction` and
+  `PsiMeanFunction` in `dp_gp_lvm.means`. Use them for an extension, for example a new kernel, and for type hints. A
+  test compares the public names with a fixed list.
 - `Kernel`: the base class for a batch of kernels with ARD weights. `hyperparameters` gives the values and
   `select` gives some entries of the batch.
 - `ElementaryKernel`: the base class for a kernel that is not a combination of other kernels. The class is a kernel
@@ -34,6 +41,10 @@ This file records the notable changes of each version. The format follows
   - q(X) starts as the GP regression on the PCA values with the noise variance `1 / Λ`.
   - `sequence_ids` makes the sequences independent in the prior.
   - The cost of one evaluation of the prior is `O(Q N³)`.
+  - The prior needs float64. With a different type, it gives a warning, because the Cholesky factorisations can
+    fail.
+  - The default ARD weight of an `ARDLinearKernel` on the inputs is `1 / max(t²)`. The prior variance is then not
+    more than 1.
 - Mean functions: `ConstantMean` (an offset) and `LinearMean` (an offset and one slope for each input dimension). The
   default is a zero mean, which gives the results of before. [docs/mean-functions.md](docs/mean-functions.md) gives the
   equations and the measured results.
@@ -46,8 +57,8 @@ This file records the notable changes of each version. The format follows
   - `mean_weights()` gives the posterior mean and variance of the weights of each observed dimension.
   - `ard_weights` of a model is the sum of the ARD weights of the kernel and the variances of the slopes.
   - With a mean function, the `bias` of an SVI model is a buffer with a fixed value, not a parameter.
-  - `MeanFunction` is the base class for new mean functions. It is sufficient for `GPPrior` and the SVI models. The
-    collapsed models need a subclass of `PsiMeanFunction`.
+  - `dp_gp_lvm.means.MeanFunction` is the base class for new mean functions. It is sufficient for `GPPrior` and the
+    SVI models. The collapsed models need a subclass of `dp_gp_lvm.means.PsiMeanFunction`.
   - These are the results of a study with 12 walks of CMU subject 7 (RBF time kernel, forecast of 16 frames, three
     seeds). The values are the root mean squared errors of the standardised data. `time` is a linear mean in the
     `GPPrior`, `mapping` is a linear mean in the model, and the number in parentheses is the number of walks with a
@@ -77,12 +88,29 @@ This file records the notable changes of each version. The format follows
   appendix D.1 of that paper. The model does not change. In 43 of 48 test cases on two CMU walks, this fit has a
   better lower bound after 1000 steps than a fit of the test points only. In the other cases, the fit did not converge
   in 1000 steps.
-- `LatentPrior`, `StandardNormalPrior`, and `JointLatents`. `kl_divergence()`, `joint_latents()`, and
-  `test_marginals()` are methods of the base class of the models.
+  - The free means of a test point in a training sequence start at zero. Its latent mean is then the GP prediction
+    from the training points.
+  - A test sequence that is not in the training data has no such prediction. Its points start at the GP regression
+    on the latent means of the nearest training rows. In 24 tests with one CMU walk as the training data and a
+    different walk as the test sequence, the root mean squared error of the predicted dimensions after 1000 steps
+    was lower by more than 0.04 in 14 tests, and changed by less than 0.02 in the other 10 tests. The largest
+    decrease was 0.36. The test log-likelihood was higher by more than 400 nats in 7 tests, and lower by 176 nats
+    in 1 test.
+- `LatentPrior`, `StandardNormalPrior`, and `JointLatents`. `kl_divergence()` and `test_marginals()` are methods of
+  the base class of the models. `test_marginals()` gives the marginals of q(X\*) for the result of
+  `fit_test_latents`.
 - Prediction for the SVI models. `SVIBayesianGPLVM` and `SVIDPGPLVM` have `predict_new_latent_variables`,
   `predict_missing_data`, and `predict_from_inputs`. `SVIMRD` has the same methods for lists of views.
   - q(U) is explicit, so a test row adds only its own term to the lower bound. The fit of q(X\*) uses fixed
     samples, so `"adam-lbfgs"` works. The model parameters do not change.
+  - The fit uses 32 samples for each latent point, or the number of the model if this is larger. In 6 tests, the
+    test log-likelihood of a fit with 8 samples was 9 to 282 nats lower than that of a fit with 256 samples. With 32
+    samples, it was 1.1 to 1.8 nats lower.
+  - The result has the lower bound and the test log-likelihood for 64 other samples, not for the samples of the
+    fit. The optimiser fits the samples of the fit, so their value is too good: in one test, it was -164.9, and the
+    value for other samples was -217.3. The samples have fixed seeds, so a second call gives the same result.
+  - The first values of q(X\*) come from the nearest training row. The function uses matrix products, so its
+    largest array has the size `N x N*`.
   - `predict_missing_data` takes the first `Do` dimensions, as the collapsed models, and predicts the other
     dimensions. It also takes all `D` dimensions with `NaN` for each missing value. It then predicts all dimensions.
   - `predict_observations` gives the predictive mean and variance at latent points with uncertainty, for each
@@ -162,7 +190,8 @@ This file records the notable changes of each version. The format follows
     values, the lower bounds of one group and of the two true groups differ by less than the difference between
     two restarts. The restart with the best lower bound then does not always have the true groups.
 - The argument `warm_up` of `fit` and `fit_restarts`, and the experiment option `--warm-up`: the number of steps at
-  the start that do not change the Dirichlet process. The default is 0. Some seeds put all observed dimensions in one
+  the start that do not change the Dirichlet process. These steps do not calculate the gradients of its parameters.
+  The default is 0. Some seeds put all observed dimensions in one
   group early in the training. This is usually a local optimum, not the selection of a simpler model: for each of the
   24 default runs that stopped with one group, a different run with more groups had a lower objective. The table gives
   the results of 72 runs of 1500 steps for each length, with the collapsed and the SVI models, two or four true groups,
@@ -185,15 +214,24 @@ This file records the notable changes of each version. The format follows
     `"adam-lbfgs"` works. This is the default.
   - `sampling="fresh"` draws new samples for each evaluation of the objective. A mini-batch needs it. It is the
     default with `batch_size`.
-  - `evaluate()` gives a deterministic estimate of the objective with many samples.
+  - `evaluate()` gives a deterministic estimate of the objective with many samples. Use it to report a model or to
+    compare models. The optimiser fits the fixed samples, so the training history is too good: approximately 0.1
+    nats for each observed value with the default of 8 samples. `docs/svi-bound.md` gives the measured values.
+  - With fewer than 4 fixed samples, the model gives a warning. The trained model is then not useful with other
+    samples.
   - For an RBF kernel and Gaussian noise, the bound with the best q(U) is the collapsed bound of `BayesianGPLVM`.
     The tests use this fact.
-  - `SVIModel` is the base class. `dp_gp_lvm._svi_bound` has the shared steps of the bound.
+  - `dp_gp_lvm.svi.SVIModel` is the base class. A new SVI model gives `function_moments`, `prior_terms`, and
+    `likelihood_hyperparameters`. `set_inducing_distribution` sets q(U). `dp_gp_lvm.svi._bound` has the shared
+    steps of the bound.
 - Likelihoods for data that is not Gaussian, in `dp_gp_lvm.likelihoods`. A likelihood gives `p(y | f)` for each
   observed value and its function value. The SVI models use them.
   - `GaussianLikelihood`: the noise of the paper, with closed forms.
   - `StudentTLikelihood` and `LaplaceLikelihood`: noise with heavy tails, for data with outliers.
   - `BernoulliLikelihood` for binary data, `PoissonLikelihood` for counts, and `BetaLikelihood` for proportions.
+    `BetaLikelihood` gives a warning if the training data has a value of exactly 0 or 1. The log density of such a
+    value depends on the margin of `1e-6` that keeps it in the open interval. Move the data into the open interval
+    first, for example with `(y * (n - 1) + 0.5) / n` for `n` rows.
   - `MixedLikelihood`: a different likelihood for each group of observed dimensions.
   - Each likelihood gives the expected log density, the predictive mean and variance, and the log predictive
     density for a Gaussian `q(f)`. The default is a Gauss-Hermite quadrature with 20 points. The Gaussian, Laplace,

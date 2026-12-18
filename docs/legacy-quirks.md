@@ -85,7 +85,7 @@ PR #6 has one commit for each of these steps, in this order.
   the diagonal variance grows with N\* (for example `ψ0* = N* σ²`), and the constant `c 11ᵀ` couples all test points.
   The formula for one test point of [C], and of Girard et al. (2003) that [J] cites, does not do this.
 - **Fix:** the code computes ψ0\*, ψ1\*, and Ψ2\* of each test point. `_bound.psi_2_of_each_point` calls
-  `ARDRBFKernel.psi_2` on one test point at a time, so `kernels.py` does not change. The result is a variance for each
+  `ARDRBFKernel.psi_2` on one test point at a time, so the kernel code does not change. The result is a variance for each
   test point and each unobserved dimension. The covariance keeps the shape `(Du, N*, N*)`, and each matrix is diagonal.
   - Between the test points, the papers give no covariance. So the covariance is diagonal over the test points.
   - Between the dimensions, [C] gives a full covariance for one kernel. The legacy code and the fix keep only its
@@ -217,8 +217,9 @@ PR #6 has one commit for each of these steps, in this order.
   sequences.
 - **Numerics.** `torch.optim.Adam` (`optimiser="adam"`, the default at the time of these measurements), float64,
   the CPU, and two threads for each process. All runs use the memory-efficient `psi_1` and `psi_2` that PR #4 added
-  to `kernels.py`. The baseline code (`e494060`) did not have them, so the measurement script used them in their
-  place. The values differ by about 1e-13 (relative). Without them, `cmu_swapped_legs` needs 12 to 22 GB of memory.
+  to `kernels.py` (now `kernels/_rbf.py`). The baseline code (`e494060`) did not have them, so the measurement
+  script used them in their place. The values differ by about 1e-13 (relative). Without them, `cmu_swapped_legs`
+  needs 12 to 22 GB of memory.
 - **The current `main`.** After PR #4 and PR #5, the experiment commands give exactly the same values as these
   measurements, with the default `--restarts 1`. A 30-step check shows this. So the measurements need no rerun.
 

@@ -33,55 +33,23 @@ MIN_VARIANCE = 1.0e-16
 
 
 def lower_triangular(raw: torch.Tensor) -> torch.Tensor:
-    """Return lower triangular matrices with a positive diagonal from raw matrices.
+    """Return lower triangular matrices with a positive diagonal from raw matrices ``(..., M, M)``.
 
-    Parameters
-    ----------
-    raw : torch.Tensor
-        The raw, unconstrained matrices, with the shape ``(..., M, M)``. The function ignores the upper triangle.
-
-    Returns
-    -------
-    torch.Tensor
-        The lower triangular matrices, with the shape ``(..., M, M)``. The softplus function maps the diagonal.
+    The function ignores the upper triangle of the raw matrices. The softplus function maps the diagonal.
     """
     diagonal = positive(torch.diagonal(raw, dim1=-2, dim2=-1))
     return torch.tril(raw, diagonal=-1) + torch.diag_embed(diagonal)
 
 
 def raw_from_lower_triangular(tril: torch.Tensor) -> torch.Tensor:
-    """Return the raw matrices that :func:`lower_triangular` maps to ``tril``.
-
-    Parameters
-    ----------
-    tril : torch.Tensor
-        Lower triangular matrices with a positive diagonal, with the shape ``(..., M, M)``.
-
-    Returns
-    -------
-    torch.Tensor
-        The raw matrices, with the shape ``(..., M, M)``.
-    """
+    """Return the raw matrices ``(..., M, M)`` that :func:`lower_triangular` maps to ``tril``."""
     diagonal = torch.diagonal(tril, dim1=-2, dim2=-1)
     raw_diagonal = diagonal + torch.log(-torch.expm1(-diagonal))
     return torch.tril(tril, diagonal=-1) + torch.diag_embed(raw_diagonal)
 
 
 def initial_tril_raw(num_dims: int, num_inducing: int) -> np.ndarray:
-    """Return the raw matrices of the initial Cholesky factors: the identity for each observed dimension.
-
-    Parameters
-    ----------
-    num_dims : int
-        The number of observed dimensions ``D``.
-    num_inducing : int
-        The number of inducing points ``M``.
-
-    Returns
-    -------
-    numpy.ndarray
-        The raw matrices, with the shape ``(D, M, M)``.
-    """
+    """Return the raw matrices ``(D, M, M)`` of the initial Cholesky factors: one identity for each dimension."""
     raw = float(inverse_softplus(INITIAL_SCALE)) * np.eye(num_inducing)
     return np.broadcast_to(raw, (num_dims, num_inducing, num_inducing)).copy()
 
@@ -89,19 +57,8 @@ def initial_tril_raw(num_dims: int, num_inducing: int) -> np.ndarray:
 def sample_points(mean: torch.Tensor, variance: torch.Tensor, base_samples: torch.Tensor) -> torch.Tensor:
     """Return samples of the latent points with the reparameterisation trick.
 
-    Parameters
-    ----------
-    mean : torch.Tensor
-        The marginal means of q(X), with the shape ``(N, Q)``.
-    variance : torch.Tensor
-        The marginal variances of q(X), with the shape ``(N, Q)``.
-    base_samples : torch.Tensor
-        Standard normal samples, with the shape ``(S, N, Q)``.
-
-    Returns
-    -------
-    torch.Tensor
-        The samples, with the shape ``(S * N, Q)``. The samples of one draw are together.
+    ``mean`` and ``variance`` have the shape ``(N, Q)``, and ``base_samples`` has the shape ``(S, N, Q)``. The result
+    has the shape ``(S * N, Q)``, with the samples of one draw together.
     """
     points = mean + torch.sqrt(variance.clamp_min(MIN_VARIANCE)) * base_samples
     return points.reshape(-1, mean.shape[-1])
@@ -149,21 +106,10 @@ def function_moments(
 
 
 def whitened_kl(u_mean: torch.Tensor, u_tril: torch.Tensor) -> torch.Tensor:
-    """Return the sum of ``KL(N(m_d, S_d) || N(0, I))`` over the observed dimensions.
+    """Return the sum of ``KL(N(m_d, S_d) || N(0, I))`` over the observed dimensions, as a scalar.
 
-    This is the KL divergence from q(U) to the GP prior p(U), because the whitening does not change it.
-
-    Parameters
-    ----------
-    u_mean : torch.Tensor
-        The means ``m_d``, with the shape ``(D, M)``.
-    u_tril : torch.Tensor
-        The Cholesky factors of the covariances ``S_d``, with the shape ``(D, M, M)``.
-
-    Returns
-    -------
-    torch.Tensor
-        The KL divergence as a scalar.
+    This is the KL divergence from q(U) to the GP prior p(U), because the whitening does not change it. ``u_mean``
+    has the shape ``(D, M)``. ``u_tril`` has the Cholesky factors of ``S_d``, with the shape ``(D, M, M)``.
     """
     num_dims, num_inducing = u_mean.shape
     log_det = 2.0 * torch.log(torch.diagonal(u_tril, dim1=-2, dim2=-1)).sum()

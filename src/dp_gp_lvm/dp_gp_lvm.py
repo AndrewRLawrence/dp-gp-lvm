@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, override
 
 import numpy as np
 import torch
@@ -314,9 +314,7 @@ class DPGPLVM(LatentVariableModel):
         A coupled ``latents`` gives the training marginals of q(X, X*).
         """
         kernel = with_mean(self.kernel, self.mean_function)
-        coupled = latents is not None and latents.coupled
-        mean = latents.train_mean if latents is not None and coupled else self.latent_mean
-        var = latents.train_variance if latents is not None and coupled else self.latent_variance
+        mean, var = self._training_marginals(latents)
         beta = self.noise_precision
         beta_d11 = beta.unsqueeze(-1)
         psi_0 = kernel.psi_0(self.x_u, mean, var)
@@ -381,6 +379,7 @@ class DPGPLVM(LatentVariableModel):
         """
         return -self.objective()
 
+    @override
     def objective(self) -> torch.Tensor:
         """Return the negative lower bound, which training minimises.
 
@@ -432,13 +431,8 @@ class DPGPLVM(LatentVariableModel):
             The means of q(X*), with the shape ``(N*, Q)``.
         test_variance : torch.Tensor
             The diagonal variances of q(X*), with the shape ``(N*, Q)``.
-        test_inputs : array_like, optional
-            The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``. Give them only if the prior on
-            the latent space is a :class:`~dp_gp_lvm.GPPrior`. ``test_mean`` and ``test_variance`` are then the free
-            parameters of the test points, not the marginals of q(X*). They can also have the free parameters of the
-            ``N`` training points in their first rows. These rows then replace the values of the model.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it only if the prior has more than one sequence.
+        test_inputs, test_sequence_ids : array_like, optional
+            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
 
         Returns
         -------
@@ -460,7 +454,7 @@ class DPGPLVM(LatentVariableModel):
         test_sequence_ids: ArrayInput | None = None,
     ) -> tuple[_State, JointLatents, torch.Tensor]:
         """Return the state, q(X, X*), and the lower bound of the training data augmented with the test data."""
-        latents = self.joint_latents(test_mean, test_variance, test_inputs, test_sequence_ids)
+        latents = self._joint_latents(test_mean, test_variance, test_inputs, test_sequence_ids)
         state = self._state(latents)
         f_hat_joint = _augmented_free_energy(
             state, slice(None), self.x_u, latents.test_mean, latents.test_variance, self.y_train, y
@@ -486,13 +480,8 @@ class DPGPLVM(LatentVariableModel):
             The means of q(X*), with the shape ``(N*, Q)``.
         test_variance : torch.Tensor
             The diagonal variances of q(X*), with the shape ``(N*, Q)``.
-        test_inputs : array_like, optional
-            The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``. Give them only if the prior on
-            the latent space is a :class:`~dp_gp_lvm.GPPrior`. ``test_mean`` and ``test_variance`` are then the free
-            parameters of the test points, not the marginals of q(X*). They can also have the free parameters of the
-            ``N`` training points in their first rows. These rows then replace the values of the model.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it only if the prior has more than one sequence.
+        test_inputs, test_sequence_ids : array_like, optional
+            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
 
         Returns
         -------
@@ -522,7 +511,7 @@ class DPGPLVM(LatentVariableModel):
         if not 0 < num_observed < self.y_train.shape[1]:
             msg = "The number of observed test dimensions must be less than the number of training dimensions."
             raise ValueError(msg)
-        latents = self.joint_latents(test_mean, test_variance, test_inputs, test_sequence_ids)
+        latents = self._joint_latents(test_mean, test_variance, test_inputs, test_sequence_ids)
         state = self._state(latents)
         observed, unobserved = slice(None, num_observed), slice(num_observed, None)
         f_hat_observed = _augmented_free_energy(
@@ -592,11 +581,8 @@ class DPGPLVM(LatentVariableModel):
             If true, start q(X*) at the PCA of the test data. If false, start at the nearest training points.
         optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
             The optimiser. See :func:`~dp_gp_lvm.optim.minimise`.
-        test_inputs : array_like, optional
-            The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``. Give them only if the prior on
-            the latent space is a :class:`~dp_gp_lvm.GPPrior`.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it only if the prior has more than one sequence.
+        test_inputs, test_sequence_ids : array_like, optional
+            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
 
         Returns
         -------
@@ -614,6 +600,7 @@ class DPGPLVM(LatentVariableModel):
             learning_rate=learning_rate,
             use_pca=use_pca,
             optimiser=optimiser,
+            **inputs,
         )
         with torch.no_grad():
             bound = self.new_data_bound(y, latents.free_mean, latents.free_variance, **inputs)
@@ -645,11 +632,8 @@ class DPGPLVM(LatentVariableModel):
             If true, start q(X*) at the PCA of the test data. If false, start at the nearest training points.
         optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
             The optimiser. See :func:`~dp_gp_lvm.optim.minimise`.
-        test_inputs : array_like, optional
-            The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``. Give them only if the prior on
-            the latent space is a :class:`~dp_gp_lvm.GPPrior`.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it only if the prior has more than one sequence.
+        test_inputs, test_sequence_ids : array_like, optional
+            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
 
         Returns
         -------
@@ -667,6 +651,7 @@ class DPGPLVM(LatentVariableModel):
             learning_rate=learning_rate,
             use_pca=use_pca,
             optimiser=optimiser,
+            **inputs,
         )
         with torch.no_grad():
             bound = self.missing_data_bound(y, latents.free_mean, latents.free_variance, **inputs)
@@ -695,6 +680,6 @@ class DPGPLVM(LatentVariableModel):
         """
         self._check_plug_in()
         with torch.no_grad():
-            latent_mean, latent_variance = self.predict_latents_from_inputs(test_inputs, test_sequence_ids)
+            latent_mean, latent_variance = self._predict_latents_from_inputs(test_inputs, test_sequence_ids)
             mean, covariance = self._predict_missing(self._state(), 0, latent_mean, latent_variance)
         return InputPrediction(latent_mean, latent_variance, mean, torch.diagonal(covariance, dim1=-2, dim2=-1).T)
