@@ -42,6 +42,7 @@ from dp_gp_lvm.prediction import (
 )
 from dp_gp_lvm.refinement import Move, Refinement, refine
 from dp_gp_lvm.restarts import Restarts, fit_restarts
+from dp_gp_lvm.starts import cluster_start
 from dp_gp_lvm.svi import SVIDPGPLVM, SVIMRD, SVIBayesianGPLVM
 from dp_gp_lvm.training import fit
 
@@ -86,6 +87,7 @@ __all__ = [
     "ViewsInputPrediction",
     "ViewsMissingDataBound",
     "__version__",
+    "cluster_start",
     "fit",
     "fit_restarts",
     "refine",
