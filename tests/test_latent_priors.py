@@ -23,7 +23,6 @@ from dp_gp_lvm import (
     ARDRBFKernel,
     BayesianGPLVM,
     GPPrior,
-    JointLatents,
     StandardNormalPrior,
     SumKernel,
     SVIBayesianGPLVM,
@@ -31,7 +30,7 @@ from dp_gp_lvm import (
 )
 from dp_gp_lvm._numerics import positive
 from dp_gp_lvm.distributions import kl_standard_normal
-from dp_gp_lvm.latent_priors import INITIAL_LAMBDA
+from dp_gp_lvm.latent_priors import INITIAL_LAMBDA, JointLatents
 from dp_gp_lvm.prediction import TestLatents, ViewsInputPrediction, ViewsMissingDataBound, frozen, optimise_test_latents
 
 N, N_TEST, Q, D, M = 12, 4, 2, 5, 4
@@ -700,8 +699,8 @@ def test_joint_latents_take_the_free_parameters_of_all_points(
     # With a copy of the free parameters of the model, the result does not change.
     free_mean = torch.cat([model.x_mean, test_latents.mean]).detach()
     free_variance = torch.cat([positive(model.x_covar_raw), test_latents.variance]).detach()
-    expected = model.joint_latents(test_latents.mean, test_latents.variance, test_times)
-    actual = model.joint_latents(free_mean, free_variance, test_times)
+    expected = model._joint_latents(test_latents.mean, test_latents.variance, test_times)
+    actual = model._joint_latents(free_mean, free_variance, test_times)
     for field in ("train_mean", "train_variance", "test_mean", "test_variance", "kl"):
         torch.testing.assert_close(getattr(actual, field), getattr(expected, field))
     # With other free parameters, q(X, X*) is q(X) of a prior that has all inputs.
@@ -709,7 +708,7 @@ def test_joint_latents_take_the_free_parameters_of_all_points(
     free_variance = t(np.exp(rng.standard_normal((N + N_TEST, Q))))
     every = GPPrior(np.concatenate([times, test_times]), ARDMatern32Kernel)
     every.load_state_dict(prior.state_dict() | {"inputs": every.inputs})
-    joint = model.joint_latents(free_mean, free_variance, test_times)
+    joint = model._joint_latents(free_mean, free_variance, test_times)
     torch.testing.assert_close(torch.cat([joint.train_mean, joint.test_mean]), every.mean(free_mean))
     torch.testing.assert_close(torch.cat([joint.train_variance, joint.test_variance]), every.variance(free_variance))
     torch.testing.assert_close(joint.kl, every.kl(free_mean, free_variance))
@@ -728,7 +727,7 @@ def test_prediction_with_a_gp_prior_fits_the_training_points_too(name: str, y: n
         model = build(name, y, prior)
     fit(model, 60, 0.05)
     before = {key: value.clone() for key, value in model.state_dict().items()}
-    latents = model.initial_test_latents(torch.zeros(N_TEST, Q, dtype=torch.float64))
+    latents = model._initial_test_latents(torch.zeros(N_TEST, Q, dtype=torch.float64))
     assert latents.free_mean.shape == latents.free_variance.shape == (N + N_TEST, Q)
     torch.testing.assert_close(latents.free_mean[:N], model.x_mean)
     torch.testing.assert_close(latents.free_variance[:N], positive(model.x_covar_raw))
@@ -759,7 +758,7 @@ def test_prediction_with_a_gp_prior_fits_the_training_points_too(name: str, y: n
 
 def test_initial_test_latents_of_the_standard_prior_have_no_training_points(y: np.ndarray) -> None:
     model = BayesianGPLVM(y, Q, M, seed=0)
-    latents = model.initial_test_latents(torch.zeros(N_TEST, Q, dtype=torch.float64))
+    latents = model._initial_test_latents(torch.zeros(N_TEST, Q, dtype=torch.float64))
     assert len(list(latents.parameters())) == 2
     assert latents.free_mean.shape == latents.free_variance.shape == (N_TEST, Q)
 

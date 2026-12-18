@@ -30,20 +30,20 @@ from dp_gp_lvm import (
     BetaLikelihood,
     GaussianLikelihood,
     GPPrior,
-    KernelFamily,
     LaplaceLikelihood,
-    Likelihood,
     PoissonLikelihood,
     Restarts,
     StudentTLikelihood,
     SumKernel,
     SVIBayesianGPLVM,
-    SVIModel,
     fit_restarts,
 )
 from dp_gp_lvm._numerics import column_scale
 from dp_gp_lvm.distributions import mvn_log_pdf
+from dp_gp_lvm.kernels import KernelFamily
+from dp_gp_lvm.likelihoods import Likelihood
 from dp_gp_lvm.optim import OptimiserName
+from dp_gp_lvm.svi import SVIModel
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RESULTS_DIR = REPO_ROOT / "results"

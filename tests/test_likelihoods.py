@@ -12,13 +12,12 @@ from dp_gp_lvm import (
     BetaLikelihood,
     GaussianLikelihood,
     LaplaceLikelihood,
-    Likelihood,
     MixedLikelihood,
     PoissonLikelihood,
     StudentTLikelihood,
 )
 from dp_gp_lvm._numerics import gauss_hermite
-from dp_gp_lvm.likelihoods import UNIT_INTERVAL_MARGIN
+from dp_gp_lvm.likelihoods import UNIT_INTERVAL_MARGIN, Likelihood
 
 
 def t(x: float | np.ndarray) -> torch.Tensor:

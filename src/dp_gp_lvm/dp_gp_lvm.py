@@ -395,7 +395,7 @@ class DPGPLVM(LatentVariableModel):
         test_sequence_ids: ArrayInput | None = None,
     ) -> tuple[_State, JointLatents, torch.Tensor]:
         """Return the state, q(X, X*), and the lower bound of the training data augmented with the test data."""
-        latents = self.joint_latents(test_mean, test_variance, test_inputs, test_sequence_ids)
+        latents = self._joint_latents(test_mean, test_variance, test_inputs, test_sequence_ids)
         state = self._state(latents)
         f_hat_joint = _augmented_free_energy(
             state, slice(None), self.x_u, latents.test_mean, latents.test_variance, self.y_train, y
@@ -457,7 +457,7 @@ class DPGPLVM(LatentVariableModel):
         if not 0 < num_observed < self.y_train.shape[1]:
             msg = "The number of observed test dimensions must be less than the number of training dimensions."
             raise ValueError(msg)
-        latents = self.joint_latents(test_mean, test_variance, test_inputs, test_sequence_ids)
+        latents = self._joint_latents(test_mean, test_variance, test_inputs, test_sequence_ids)
         state = self._state(latents)
         observed, unobserved = slice(None, num_observed), slice(num_observed, None)
         f_hat_observed = _augmented_free_energy(
@@ -632,6 +632,6 @@ class DPGPLVM(LatentVariableModel):
         """
         self._check_plug_in()
         with torch.no_grad():
-            latent_mean, latent_variance = self.predict_latents_from_inputs(test_inputs, test_sequence_ids)
+            latent_mean, latent_variance = self._predict_latents_from_inputs(test_inputs, test_sequence_ids)
             mean, covariance = self._predict_missing(self._state(), 0, latent_mean, latent_variance)
         return InputPrediction(latent_mean, latent_variance, mean, torch.diagonal(covariance, dim1=-2, dim2=-1).T)

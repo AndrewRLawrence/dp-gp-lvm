@@ -20,6 +20,17 @@ from torch.nn import functional
 
 from dp_gp_lvm._numerics import column_scale, gauss_hermite
 
+__all__ = [
+    "BernoulliLikelihood",
+    "BetaLikelihood",
+    "GaussianLikelihood",
+    "LaplaceLikelihood",
+    "Likelihood",
+    "MixedLikelihood",
+    "PoissonLikelihood",
+    "StudentTLikelihood",
+]
+
 #: The default number of points of the Gauss-Hermite quadrature.
 GAUSS_HERMITE_POINTS = 20
 

@@ -62,6 +62,18 @@ from dp_gp_lvm.prediction import (
     optimise_test_latents,
 )
 
+__all__ = [
+    "DEFAULT_SAMPLES",
+    "EVALUATION_SAMPLES",
+    "MIN_FIXED_SAMPLES",
+    "SVIDPGPLVM",
+    "SVIMRD",
+    "TEST_FIT_SAMPLES",
+    "SVIBayesianGPLVM",
+    "SVIModel",
+    "SingleViewSVIModel",
+]
+
 #: How a model draws the samples of the latent points.
 #:
 #: - ``"fixed"``: the same samples for each evaluation. The objective is deterministic, so L-BFGS can minimise it.
@@ -196,7 +208,9 @@ class SVIModel(LatentVariableModel):
     """The base class for the latent variable models with the doubly stochastic lower bound.
 
     A subclass gives the kernel of each observed dimension, the hyperparameters of the likelihood, and the prior
-    terms of its hyperparameters.
+    terms of its hyperparameters. For this, it implements :meth:`function_moments`,
+    :attr:`likelihood_hyperparameters`, and :meth:`prior_terms`. The other steps of the lower bound and of the
+    predictions are in this class.
 
     Parameters
     ----------
@@ -357,6 +371,9 @@ class SVIModel(LatentVariableModel):
     def set_inducing_distribution(self, mean: torch.Tensor, covariance: torch.Tensor) -> None:
         """Set the whitened q(U) to given means and covariances.
 
+        Use it to start q(U) at known values, for example at the best q(U) for Gaussian noise. The parameter of the
+        covariance is a Cholesky factor without constraints, so do not write to it directly.
+
         Parameters
         ----------
         mean : torch.Tensor
@@ -368,7 +385,7 @@ class SVIModel(LatentVariableModel):
             self.u_mean.copy_(mean)
             self.u_tril_raw.copy_(raw_from_lower_triangular(torch.linalg.cholesky(covariance)))
 
-    def draw(self) -> tuple[torch.Tensor | None, torch.Tensor]:
+    def _draw(self) -> tuple[torch.Tensor | None, torch.Tensor]:
         """Return the training points and the standard normal samples for one evaluation of the objective.
 
         Returns
@@ -384,7 +401,7 @@ class SVIModel(LatentVariableModel):
         index = torch.randperm(self.num_data, generator=self._generator)[: self.batch_size].to(self._device)
         return index, self._standard_normal(self.num_samples, self.batch_size, self._generator)
 
-    def expected_log_likelihood(self, index: torch.Tensor | None, base_samples: torch.Tensor) -> torch.Tensor:
+    def _expected_log_likelihood(self, index: torch.Tensor | None, base_samples: torch.Tensor) -> torch.Tensor:
         """Return a Monte Carlo estimate of the expected log-likelihood of all training data.
 
         Parameters
@@ -403,9 +420,9 @@ class SVIModel(LatentVariableModel):
         mean, variance, y = self.latent_mean, self.latent_variance, self.y_train
         if index is not None:
             mean, variance, y = mean[index], variance[index], y[index]
-        return self.data_term(y, mean, variance, base_samples) * (self.num_data / base_samples.shape[1])
+        return self._data_term(y, mean, variance, base_samples) * (self.num_data / base_samples.shape[1])
 
-    def biased_function_moments(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def _biased_function_moments(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Return the moments of :meth:`function_moments`, with the bias of each observed dimension in the mean.
 
         Parameters
@@ -421,7 +438,7 @@ class SVIModel(LatentVariableModel):
         f_mean, f_variance = self.function_moments(x)
         return (f_mean if self.bias is None else f_mean + self.bias.unsqueeze(-1)), f_variance
 
-    def data_term(
+    def _data_term(
         self, y: torch.Tensor, mean: torch.Tensor, variance: torch.Tensor, base_samples: torch.Tensor
     ) -> torch.Tensor:
         """Return a Monte Carlo estimate of the expected log-likelihood of some data at some latent points.
@@ -443,7 +460,7 @@ class SVIModel(LatentVariableModel):
             The estimate of ``Σ_n Σ_d E[log p(y_nd | f_nd)]`` over the given points, as a scalar.
         """
         num_samples = base_samples.shape[0]
-        f_mean, f_variance = self.biased_function_moments(sample_points(mean, variance, base_samples))
+        f_mean, f_variance = self._biased_function_moments(sample_points(mean, variance, base_samples))
         values = self.likelihood.expected_log_prob(
             y.T.repeat(1, num_samples), f_mean, f_variance, self.likelihood_hyperparameters
         )
@@ -463,7 +480,7 @@ class SVIModel(LatentVariableModel):
         torch.Tensor
             The lower bound as a scalar. It includes the log density of the hyperparameters.
         """
-        return self._bound(self.expected_log_likelihood(*self.draw()))
+        return self._bound(self._expected_log_likelihood(*self._draw()))
 
     def objective(self) -> torch.Tensor:
         """Return the negative lower bound, which training minimises.
@@ -494,7 +511,7 @@ class SVIModel(LatentVariableModel):
         """
         total = torch.zeros((), dtype=self._dtype, device=self._device)
         for samples in self._evaluation_samples(num_samples, self.num_data):
-            total = total + samples.shape[0] * self.expected_log_likelihood(None, samples)
+            total = total + samples.shape[0] * self._expected_log_likelihood(None, samples)
         return -self._bound(total / num_samples)
 
     def _evaluation_samples(
@@ -539,7 +556,7 @@ class SVIModel(LatentVariableModel):
         first = torch.zeros((self.num_dims, num_points), dtype=self._dtype, device=self._device)
         second = torch.zeros_like(first)
         for samples in self._evaluation_samples(num_samples, num_points):
-            f_mean, f_variance = self.biased_function_moments(sample_points(latent_mean, latent_variance, samples))
+            f_mean, f_variance = self._biased_function_moments(sample_points(latent_mean, latent_variance, samples))
             mean, variance = self.likelihood.predictive_moments(f_mean, f_variance, hyperparameters)
             shape = (self.num_dims, samples.shape[0], num_points)
             mean, variance = mean.expand(f_mean.shape).reshape(shape), variance.expand(f_mean.shape).reshape(shape)
@@ -580,14 +597,14 @@ class SVIModel(LatentVariableModel):
         hyperparameters = self.likelihood_hyperparameters
         parts = []
         for samples in self._evaluation_samples(num_samples, num_points):
-            f_mean, f_variance = self.biased_function_moments(sample_points(latent_mean, latent_variance, samples))
+            f_mean, f_variance = self._biased_function_moments(sample_points(latent_mean, latent_variance, samples))
             values = self.likelihood.predictive_log_prob(
                 data.T.repeat(1, samples.shape[0]), f_mean, f_variance, hyperparameters
             )
             parts.append(values.reshape(self.num_dims, samples.shape[0], num_points))
         return (torch.logsumexp(torch.cat(parts, dim=1), dim=1) - math.log(num_samples)).T
 
-    def initial_test_free_mean(
+    def _initial_test_free_mean(
         self,
         y_test: torch.Tensor,
         test_inputs: ArrayInput | None = None,
@@ -636,13 +653,13 @@ class SVIModel(LatentVariableModel):
         q(U) is fixed, so the test data adds only its own expected log-likelihood. With a prior that couples the
         training and the test points, the term of the training data changes too.
         """
-        latents = self.joint_latents(test_mean, test_variance, test_inputs, test_sequence_ids)
-        bound = self.data_term(y_test, latents.test_mean, latents.test_variance, test_samples) - latents.kl
+        latents = self._joint_latents(test_mean, test_variance, test_inputs, test_sequence_ids)
+        bound = self._data_term(y_test, latents.test_mean, latents.test_variance, test_samples) - latents.kl
         if latents.coupled:
-            bound = bound + self.data_term(self.y_train, latents.train_mean, latents.train_variance, train_samples)
+            bound = bound + self._data_term(self.y_train, latents.train_mean, latents.train_variance, train_samples)
         return bound, latents
 
-    def fit_test_data(
+    def _fit_test_data(
         self,
         y_test: torch.Tensor,
         *,
@@ -696,7 +713,7 @@ class SVIModel(LatentVariableModel):
         def bound(mean: torch.Tensor, variance: torch.Tensor) -> tuple[torch.Tensor, JointLatents]:
             return self._test_bound(y_test, mean, variance, test_samples, train_samples, test_inputs, test_sequence_ids)
 
-        latents = self.initial_test_latents(self.initial_test_free_mean(y_test, test_inputs, test_sequence_ids))
+        latents = self._initial_test_latents(self._initial_test_free_mean(y_test, test_inputs, test_sequence_ids))
         with frozen(self):
             history = optimise_test_latents(
                 lambda mean, variance: bound(mean, variance)[0],
@@ -706,7 +723,7 @@ class SVIModel(LatentVariableModel):
                 optimiser=optimiser,
             )
         with torch.no_grad():
-            joint = self.joint_latents(latents.free_mean, latents.free_variance, test_inputs, test_sequence_ids)
+            joint = self._joint_latents(latents.free_mean, latents.free_variance, test_inputs, test_sequence_ids)
             joint_term, training_term = self._test_fit_terms(y_test, joint)
             kl_u = whitened_kl(self.u_mean, self.u_tril)
             lower_bound = joint_term - joint.kl - kl_u
@@ -730,12 +747,12 @@ class SVIModel(LatentVariableModel):
         )
         for train_samples, test_samples in chunks:
             weight = train_samples.shape[0] / EVALUATION_SAMPLES
-            test_term = test_term + weight * self.data_term(y_test, joint.test_mean, joint.test_variance, test_samples)
-            training_term = training_term + weight * self.data_term(
+            test_term = test_term + weight * self._data_term(y_test, joint.test_mean, joint.test_variance, test_samples)
+            training_term = training_term + weight * self._data_term(
                 self.y_train, train_mean, train_variance, train_samples
             )
             if joint.coupled:
-                joint_training_term = joint_training_term + weight * self.data_term(
+                joint_training_term = joint_training_term + weight * self._data_term(
                     self.y_train, joint.train_mean, joint.train_variance, train_samples
                 )
         return test_term + (joint_training_term if joint.coupled else training_term), training_term
@@ -799,7 +816,7 @@ class SingleViewSVIModel(SVIModel):
             The optimised q(X*) and the lower bound terms.
         """
         data, _ = self._test_data(y_test, partial=False)
-        fit = self.fit_test_data(
+        fit = self._fit_test_data(
             data,
             iterations=iterations,
             learning_rate=learning_rate,
@@ -852,7 +869,7 @@ class SingleViewSVIModel(SVIModel):
             holds the predictive variance of each test point.
         """
         data, predicted = self._test_data(y_observed, partial=True)
-        fit = self.fit_test_data(
+        fit = self._fit_test_data(
             data,
             iterations=iterations,
             learning_rate=learning_rate,
@@ -887,7 +904,7 @@ class SingleViewSVIModel(SVIModel):
             The marginals of q(X*) and the predictive mean and variance of each observed dimension.
         """
         with torch.no_grad():
-            latent_mean, latent_variance = self.predict_latents_from_inputs(test_inputs, test_sequence_ids)
+            latent_mean, latent_variance = self._predict_latents_from_inputs(test_inputs, test_sequence_ids)
             mean, variance = self.predict_observations(latent_mean, latent_variance)
         return InputPrediction(latent_mean, latent_variance, mean, variance)
 
@@ -1258,7 +1275,7 @@ class SVIMRD(SVIModel):
         LatentPrediction
             The optimised q(X*) and the lower bound terms.
         """
-        fit = self.fit_test_data(
+        fit = self._fit_test_data(
             self._test_data(views_test, partial=False),
             iterations=iterations,
             learning_rate=learning_rate,
@@ -1308,7 +1325,7 @@ class SVIMRD(SVIModel):
             The optimised q(X*) and the predictive distribution of each unobserved view. Each covariance matrix is
             diagonal. The diagonal holds the predictive variance of each test point.
         """
-        fit = self.fit_test_data(
+        fit = self._fit_test_data(
             self._test_data(views_observed, partial=True),
             iterations=iterations,
             learning_rate=learning_rate,
@@ -1345,7 +1362,7 @@ class SVIMRD(SVIModel):
             The marginals of q(X*) and the predictive mean and variance of each view.
         """
         with torch.no_grad():
-            latent_mean, latent_variance = self.predict_latents_from_inputs(test_inputs, test_sequence_ids)
+            latent_mean, latent_variance = self._predict_latents_from_inputs(test_inputs, test_sequence_ids)
             mean, variance = self.predict_observations(latent_mean, latent_variance)
         slices = self.view_slices
         return ViewsInputPrediction(

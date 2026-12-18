@@ -25,6 +25,24 @@ import torch
 from dp_gp_lvm._numerics import JITTER, batch_eye, transpose
 from dp_gp_lvm.distributions import log_normal_log_pdf
 
+__all__ = [
+    "ARDLinearKernel",
+    "ARDMatern12Kernel",
+    "ARDMatern32Kernel",
+    "ARDMatern52Kernel",
+    "ARDPeriodicKernel",
+    "ARDRBFKernel",
+    "ARDRationalQuadraticKernel",
+    "CombinationKernel",
+    "ElementaryKernel",
+    "Kernel",
+    "KernelCombination",
+    "KernelFamily",
+    "ProductKernel",
+    "StationaryKernel",
+    "SumKernel",
+]
+
 
 class Kernel(ABC):
     """The base class for a batch of ``B`` kernels with ARD weights.

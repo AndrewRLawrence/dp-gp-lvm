@@ -8,6 +8,13 @@ This file records the notable changes of each version. The format follows
 
 ### Added
 
+- The top level of the package has the names that a user makes, calls, or gets as a result: the models, the
+  kernels, the likelihoods, the priors on the latent space, the training functions, and the result types. The base
+  classes and the types are in their modules: `Kernel`, `ElementaryKernel`, `StationaryKernel`,
+  `CombinationKernel`, `KernelFamily`, and `KernelCombination` in `dp_gp_lvm.kernels`, `Likelihood` in
+  `dp_gp_lvm.likelihoods`, `LatentPrior` and `JointLatents` in `dp_gp_lvm.latent_priors`, and `SVIModel` and
+  `SingleViewSVIModel` in `dp_gp_lvm.svi`. Use them for an extension, for example a new kernel, and for type hints.
+  A test compares the public names with a fixed list.
 - `Kernel`: the base class for a batch of kernels with ARD weights. `hyperparameters` gives the values and
   `select` gives some entries of the batch.
 - `ElementaryKernel`: the base class for a kernel that is not a combination of other kernels. The class is a kernel
@@ -55,8 +62,9 @@ This file records the notable changes of each version. The format follows
     was lower by more than 0.04 in 14 tests, and changed by less than 0.02 in the other 10 tests. The largest
     decrease was 0.36. The test log-likelihood was higher by more than 400 nats in 7 tests, and lower by 176 nats
     in 1 test.
-- `LatentPrior`, `StandardNormalPrior`, and `JointLatents`. `kl_divergence()`, `joint_latents()`, and
-  `test_marginals()` are methods of the base class of the models.
+- `LatentPrior`, `StandardNormalPrior`, and `JointLatents`. `kl_divergence()` and `test_marginals()` are methods of
+  the base class of the models. `test_marginals()` gives the marginals of q(X\*) for the result of
+  `fit_test_latents`.
 - Prediction for the SVI models. `SVIBayesianGPLVM` and `SVIDPGPLVM` have `predict_new_latent_variables`,
   `predict_missing_data`, and `predict_from_inputs`. `SVIMRD` has the same methods for lists of views.
   - q(U) is explicit, so a test row adds only its own term to the lower bound. The fit of q(X\*) uses fixed
@@ -179,7 +187,9 @@ This file records the notable changes of each version. The format follows
     samples.
   - For an RBF kernel and Gaussian noise, the bound with the best q(U) is the collapsed bound of `BayesianGPLVM`.
     The tests use this fact.
-  - `SVIModel` is the base class. `dp_gp_lvm._svi_bound` has the shared steps of the bound.
+  - `dp_gp_lvm.svi.SVIModel` is the base class. A new SVI model gives `function_moments`, `prior_terms`, and
+    `likelihood_hyperparameters`. `set_inducing_distribution` sets q(U). `dp_gp_lvm._svi_bound` has the shared
+    steps of the bound.
 - Likelihoods for data that is not Gaussian, in `dp_gp_lvm.likelihoods`. A likelihood gives `p(y | f)` for each
   observed value and its function value. The SVI models use them.
   - `GaussianLikelihood`: the noise of the paper, with closed forms.

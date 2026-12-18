@@ -18,14 +18,11 @@ from dp_gp_lvm import (
     ARDPeriodicKernel,
     ARDRationalQuadraticKernel,
     ARDRBFKernel,
-    ElementaryKernel,
-    Kernel,
-    KernelCombination,
     ProductKernel,
     SumKernel,
 )
 from dp_gp_lvm._numerics import JITTER
-from dp_gp_lvm.kernels import _safe_sqrt
+from dp_gp_lvm.kernels import ElementaryKernel, Kernel, KernelCombination, _safe_sqrt
 
 N, N1, Q, B = 7, 4, 3, 2
 

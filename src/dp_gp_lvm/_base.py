@@ -128,7 +128,7 @@ class LatentVariableModel(nn.Module):
         """
         return self.latent_prior.kl(self.x_mean, positive(self.x_covar_raw))
 
-    def joint_latents(
+    def _joint_latents(
         self,
         test_mean: torch.Tensor,
         test_variance: torch.Tensor,
@@ -167,7 +167,7 @@ class LatentVariableModel(nn.Module):
                 variance, test_variance = test_variance.split([num_train, num_test])
         return self.latent_prior.joint(mean, variance, test_mean, test_variance, test_inputs, test_sequence_ids)
 
-    def initial_test_latents(self, test_mean: torch.Tensor) -> TestLatents:
+    def _initial_test_latents(self, test_mean: torch.Tensor) -> TestLatents:
         """Return the free parameters that a fit of test data changes, at their initial values.
 
         With a prior that couples the points, they include a copy of the free parameters of the training points
@@ -187,7 +187,7 @@ class LatentVariableModel(nn.Module):
             return TestLatents(test_mean)
         return TestLatents(test_mean, self.x_mean, self.x_covar_raw)
 
-    def predict_latents_from_inputs(
+    def _predict_latents_from_inputs(
         self, test_inputs: ArrayInput, test_sequence_ids: ArrayInput | None = None
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Return the marginals of q(X*) at new inputs of a GP prior, without test data.
@@ -297,7 +297,7 @@ class LatentVariableModel(nn.Module):
         initial = self.initial_test_mean(
             y_reference, y_test, use_pca=use_pca, test_inputs=test_inputs, test_sequence_ids=test_sequence_ids
         )
-        latents = self.initial_test_latents(initial)
+        latents = self._initial_test_latents(initial)
         with frozen(self):
             history = optimise_test_latents(
                 lower_bound, latents, iterations=iterations, learning_rate=learning_rate, optimiser=optimiser
@@ -311,6 +311,9 @@ class LatentVariableModel(nn.Module):
         test_sequence_ids: ArrayInput | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Return the marginal means and variances of q(X*) for the free parameters of the test points.
+
+        Use it with the result of :meth:`fit_test_latents`. With a :class:`~dp_gp_lvm.GPPrior`, the free parameters
+        are not the marginals.
 
         Parameters
         ----------
@@ -326,7 +329,7 @@ class LatentVariableModel(nn.Module):
         tuple of torch.Tensor
             The marginal means and variances, each with the shape ``(N*, Q)``.
         """
-        joint = self.joint_latents(latents.free_mean, latents.free_variance, test_inputs, test_sequence_ids)
+        joint = self._joint_latents(latents.free_mean, latents.free_variance, test_inputs, test_sequence_ids)
         return joint.test_mean.detach(), joint.test_variance.detach()
 
     def objective(self) -> torch.Tensor:

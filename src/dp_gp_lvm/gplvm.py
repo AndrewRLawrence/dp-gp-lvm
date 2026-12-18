@@ -347,7 +347,7 @@ class BayesianGPLVM(LatentVariableModel):
         test_sequence_ids: ArrayInput | None = None,
     ) -> tuple[_ViewState, JointLatents, torch.Tensor]:
         """Return the state, q(X, X*), and the lower bound of the training data augmented with the test data."""
-        latents = self.joint_latents(test_mean, test_variance, test_inputs, test_sequence_ids)
+        latents = self._joint_latents(test_mean, test_variance, test_inputs, test_sequence_ids)
         state = self._state(latents)
         f_hat_joint = _augmented_free_energy(state, self.x_u, latents.test_mean, latents.test_variance, self.y_train, y)
         return state, latents, f_hat_joint - latents.kl
@@ -408,7 +408,7 @@ class BayesianGPLVM(LatentVariableModel):
         if not 0 < num_observed < self.y_train.shape[1]:
             msg = "The number of observed test dimensions must be less than the number of training dimensions."
             raise ValueError(msg)
-        latents = self.joint_latents(test_mean, test_variance, test_inputs, test_sequence_ids)
+        latents = self._joint_latents(test_mean, test_variance, test_inputs, test_sequence_ids)
         state = self._state(latents)
         y_observed, y_unobserved = self.y_train[:, :num_observed], self.y_train[:, num_observed:]
         f_hat_joint = _augmented_free_energy(
@@ -544,7 +544,7 @@ class BayesianGPLVM(LatentVariableModel):
             The marginals of q(X*) and the predictive mean and variance of each observed dimension.
         """
         with torch.no_grad():
-            latent_mean, latent_variance = self.predict_latents_from_inputs(test_inputs, test_sequence_ids)
+            latent_mean, latent_variance = self._predict_latents_from_inputs(test_inputs, test_sequence_ids)
             mean, variance = _view_moments(self._state(), self.x_u, latent_mean, latent_variance, self.y_train)
         return InputPrediction(latent_mean, latent_variance, mean, variance)
 
@@ -731,7 +731,7 @@ class MRD(LatentVariableModel):
         Each test view augments its training view. A view without test data uses its training term (Damianou et al.
         2016, eq. 52).
         """
-        latents = self.joint_latents(test_mean, test_variance, test_inputs, test_sequence_ids)
+        latents = self._joint_latents(test_mean, test_variance, test_inputs, test_sequence_ids)
         states = self._states(latents)
         terms = [state.f_hat for state in states]
         for v, y in enumerate(views):
@@ -950,7 +950,7 @@ class MRD(LatentVariableModel):
             The marginals of q(X*) and the predictive mean and variance of each observed dimension.
         """
         with torch.no_grad():
-            latent_mean, latent_variance = self.predict_latents_from_inputs(test_inputs, test_sequence_ids)
+            latent_mean, latent_variance = self._predict_latents_from_inputs(test_inputs, test_sequence_ids)
             moments = [
                 _view_moments(state, x_u, latent_mean, latent_variance, y)
                 for state, x_u, y in zip(self._states(), self.x_us, self.views_train, strict=True)

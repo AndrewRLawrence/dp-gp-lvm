@@ -160,7 +160,7 @@ class TestCollapsedOracle:
         generator = torch.Generator().manual_seed(3)
         samples = torch.randn((4000, N, Q), generator=generator, dtype=torch.float64)
         with torch.no_grad():
-            estimate = model.expected_log_likelihood(None, samples)
+            estimate = model._expected_log_likelihood(None, samples)
         torch.testing.assert_close(estimate, expected.detach(), rtol=5e-3, atol=0.0)
 
     def test_evaluate_with_the_optimal_q_u_is_the_collapsed_objective(
@@ -281,21 +281,21 @@ class TestSampling:
         """The scaled terms of the single points have the mean of the term of all points."""
         model = SVIBayesianGPLVM(y, Q, M, batch_size=3, seed=0)
         random_inducing_distribution(model, rng)
-        index, samples = model.draw()
+        index, samples = model._draw()
         assert index is not None
         assert index.shape == (3,)
         assert samples.shape == (model.num_samples, 3, Q)
         zeros = torch.zeros((1, N, Q), dtype=torch.float64)
         with torch.no_grad():
-            full = model.expected_log_likelihood(None, zeros)
-            single = [model.expected_log_likelihood(torch.tensor([i]), zeros[:, :1]) for i in range(N)]
+            full = model._expected_log_likelihood(None, zeros)
+            single = [model._expected_log_likelihood(torch.tensor([i]), zeros[:, :1]) for i in range(N)]
         torch.testing.assert_close(torch.stack(single).mean(), full)
         assert torch.isfinite(model.objective())
 
     def test_full_batch_size_is_no_mini_batch(self, y: np.ndarray) -> None:
         model = SVIBayesianGPLVM(y, Q, M, batch_size=N, sampling="fixed", seed=0)
         assert model.batch_size is None
-        assert model.draw()[0] is None
+        assert model._draw()[0] is None
 
 
 class TestMissingValues:

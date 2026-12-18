@@ -162,12 +162,12 @@ class TestMissingData:
     def test_initial_test_means_use_the_observed_values(self, y: np.ndarray, trained: SVIBayesianGPLVM) -> None:
         data = t(y[[3, 7]].copy())
         data[0, 0] = np.nan
-        initial = trained.initial_test_free_mean(data)
+        initial = trained._initial_test_free_mean(data)
         expected = trained.latent_mean.detach()[[3, 7]]
         assert float((initial - expected).abs().max()) < 0.1
         # A row without a value in common with the training data starts at the first training point.
         empty = torch.full((1, D), np.nan, dtype=torch.float64)
-        assert float((trained.initial_test_free_mean(empty) - trained.latent_mean.detach()[:1]).abs().max()) < 0.1
+        assert float((trained._initial_test_free_mean(empty) - trained.latent_mean.detach()[:1]).abs().max()) < 0.1
 
 
 NEW_SAMPLES = 1024
@@ -183,7 +183,7 @@ def sample_terms(
 ) -> torch.Tensor:
     """Return the expected log-likelihood of some data for each sample of the latent points."""
     with torch.no_grad():
-        return torch.stack([model.data_term(y, mean, variance, sample[None]) for sample in samples])
+        return torch.stack([model._data_term(y, mean, variance, sample[None]) for sample in samples])
 
 
 def standard_error(terms: torch.Tensor) -> float:
@@ -237,8 +237,8 @@ class TestReportedBounds:
         result = model.predict_new_latent_variables(y_test, iterations=0, test_inputs=test_times)
         assert result.history == []
         with torch.no_grad():
-            latents = model.initial_test_latents(model.initial_test_free_mean(y_test))
-            joint = model.joint_latents(latents.free_mean, latents.free_variance, test_inputs=test_times)
+            latents = model._initial_test_latents(model._initial_test_free_mean(y_test))
+            joint = model._joint_latents(latents.free_mean, latents.free_variance, test_inputs=test_times)
             assert float((joint.train_variance - model.latent_variance).abs().max()) > 1e-4
             train_samples, test_samples = new_samples(model, N, 4321), new_samples(model, N_TEST, 8765)
             training = sample_terms(model, y_train, model.latent_mean, model.latent_variance, train_samples)
