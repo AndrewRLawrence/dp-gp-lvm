@@ -60,3 +60,20 @@ def nearest_neighbour(x_train: np.ndarray, x_test: np.ndarray) -> np.ndarray:
     """
     distances = np.linalg.norm(x_train[:, np.newaxis, :] - x_test[np.newaxis, :, :], axis=-1)
     return np.argmin(distances, axis=0)
+
+
+def nearest_observed_neighbour(x_train: np.ndarray, x_test: np.ndarray) -> np.ndarray:
+    """Return, for each test row, the index of the nearest training row, for data with missing values.
+
+    The distance between two rows is the mean squared difference of the values that the two rows have. The function
+    uses matrix products, so its largest array has the shape ``(N, N*)``. A test row that has no value in common with
+    a training row gets the index 0. ``x_train`` has the shape ``(N, K)`` and ``x_test`` has the shape ``(N*, K)``.
+    ``NaN`` marks a missing value.
+    """
+    observed_train = (~np.isnan(x_train)).astype(np.float64)
+    observed_test = (~np.isnan(x_test)).astype(np.float64)
+    train, test = np.nan_to_num(x_train, nan=0.0), np.nan_to_num(x_test, nan=0.0)
+    sums = (train**2) @ observed_test.T + observed_train @ (test**2).T - 2.0 * train @ test.T
+    counts = observed_train @ observed_test.T
+    distances = np.where(counts > 0.0, np.maximum(sums, 0.0) / np.maximum(counts, 1.0), np.inf)
+    return np.argmin(distances, axis=0)

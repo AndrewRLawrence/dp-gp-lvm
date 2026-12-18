@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 import torch
 
-from dp_gp_lvm._init import nearest_neighbour, pca_latent_init
-from dp_gp_lvm._numerics import as_numpy, as_tensor, inverse_softplus, positive
+from dp_gp_lvm._init import nearest_neighbour, nearest_observed_neighbour, pca_latent_init
+from dp_gp_lvm._numerics import as_numpy, as_tensor, column_scale, inverse_softplus, positive
 
 
 def test_inverse_softplus_inverts_softplus() -> None:
@@ -28,6 +28,18 @@ def test_array_conversions() -> None:
     assert as_tensor([1, 2]).dtype == torch.float64
     np.testing.assert_array_equal(as_numpy(tensor.requires_grad_(True)), np.arange(4.0))
     assert as_numpy([[1, 2]]).dtype == np.float64
+
+
+def test_column_scale_gives_one_for_a_constant_column(rng: np.random.Generator) -> None:
+    values = rng.standard_normal((10, 4))
+    values[:, 1] = 0.0
+    # The sum of ten copies of 0.1 is not 1, so the mean has a rounding error and the standard deviation is not
+    # exactly zero. Use a constant, not the result of a function such as log1p, which can change with the CPU.
+    values[:, 2] = 0.1
+    values[:, 3] = -(2.0**20) * 0.1  # A power of two keeps the rounding error.
+    assert (values.std(axis=0)[2:] > 0.0).all()
+    scale = column_scale(values)
+    np.testing.assert_allclose(scale, [values[:, 0].std(), 1.0, 1.0, 1.0])
 
 
 def test_pca_has_a_fixed_sign_convention(rng: np.random.Generator) -> None:
@@ -54,3 +66,26 @@ def test_pca_rejects_invalid_inputs(shape: tuple[int, ...], q: int) -> None:
 def test_nearest_neighbour_returns_the_first_of_ties() -> None:
     train = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 0.0]])
     np.testing.assert_array_equal(nearest_neighbour(train, np.array([[0.9, 0.0], [0.1, 0.0]])), [1, 0])
+
+
+def test_nearest_observed_neighbour_agrees_with_explicit_distances(rng: np.random.Generator) -> None:
+    """The matrix products give the mean squared difference over the values that the two rows have."""
+    train, test = rng.standard_normal((30, 6)), rng.standard_normal((9, 6))
+    train[rng.random(train.shape) < 0.3] = np.nan
+    test[rng.random(test.shape) < 0.3] = np.nan
+    test[4] = np.nan
+    expected = []
+    for row in test:
+        distances = []
+        for other in train:
+            both = ~np.isnan(row) & ~np.isnan(other)
+            distances.append(np.mean((row[both] - other[both]) ** 2) if both.any() else np.inf)
+        expected.append(int(np.argmin(distances)))
+    assert expected[4] == 0
+    np.testing.assert_array_equal(nearest_observed_neighbour(train, test), expected)
+
+
+def test_nearest_observed_neighbour_without_missing_values_is_the_nearest_neighbour(rng: np.random.Generator) -> None:
+    train, test = rng.standard_normal((40, 5)), rng.standard_normal((12, 5))
+    np.testing.assert_array_equal(nearest_observed_neighbour(train, test), nearest_neighbour(train, test))
+    np.testing.assert_array_equal(nearest_observed_neighbour(train, train[[5, 17]]), [5, 17])

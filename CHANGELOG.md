@@ -6,6 +6,241 @@ This file records the notable changes of each version. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The top level of the package has the names that a user makes, calls, or gets as a result: the models, the
+  kernels, the likelihoods, the priors on the latent space, the training functions, and the result types. The base
+  classes and the types are in their modules: `Kernel`, `ElementaryKernel`, `StationaryKernel`,
+  `CombinationKernel`, `KernelFamily`, and `KernelCombination` in `dp_gp_lvm.kernels`, `Likelihood` in
+  `dp_gp_lvm.likelihoods`, `LatentPrior` and `JointLatents` in `dp_gp_lvm.latent_priors`, and `SVIModel` and
+  `SingleViewSVIModel` in `dp_gp_lvm.svi`. Use them for an extension, for example a new kernel, and for type hints.
+  The modules also have these constants: `UNIT_INTERVAL_MARGIN` in `dp_gp_lvm.likelihoods`, `INITIAL_LAMBDA` in
+  `dp_gp_lvm.latent_priors`, and `DEFAULT_SAMPLES`, `EVALUATION_SAMPLES`, `MIN_FIXED_SAMPLES`, and
+  `TEST_FIT_SAMPLES` in `dp_gp_lvm.svi`. A test compares the public names with a fixed list.
+- `Kernel`: the base class for a batch of kernels with ARD weights. `hyperparameters` gives the values and
+  `select` gives some entries of the batch.
+- `ElementaryKernel`: the base class for a kernel that is not a combination of other kernels. The class is a kernel
+  family: `hyperparameter_shapes` gives the shape of each hyperparameter, and `build` makes a kernel from the values.
+- More kernels with ARD weights: `ARDMatern12Kernel`, `ARDMatern32Kernel`, `ARDMatern52Kernel`,
+  `ARDRationalQuadraticKernel`, `ARDPeriodicKernel`, and `ARDLinearKernel`. `StationaryKernel` is the base class for
+  a kernel that is a function of the scaled distance. In each kernel, an ARD weight of zero removes that input
+  dimension. These kernels have no psi statistics, so the models with the collapsed lower bound cannot use them.
+- For a square covariance matrix, the stationary kernels compute each distance from the differences of the inputs.
+  The distance between equal inputs is then exactly zero, and the matrix is symmetric.
+- `SumKernel` and `ProductKernel` combine kernels. `SumKernel.of(...)` and `ProductKernel.of(...)` give the kernel
+  family of a combination, for example `SumKernel.of(ARDRBFKernel, ARDLinearKernel)`.
+- `GPPrior`: a Gaussian process prior on the latent space for sequence data, as in Damianou et al. (2016), section
+  3.3.2, and supplemental section E of the paper. Each latent dimension is a function of an observed input, for
+  example the time. `BayesianGPLVM`, `MRD`, and `DPGPLVM` take it in the new `latent_prior` argument. The default is
+  `StandardNormalPrior`, which gives the results of before.
+  - The lower bound stays exact. The prior changes only the KL term and the marginals of q(X).
+  - The free parameters are `μ̄` and the diagonal of `Λ`, with `μ = K_t μ̄` and `S = (K_t⁻¹ + Λ)⁻¹`. Their number
+    is the same as for the standard normal prior. The model parameters `x_mean` and `x_covar_raw` hold them.
+  - The kernel on the inputs is a kernel family, for example `ARDMatern32Kernel`. The model learns its
+    hyperparameters. The signal variance has the fixed value 1 by default.
+  - For cyclic motion, use `SumKernel.of(ARDRBFKernel, ARDPeriodicKernel)`. The first period is one half of the range
+    of the inputs. To give a different value, use `initial={"k1_period": ...}`.
+  - q(X) starts as the GP regression on the PCA values with the noise variance `1 / Λ`.
+  - `sequence_ids` makes the sequences independent in the prior.
+  - The cost of one evaluation of the prior is `O(Q N³)`.
+  - The prior needs float64. With a different type, it gives a warning, because the Cholesky factorisations can
+    fail.
+  - The default ARD weight of an `ARDLinearKernel` on the inputs is `1 / max(t²)`. The prior variance is then not
+    more than 1.
+- `predict_from_inputs(test_inputs)` for the three models: the prediction of all observed dimensions at new inputs
+  of a `GPPrior`, without test data. The result types are `InputPrediction` and `ViewsInputPrediction`.
+- The arguments `test_inputs` and `test_sequence_ids` of `new_data_bound`, `missing_data_bound`,
+  `predict_new_latent_variables`, and `predict_missing_data`. With a `GPPrior`, the test points and the training
+  points are not independent. The bound then uses q(X, X\*) of all points (Damianou et al. 2016, section 4.2). The
+  fit changes the free parameters of the test points and a copy of the free parameters of the training points, as in
+  appendix D.1 of that paper. The model does not change. In 43 of 48 test cases on two CMU walks, this fit has a
+  better lower bound after 1000 steps than a fit of the test points only. In the other cases, the fit did not converge
+  in 1000 steps.
+  - The free means of a test point in a training sequence start at zero. Its latent mean is then the GP prediction
+    from the training points.
+  - A test sequence that is not in the training data has no such prediction. Its points start at the GP regression
+    on the latent means of the nearest training rows. In 24 tests with one CMU walk as the training data and a
+    different walk as the test sequence, the root mean squared error of the predicted dimensions after 1000 steps
+    was lower by more than 0.04 in 14 tests, and changed by less than 0.02 in the other 10 tests. The largest
+    decrease was 0.36. The test log-likelihood was higher by more than 400 nats in 7 tests, and lower by 176 nats
+    in 1 test.
+- `LatentPrior`, `StandardNormalPrior`, and `JointLatents`. `kl_divergence()` and `test_marginals()` are methods of
+  the base class of the models. `test_marginals()` gives the marginals of q(X\*) for the result of
+  `fit_test_latents`.
+- Prediction for the SVI models. `SVIBayesianGPLVM` and `SVIDPGPLVM` have `predict_new_latent_variables`,
+  `predict_missing_data`, and `predict_from_inputs`. `SVIMRD` has the same methods for lists of views.
+  - q(U) is explicit, so a test row adds only its own term to the lower bound. The fit of q(X\*) uses fixed
+    samples, so `"adam-lbfgs"` works. The model parameters do not change.
+  - The fit uses 32 samples for each latent point, or the number of the model if this is larger. In 6 tests, the
+    test log-likelihood of a fit with 8 samples was 9 to 282 nats lower than that of a fit with 256 samples. With 32
+    samples, it was 1.1 to 1.8 nats lower.
+  - The result has the lower bound and the test log-likelihood for 64 other samples, not for the samples of the
+    fit. The optimiser fits the samples of the fit, so their value is too good: in one test, it was -164.9, and the
+    value for other samples was -217.3. The samples have fixed seeds, so a second call gives the same result.
+  - The first values of q(X\*) come from the nearest training row. The function uses matrix products, so its
+    largest array has the size `N x N*`.
+  - `predict_missing_data` takes the first `Do` dimensions, as the collapsed models, and predicts the other
+    dimensions. It also takes all `D` dimensions with `NaN` for each missing value. It then predicts all dimensions.
+  - `predict_observations` gives the predictive mean and variance at latent points with uncertainty, for each
+    likelihood. `predictive_log_density` gives the log predictive density of held-out values.
+  - For an RBF kernel and Gaussian noise, the prediction with the best q(U) is the prediction of `BayesianGPLVM`.
+    The tests check this.
+- Experiment options for the extensions: `--inference`, `--kernel`, `--likelihood`, `--latent-prior`,
+  `--time-kernel`, `--sampling`, `--samples`, and `--batch-size`. With `--inference svi`, each experiment uses the SVI
+  model for each of its models. A run with options that are not the defaults writes to a directory with the name of
+  the options, for example `results/synthetic/svi-matern52/`. `experiments._common.make_model` makes the models.
+- The option `--observation` of `experiments.synthetic`: counts or binary values from the latent functions of the
+  synthetic data.
+- `experiments.cmu_dynamics`: interpolation and forecast of a CMU walk with the time prior.
+- [docs/svi-bound.md](docs/svi-bound.md): the SVI lower bound, its relation to the collapsed bound, and the GP prior.
+- [docs/future-work.md](docs/future-work.md): extensions for a later study, for example non-stationary kernels and a
+  better optimisation of the DP groups, with their references.
+- These are the results of `experiments.synthetic --variant two-func --restarts 3 --model-seed 0` (paper Fig. 3:
+  `N = 100`, `D = 30`, 1500 steps). The objective of an SVI model is the result of `evaluate()`.
+
+  | Model | Options | Best objective | DP groups of the best restart |
+  |---|---|---|---|
+  | DP-GP-LVM | Collapsed | 1546.5 | The two true groups |
+  | DP-GP-LVM | `--inference svi` | 1718.3 | The two true groups |
+  | DP-GP-LVM | `--inference svi --kernel rational-quadratic` | 2038.4 | The two true groups |
+  | DP-GP-LVM | `--inference svi --kernel matern52` | 2151.2 | The two true groups |
+  | DP-GP-LVM | `--inference svi --samples 16` | 1793.2 | One group |
+  | DP-GP-LVM | `--inference svi --sampling fresh` | 3020.4 | 29 of the 30 dimensions are correct |
+  | DP-GP-LVM | `--inference svi --sampling fresh --iterations 6000` | 2939.1 | 29 of the 30 dimensions are correct |
+  | DP-GP-LVM | `--inference svi --sampling fresh --kernel matern52` | 3831.0 | One group |
+  | Bayesian GP-LVM | Collapsed | 3018.5 | - |
+  | Bayesian GP-LVM | `--inference svi` | 3105.6 | - |
+  | Bayesian GP-LVM | `--inference svi --sampling fresh` | 3000.2 | - |
+
+  - With fixed samples and `"adam-lbfgs"`, the SVI model is near the collapsed model, and it finds the two groups
+    with each of the three kernels. Thus, fixed samples are the default.
+  - With new samples and Adam, the objective is far from the objective with fixed samples, also after 6000 steps.
+  - The result depends on the seed for each model. For the collapsed DP-GP-LVM, the objectives of the three
+    restarts are 3635.6, 3610.5, and 1546.5. For the SVI model, they are 1718.3, 2248.2, and 2230.8.
+- These are the results of `experiments.cmu_dynamics` (CMU subject 7, sequence 1, each fourth frame: 63 training
+  frames and 56 joint angles). The models predict 8 frames in a gap and the 8 last frames from their times only.
+  The values are the root mean squared errors of the standardised joint angles.
+
+  | Prediction | Gap | Last frames |
+  |---|---|---|
+  | DP-GP-LVM, `--time-kernel matern32` (default) | 0.527 | 0.886 |
+  | DP-GP-LVM, `--time-kernel rbf` | 0.421 | 0.640 |
+  | DP-GP-LVM, `--time-kernel rbf+periodic` | 0.395 | 0.645 |
+  | DP-GP-LVM, `--time-kernel rbf+periodic --inference svi --kernel matern52` | 0.413 | 0.580 |
+  | Bayesian GP-LVM, `--time-kernel matern32` (default) | 0.513 | 0.985 |
+  | Bayesian GP-LVM, `--time-kernel rbf` | 0.418 | 0.819 |
+  | Bayesian GP-LVM, `--time-kernel rbf+periodic` | 0.400 | 0.613 |
+  | Bayesian GP-LVM, `--time-kernel rbf+periodic --inference svi --kernel matern52` | 0.395 | 0.603 |
+  | Linear interpolation of the adjacent training frames | 0.787 | 1.110 |
+  | Mean of the training data | 1.085 | 0.976 |
+
+  The time prior helps the interpolation with each time kernel. The forecast depends on the time kernel. With the
+  periodic part, the Bayesian GP-LVM finds a period of 32.7 frames, or 1.1 seconds, for the cycle of the walk.
+- `SVIDPGPLVM`: the DP-GP-LVM with stochastic variational inference. The DP atoms hold the hyperparameters of the
+  kernel family and of the likelihood. Each observed dimension uses the expected hyperparameters of its group
+  assignments, as in `DPGPLVM` with `expectation="plug_in"` (paper eqs. 22 and 23). The DP terms are the terms of
+  `DPGPLVM`.
+- `SVIMRD`: MRD with stochastic variational inference. Each known view has its own kernel, inducing inputs, and
+  likelihood hyperparameters.
+- The three SVI models have the same variational family for q(U), so an experiment can compare DP-GP-LVM with its
+  two special cases under one kernel, one likelihood, and one inference. `SVIDPGPLVM` with `truncation_level=1` and
+  `SVIMRD` with one view give the bound of `SVIBayesianGPLVM`.
+- On the synthetic test data with two groups, `SVIDPGPLVM` with 3 restarts finds the two groups with the RBF kernel
+  and with the Matérn 5/2 kernel. It also finds them from counts (`PoissonLikelihood`) and from binary values
+  (`BernoulliLikelihood`) of the same latent functions. Data with less information needs more rows or more observed
+  dimensions to show its groups. These are the measured values for data that is not Gaussian:
+  - A count or a binary value has less information than a real value with small noise. The data must be larger.
+    The tests use 20 observed dimensions in each group, counts with a mean of approximately 30 and 120 points, and
+    binary data with 300 points.
+  - With 6 observed dimensions in each group and 120 points, a model without latent structure has a lower bound
+    that is as good. The model then does not learn the latent space.
+  - With 20 observed dimensions in each group, 120 points, and counts with a mean of approximately 5 or binary
+    values, the lower bounds of one group and of the two true groups differ by less than the difference between
+    two restarts. The restart with the best lower bound then does not always have the true groups.
+- The argument `warm_up` of `fit` and `fit_restarts`, and the experiment option `--warm-up`: the number of steps at
+  the start that do not change the Dirichlet process. These steps do not calculate the gradients of its parameters.
+  The default is 0. Some seeds put all observed dimensions in one
+  group early in the training. This is usually a local optimum, not the selection of a simpler model: for each of the
+  24 default runs that stopped with one group, a different run with more groups had a lower objective. The table gives
+  the results of 72 runs of 1500 steps for each length, with the collapsed and the SVI models, two or four true groups,
+  and Gaussian data or counts. A run finds the true groups if its adjusted Rand index is more than 0.85:
+
+  | `warm_up` | Runs that find the true groups | Runs with one group |
+  |---|---|---|
+  | 0 | 32 | 5 |
+  | 100 | 19 | 15 |
+  | 200 | 21 | 7 |
+  | 400 | 34 | 0 |
+
+  A long warm-up prevents the one group, but the result continues to depend on the seed. A short warm-up makes the
+  result worse. Thus, restarts (`fit_restarts`) are the first remedy, and the warm-up is not the default.
+- `SVIBayesianGPLVM`: the Bayesian GP-LVM with stochastic variational inference (SVI). It uses the doubly stochastic
+  lower bound of Lalchand, Ravuri, and Lawrence (AISTATS 2022). The bound keeps q(U) as parameters and uses samples
+  of the latent points. Thus, the model works with each kernel family (`kernel=`), each likelihood (`likelihood=`),
+  each prior on the latent space (`latent_prior=`), mini-batches (`batch_size=`), and missing values (`NaN`).
+  - `sampling="fixed"` keeps the samples of the latent points. The objective is then deterministic, so
+    `"adam-lbfgs"` works. This is the default.
+  - `sampling="fresh"` draws new samples for each evaluation of the objective. A mini-batch needs it. It is the
+    default with `batch_size`.
+  - `evaluate()` gives a deterministic estimate of the objective with many samples. Use it to report a model or to
+    compare models. The optimiser fits the fixed samples, so the training history is too good: in 6 tests, by 0.04
+    to 0.13 nats for each observed value with the default of 8 samples. `docs/svi-bound.md` gives the measured
+    values.
+  - With fewer than 4 fixed samples, the model gives a warning. The trained model is then not useful with other
+    samples.
+  - For an RBF kernel and Gaussian noise, the bound with the best q(U) is the collapsed bound of `BayesianGPLVM`.
+    The tests use this fact.
+  - `dp_gp_lvm.svi.SVIModel` is the base class. A new SVI model gives `function_moments`, `prior_terms`, and
+    `likelihood_hyperparameters`. `set_inducing_distribution` sets q(U). `dp_gp_lvm.svi._bound` has the shared
+    steps of the bound.
+- Likelihoods for data that is not Gaussian, in `dp_gp_lvm.likelihoods`. A likelihood gives `p(y | f)` for each
+  observed value and its function value. The SVI models use them.
+  - `GaussianLikelihood`: the noise of the paper, with closed forms.
+  - `StudentTLikelihood` and `LaplaceLikelihood`: noise with heavy tails, for data with outliers.
+  - `BernoulliLikelihood` for binary data, `PoissonLikelihood` for counts, and `BetaLikelihood` for proportions.
+    `BetaLikelihood` gives a warning if the training data has a value of exactly 0 or 1. The log density of such a
+    value depends on the margin of `1e-6` that keeps it in the open interval. Move the data into the open interval
+    first, for example with `(y * (n - 1) + 0.5) / n` for `n` rows.
+  - `MixedLikelihood`: a different likelihood for each group of observed dimensions.
+  - Each likelihood gives the expected log density, the predictive mean and variance, and the log predictive
+    density for a Gaussian `q(f)`. The default is a Gauss-Hermite quadrature with 20 points. The Gaussian, Laplace,
+    and Poisson likelihoods have closed forms.
+  - A `NaN` in the observed data is a missing value. Its term is zero.
+- `gauss_hermite` in `dp_gp_lvm._numerics`: the nodes and the weights of the Gauss-Hermite quadrature.
+- `hyperprior_log_likelihood()` for `BayesianGPLVM` and `MRD`: the log density of the kernel hyperparameters and
+  of the noise precision. `DPGPLVM` had this method before.
+
+### Changed
+
+These changes are not compatible with version 0.1.0a0. The noise belongs to the likelihood, not to the kernel, so
+`ARDRBFKernel` does not hold the noise precision. The results of the models do not change, and the saved parameters
+have the same names. Change your code as follows:
+
+- `ARDRBFKernel` takes the arguments `(ard_weights, signal_variance)`. Remove the third argument, `noise_precision`.
+- `ARDRBFKernel` has no `noise_precision` attribute. Read the `noise_precision` property of the model. For example,
+  `model.kernel.noise_precision` becomes `model.noise_precision`. `MRD` gives a list with one value for each view.
+- `covariance_matrix` and `covariance_diag` have no `include_noise` argument. To get the covariance of noisy data,
+  add the noise variance `1 / model.noise_precision` to the diagonal.
+- `ARDRBFKernel.prior_log_likelihood` does not include the noise precision. To get the log density of all
+  hyperparameters, use `model.hyperprior_log_likelihood()`.
+
+These changes are compatible:
+
+- The experiments do not have `"adam-lbfgs"` as the default of `--optimiser`. If the option is not set, `fit`
+  selects the optimiser. The results of the default runs do not change.
+- The default of the `optimiser` argument of `fit` and `fit_restarts` is `None`. It selects `"adam-lbfgs"`, as
+  before, or `"adam"` for a model with a stochastic objective. `fit` raises an error if a stochastic model gets
+  `"adam-lbfgs"`.
+- `fit_restarts` uses the `evaluate()` method of a model for the final objective, if the model has this method.
+- `"adam-lbfgs"` makes each gradient contiguous before the L-BFGS step. `torch.optim.LBFGS` cannot read a gradient
+  that passed through a transpose.
+
+### Fixed
+
+- `standardise` in `experiments/_common.py` finds a constant column with a tolerance. Before, it compared the standard
+  deviation with zero. The mean of equal values can have a rounding error, so the standard deviation was not always
+  exactly zero, and the function then divided the rounding error by itself. The column became 1 or −1.
+
 ## [0.1.0a0] - 2026-12-15
 
 This is the first release on PyPI. It is an alpha version. It ports the code from TensorFlow 1.15 to PyTorch, and

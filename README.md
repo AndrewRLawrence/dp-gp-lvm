@@ -20,6 +20,15 @@ the latent space, and the hyperparameters with one variational lower bound.
 This repository contains the PyTorch implementation of the
 [ICML 2019 paper](https://proceedings.mlr.press/v97/lawrence19a.html) and of related thesis work.
 
+The package also has three extensions of the paper:
+
+- More kernels: Matérn, rational quadratic, periodic, linear, and sums and products of kernels.
+- A GP prior on the latent space for sequence data.
+- Likelihoods for data that is not Gaussian: counts, binary values, proportions, and noise with heavy tails.
+
+The first and the third extension use models with stochastic variational inference (SVI). The second extension works
+with all models.
+
 ## Contents
 
 - [Installation](#installation)
@@ -102,6 +111,104 @@ print(restarts.seed, restarts.objectives)  # The seed of that model, and the fin
 
 `fit_restarts` keeps only the best model so far. Thus, not more than two models use memory at the same time.
 
+A result with one group is usually a local optimum. In a test on synthetic data with two or four groups, 24 of 139 runs
+stopped with one group. For each of these 24 runs, a different run with more groups had a lower objective. Thus, compare
+the objectives of restarts before you use such a result. If the run with one group has the lowest objective, the data
+does not have sufficient evidence for more groups.
+
+If many seeds stop with one group, add `warm_up=400` for 1500 iterations. The first 400 steps then do not change the
+group assignments. Do not use a short warm-up: in the tests, it made the result worse.
+[docs/future-work.md][future-work] gives ideas for a better method.
+
+### Sequence data
+
+For sequence data, put a Gaussian process (GP) prior on the latent space. Each latent dimension is then a smooth
+function of the time. Give the time of each row of the data:
+
+```python
+from dp_gp_lvm import ARDMatern32Kernel, GPPrior
+
+times = np.arange(y.shape[0])  # The time of each row of y.
+prior = GPPrior(times, ARDMatern32Kernel)
+model = DPGPLVM(y, num_latent_dims=10, num_inducing_points=25, truncation_level=8, latent_prior=prior, seed=0)
+fit(model, iterations=1500, learning_rate=0.05)
+
+forecast = model.predict_from_inputs(times[-1] + np.arange(1, 11))  # The next 10 time steps.
+mean, variance = forecast.mean, forecast.variance  # Each has the shape (10, D).
+```
+
+`predict_from_inputs` needs no test data. It interpolates or forecasts the sequence. To predict missing dimensions
+of test rows, give their times: `model.predict_missing_data(y_new[:, :Do], test_inputs=new_times)`. For more than
+one sequence, give `sequence_ids` to `GPPrior`. Sequences are then independent in the prior.
+
+For cyclic motion, for example a walk, use a kernel with a periodic part:
+`GPPrior(times, SumKernel.of(ARDRBFKernel, ARDPeriodicKernel))`. The model learns the period.
+
+### Other kernels and other data types
+
+The lower bound of the paper has a closed form only for the RBF kernel and Gaussian noise. The SVI models do not
+have these two conditions. They keep the distribution of the inducing variables as parameters, and they use samples
+of the latent points. [docs/svi-bound.md][svi-bound] gives the lower bound and its relation to the bound of
+the paper.
+
+`SVIDPGPLVM`, `SVIBayesianGPLVM`, and `SVIMRD` take the arguments of `DPGPLVM`, `BayesianGPLVM`, and `MRD`. They also
+take a kernel family and a likelihood:
+
+```python
+from dp_gp_lvm import SVIDPGPLVM, ARDMatern52Kernel, PoissonLikelihood
+
+counts = np.load("my_counts.npy")  # Counts, with the shape (N, D). Do not standardise them.
+model = SVIDPGPLVM(
+    counts,
+    num_latent_dims=10,
+    num_inducing_points=25,
+    truncation_level=8,
+    kernel=ARDMatern52Kernel,
+    likelihood=PoissonLikelihood(),
+    seed=0,
+)
+history = fit(model, iterations=2000, learning_rate=0.05)  # Adam, then L-BFGS, as for the other models.
+
+groups = model.assignments.argmax(dim=-1)  # The DP group of each observed dimension.
+objective = model.evaluate()  # A deterministic estimate of the objective, with many samples.
+```
+
+| Kernel family | Functions |
+|---|---|
+| `ARDRBFKernel` | Very smooth. |
+| `ARDMatern52Kernel`, `ARDMatern32Kernel`, `ARDMatern12Kernel` | Differentiable two times, one time, or not at all. |
+| `ARDRationalQuadraticKernel` | A mixture of RBF kernels with different length scales. |
+| `ARDPeriodicKernel` | Periodic in each latent dimension. |
+| `ARDLinearKernel` | Linear. |
+| `SumKernel.of(...)`, `ProductKernel.of(...)` | Sums and products, for example `SumKernel.of(ARDRBFKernel, ARDLinearKernel)`. |
+
+Each kernel has ARD weights. A weight of zero removes that latent dimension from the kernel, so the DP groups the
+observed dimensions as in the paper.
+
+| Likelihood | Data |
+|---|---|
+| `GaussianLikelihood()` | Real values. Standardise each column. This is the default. |
+| `StudentTLikelihood()`, `LaplaceLikelihood()` | Real values with outliers. Standardise each column. |
+| `PoissonLikelihood()` | Counts. |
+| `BernoulliLikelihood()` | Binary values, 0 or 1. |
+| `BetaLikelihood()` | Proportions between 0 and 1, for example pixel intensities. |
+| `MixedLikelihood(likelihoods, columns)` | A different likelihood for each group of columns. |
+
+Other properties of the SVI models:
+
+- A `NaN` in the data is a missing value, in the training data and in the test data.
+- The models keep the samples of the latent points (`sampling="fixed"`). The objective is then deterministic, so
+  the default optimiser `"adam-lbfgs"` works. `num_samples` sets the number of samples. The optimiser fits these
+  samples, so the last value of the training history is too good. Use `evaluate()` to report the objective.
+- `sampling="fresh"` draws new samples in each step, and `batch_size=` uses a mini-batch of the rows. `fit` then
+  uses Adam. Use these settings for large data. Adam needs many more steps than L-BFGS.
+- `fit_restarts` selects the restart with the lowest `evaluate()` value.
+- `predict_missing_data` takes the first `Do` columns of the test rows, as the other models. It also takes all `D`
+  columns with `NaN` for each missing value. `predictive_log_density` gives a score for held-out values.
+
+A count or a binary value has less information than a real value. Thus, the SVI models need more data to find the
+groups from such data. `CHANGELOG.md` gives the measured limits.
+
 ## Models
 
 | Name | Description | Reference |
@@ -111,6 +218,13 @@ print(restarts.seed, restarts.objectives)  # The seed of that model, and the fin
 | `MRD` | Manifold Relevance Determination. Each known view has its own kernel. | Damianou et al. (2012) |
 | `DirichletProcess` | A truncated stick-breaking DP with a variational posterior. | Blei and Jordan (2005) |
 | `ARDRBFKernel` | An RBF kernel with ARD weights and its psi statistics. | Supplemental section C |
+| `ARDMatern12Kernel`, `ARDMatern32Kernel`, `ARDMatern52Kernel` | Matérn kernels with ARD weights. | Rasmussen and Williams (2006) |
+| `ARDRationalQuadraticKernel`, `ARDPeriodicKernel`, `ARDLinearKernel` | More kernels with ARD weights. | Rasmussen and Williams (2006) |
+| `SumKernel`, `ProductKernel` | The sum and the product of kernels. | - |
+| `GPPrior` | A GP prior on the latent space for sequence data. The default is `StandardNormalPrior`. | Damianou et al. (2016), section 3.3.2 |
+| `SVIDPGPLVM`, `SVIBayesianGPLVM`, `SVIMRD` | The three models with stochastic variational inference. They take each kernel and each likelihood. | Lalchand et al. (2022) |
+| `GaussianLikelihood`, `StudentTLikelihood`, `LaplaceLikelihood` | Likelihoods for real values. | - |
+| `PoissonLikelihood`, `BernoulliLikelihood`, `BetaLikelihood`, `MixedLikelihood` | Likelihoods for counts, binary values, proportions, and data with more than one type. | - |
 | `fit` | The training loop. It does Adam steps, then L-BFGS steps. | - |
 | `fit_restarts` | Trains one model for each seed and keeps the model with the lowest final objective. | - |
 
@@ -118,6 +232,7 @@ Each model has these prediction methods:
 
 - `predict_new_latent_variables(y_test)` fits q(X\*) for fully observed test data.
 - `predict_missing_data(y_observed)` fits q(X\*) for partly observed test data and predicts the other dimensions.
+- `predict_from_inputs(test_inputs)` predicts all dimensions at new inputs of a `GPPrior`, without test data.
 
 All models are `torch.nn.Module` objects. Use `state_dict()` and `load_state_dict()` to save and load them.
 
@@ -138,6 +253,7 @@ hyperparameters. Each command shows its options with `--help`.
 | `uv run python -m experiments.frey_faces --variant split` | Missing half faces: MRD and DP-GP-LVM | `data/frey_faces` |
 | `uv run python -m experiments.colposcopy` | Structure of colposcopy assessments | `data/colposcopy` |
 | `uv run python -m experiments.skin_cancer --labels 0 1` | Multi-view skin cancer images | `data/skin_cancer_mnist` |
+| `uv run python -m experiments.cmu_dynamics` | Interpolation and forecast of a walk with the time prior | `data/cmu_mocap` |
 
 Each experiment writes its results to `results/<experiment>/`. Each result has an `.npz` file, a `.json` file with
 the settings, and PDF plots. If a result exists, the experiment does not run it again. To run it again, add `--force`.
@@ -163,12 +279,43 @@ uv run python -m experiments.synthetic --variant two-func --restarts 5 --model-s
 `train_opt_time` is the total training time of all restarts, in seconds. `train_history` is the objective history of
 the best model.
 
+Each experiment also takes the options of the extensions:
+
+| Option | Values | Effect |
+|---|---|---|
+| `--inference` | `collapsed` (default), `svi` | `svi` uses the SVI model for each model of the experiment. |
+| `--kernel` | `rbf` (default), `matern52`, `matern32`, `matern12`, `rational-quadratic`, `periodic`, `linear`, `rbf+linear`, `rbf+periodic` | The kernel on the latent space. Kernels other than `rbf` need `--inference svi`. |
+| `--likelihood` | `gaussian` (default), `student-t`, `laplace`, `poisson`, `bernoulli`, `beta` | The likelihood. Likelihoods other than `gaussian` need `--inference svi`. The experiment does not standardise the data for `poisson`, `bernoulli`, and `beta`. |
+| `--latent-prior` | `standard` (default), `time` | `time` puts a GP prior on the latent space. The row number is the time. `--time-kernel` sets its kernel. |
+| `--sampling`, `--samples`, `--batch-size` | - | The samples and the mini-batches of the SVI models. |
+| `--warm-up` | 0 (default) | The number of steps at the start that do not change the group assignments. |
+
+A run with options that are not the defaults writes to a directory with the name of the options, for example
+`results/synthetic/svi-matern52/`. Thus, it does not replace the results of the paper settings. These commands are
+examples:
+
+```bash
+uv run python -m experiments.synthetic --variant two-func --inference svi --kernel matern52 --restarts 3
+```
+
+```bash
+uv run python -m experiments.synthetic --inference svi --observation poisson --likelihood poisson --restarts 3
+```
+
+```bash
+uv run python -m experiments.frey_faces --variant split --inference svi --likelihood beta
+```
+
+`--observation` of `experiments.synthetic` makes counts or binary values from the latent functions of the synthetic
+data.
+
 The PoseTrack (paper Fig. 4 and Table 1) and horse (paper Fig. 5) experiments are not available. Their data is not
 in this repository. `data/README.md` gives the source and the licence of each data set.
 
 ## Numerical notes
 
-- The models use float64 by default. The Cholesky factors need double precision.
+- The models use float64 by default. The Cholesky factors need double precision. With float32, a `GPPrior` and an
+  `ARDLinearKernel` with more inducing points than latent dimensions fail.
 - Use the CPU or a CUDA GPU. Apple MPS does not support float64.
 - The Psi-2 statistic uses memory in proportion to `B x N x M²`. `B` is the size of the kernel batch. For DP-GP-LVM,
   `B` is `D`, or `T` with `expectation="mixture"`. For the Bayesian GP-LVM and for each view of MRD, `B` is 1.
@@ -183,7 +330,22 @@ in this repository. `data/README.md` gives the source and the licence of each da
   | `skin_cancer`, seven conditions  | 65 | 448 | 35 | 15 | 22.0 GB     | 0.96 GB      |
 
   If the memory is not sufficient, use a smaller `--inducing-points` value.
-- The default optimiser of `fit`, `fit_restarts`, and the prediction methods is `optimiser="adam-lbfgs"`.
+- An SVI model makes a tensor with the size `K x M x S x n` for each evaluation of the objective. `K` is the number
+  of kernels: `D` for `SVIDPGPLVM`, 1 for `SVIBayesianGPLVM`, and 1 for each view of `SVIMRD`. `S` is `num_samples`
+  and `n` is the number of rows, or `batch_size`. If the memory is not sufficient, use a smaller `num_samples` or a
+  `batch_size`.
+- For the exact expectation over q(X), the lower bound of an SVI model is never above the lower bound of the
+  collapsed model with the same parameters. A sample estimate can be above it. After training with fixed samples, it
+  usually is, because the optimiser fits the samples. For the RBF kernel and Gaussian noise, the two bounds agree if
+  q(U) is optimal. Use the collapsed models for this combination, and the SVI models for the others.
+- The training history of an SVI model with fixed samples is too good. With the default of 8 samples, the difference
+  was 0.04 to 0.13 nats for each observed value in 6 tests. To report a model or to compare models, use
+  `evaluate()`, which uses other samples. [docs/svi-bound.md][svi-bound] gives the measured values.
+- A `GPPrior` adds a cost of `O(Q N³)` to each evaluation, for `N` rows.
+- The default optimiser of `fit`, `fit_restarts`, and the prediction methods is `optimiser="adam-lbfgs"`. For an SVI
+  model with `sampling="fresh"`, the default of `fit` and `fit_restarts` is `optimiser="adam"`.
+- On the two-function synthetic data, an SVI model with fixed samples and `"adam-lbfgs"` gets a much lower objective
+  in 1500 steps than the same model with new samples and Adam. `CHANGELOG.md` gives the values.
   `torch.optim.Adam` does the first fifth of the steps. Then `torch.optim.LBFGS` with a strong Wolfe line search does
   the other steps. L-BFGS stops when the objective converges, so the history can be shorter than `iterations`.
   `learning_rate` is the Adam learning rate. L-BFGS alone can stop on a plateau near the initial values, so the Adam
@@ -250,6 +412,7 @@ experiments/      The experiments of the paper and the thesis.
 data/             The data sets of the experiments.
 tests/            The tests and the legacy golden values.
 scripts/          The golden-value generator and the CI scripts.
+docs/             The review of the legacy behaviours, the derivation of the SVI lower bound, and the future work.
 ```
 
 ## Changes from the legacy version
@@ -301,6 +464,8 @@ The code has the [MIT license][license]. The data sets have their own licences. 
 [citation]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/CITATION.cff
 [contributing]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/CONTRIBUTING.md
 [data-readme]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/data/README.md
+[future-work]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/future-work.md
 [legacy-quirks]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/legacy-quirks.md
 [license]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/LICENSE
 [first-port]: https://github.com/AndrewRLawrence/dp-gp-lvm/pull/3
+[svi-bound]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/svi-bound.md

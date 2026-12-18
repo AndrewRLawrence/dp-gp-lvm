@@ -1,30 +1,21 @@
-r"""The exponentiated quadratic (RBF) kernel with ARD weights and its psi statistics.
-
-The kernel is batched. Each of the ``B`` batch entries has its own hyperparameters:
-
-.. math::
-
-    k_b(x_i, x_j) = \sigma_b^2 \exp\Big(-\tfrac{1}{2} \sum_q \gamma_{b,q} (x_{i,q} - x_{j,q})^2\Big)
-
-The psi statistics are the expectations of the kernel under a factorised Gaussian q(X).
-Section C of the supplemental material of the ICML 2019 paper gives the formulas.
-"""
+"""The exponentiated quadratic (RBF) kernel with its psi statistics."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import override
 
 import torch
 
-from dp_gp_lvm._numerics import JITTER, batch_eye, transpose
-from dp_gp_lvm.distributions import log_normal_log_pdf
+from dp_gp_lvm._numerics import JITTER, transpose
+from dp_gp_lvm.kernels._base import ElementaryKernel, _add_jitter
 
 
 @dataclass(frozen=True, eq=False)
-class ARDRBFKernel:
+class ARDRBFKernel(ElementaryKernel):
     """A batch of RBF kernels with ARD weights.
 
-    The kernel holds tensors, not parameters. The models make a new kernel for each objective evaluation.
+    This kernel has psi statistics, so the models with the collapsed lower bound can use it.
 
     Parameters
     ----------
@@ -32,99 +23,33 @@ class ARDRBFKernel:
         The ARD weights (inverse squared length scales), with the shape ``(B, Q)``.
     signal_variance : torch.Tensor
         The signal variance, with the shape ``(B, 1)``.
-    noise_precision : torch.Tensor
-        The precision of the Gaussian noise, with the shape ``(B, 1)``.
     """
 
     ard_weights: torch.Tensor
     signal_variance: torch.Tensor
-    noise_precision: torch.Tensor
 
-    @property
-    def batch_size(self) -> int:
-        """The number of kernels in the batch (``B``)."""
-        return self.ard_weights.shape[0]
+    @classmethod
+    @override
+    def hyperparameter_shapes(cls, num_input_dims: int) -> dict[str, tuple[int, ...]]:
+        return {"ard_weights": (num_input_dims,), "signal_variance": (1,)}
 
-    @property
-    def prior_log_likelihood(self) -> torch.Tensor:
-        """The sum of the standard log-normal log densities of all hyperparameters."""
-        terms = [
-            log_normal_log_pdf(self.ard_weights).sum(),
-            log_normal_log_pdf(self.signal_variance).sum(),
-            log_normal_log_pdf(self.noise_precision).sum(),
-        ]
-        return torch.stack(terms).sum()
-
+    @override
     def covariance_matrix(
-        self,
-        input_0: torch.Tensor,
-        input_1: torch.Tensor | None = None,
-        *,
-        include_noise: bool = False,
-        include_jitter: bool = False,
+        self, input_0: torch.Tensor, input_1: torch.Tensor | None = None, *, include_jitter: bool = False
     ) -> torch.Tensor:
-        """Return the covariance matrix between two sets of inputs.
-
-        Parameters
-        ----------
-        input_0 : torch.Tensor
-            The first inputs, with the shape ``(N0, Q)``.
-        input_1 : torch.Tensor, optional
-            The second inputs, with the shape ``(N1, Q)``. If you do not give them, the kernel uses ``input_0``.
-        include_noise : bool, default False
-            If true, add the noise variance to the diagonal. This applies only when ``input_1`` is not given.
-        include_jitter : bool, default False
-            If true, add a small jitter to the diagonal. This applies only when ``input_1`` is not given.
-
-        Returns
-        -------
-        torch.Tensor
-            The covariance matrices, with the shape ``(B, N0, N1)``.
-        """
         sqrt_gamma = torch.sqrt(self.ard_weights.unsqueeze(1))
         x_gamma = sqrt_gamma * input_0.unsqueeze(0)
         z_gamma = x_gamma if input_1 is None else sqrt_gamma * input_1.unsqueeze(0)
         xx = -0.5 * (x_gamma**2).sum(dim=-1, keepdim=True)
         zz = xx if input_1 is None else -0.5 * (z_gamma**2).sum(dim=-1, keepdim=True)
         k = self.signal_variance.unsqueeze(-1) * torch.exp(xx + transpose(zz) + x_gamma @ transpose(z_gamma))
-        if input_1 is None:
-            eye = batch_eye(k.shape[1], k.shape[0], k)
-            if include_noise:
-                k = k + torch.reciprocal(self.noise_precision.unsqueeze(-1)) * eye
-            if include_jitter:
-                k = k + JITTER * eye
-        return k
+        return _add_jitter(k) if input_1 is None and include_jitter else k
 
-    def covariance_diag(
-        self,
-        input_0: torch.Tensor,
-        *,
-        include_noise: bool = False,
-        include_jitter: bool = False,
-    ) -> torch.Tensor:
-        """Return the diagonal of the covariance matrix of one set of inputs.
-
-        Parameters
-        ----------
-        input_0 : torch.Tensor
-            The inputs, with the shape ``(N, Q)``.
-        include_noise : bool, default False
-            If true, add the noise variance.
-        include_jitter : bool, default False
-            If true, add a small jitter.
-
-        Returns
-        -------
-        torch.Tensor
-            The diagonals, with the shape ``(B, N)``.
-        """
+    @override
+    def covariance_diag(self, input_0: torch.Tensor, *, include_jitter: bool = False) -> torch.Tensor:
         ones = torch.ones((1, input_0.shape[0]), dtype=input_0.dtype, device=input_0.device)
         k = self.signal_variance * ones
-        if include_noise:
-            k = k + torch.reciprocal(self.noise_precision)
-        if include_jitter:
-            k = k + JITTER
-        return k
+        return k + JITTER if include_jitter else k
 
     def psi_0(
         self, inducing_input: torch.Tensor, latent_mean: torch.Tensor, latent_variance: torch.Tensor

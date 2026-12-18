@@ -303,7 +303,7 @@ def test_release_notes_of_a_missing_version(
     assert "no section for 0.9.0" in capsys.readouterr().err
 
 
-PACKAGE_FILES = ["__init__.py", "kernels.py", "py.typed"]
+PACKAGE_FILES = ["__init__.py", "likelihoods.py", "kernels/__init__.py", "kernels/_rbf.py", "py.typed"]
 
 
 def make_dist(
@@ -362,6 +362,8 @@ def test_check_dist_accepts_the_package(
     assert release.main(["check-dist", str(dist), "--version", "1.2.1.dev7"]) == 0
     printed = capsys.readouterr().out.splitlines()
     assert "dp_gp_lvm/__init__.py" in printed
+    assert "dp_gp_lvm/kernels/_rbf.py" in printed
+    assert "dp_gp_lvm-1.2.1.dev7/src/dp_gp_lvm/kernels/_rbf.py" in printed
     assert "dp_gp_lvm-1.2.1.dev7/src/dp_gp_lvm/py.typed" in printed
 
 
@@ -375,6 +377,8 @@ def test_check_dist_of_the_real_build(release: ModuleType, tmp_path: Path) -> No
     [
         ({"wheel_extra": ("data/frey_faces/frey.npy",)}, "The wheel contains files that must not be in it: data/"),
         ({"wheel_extra": ("dp_gp_lvm/notes.txt",)}, "The wheel contains files that must not be in it"),
+        ({"wheel_extra": ("dp_gp_lvm/kernels/notes.txt",)}, "The wheel contains files that must not be in it"),
+        ({"sdist_extra": ("src/dp_gp_lvm/kernels/data.npy",)}, "The sdist contains files that must not be in it"),
         ({"sdist_extra": ("tests/test_models.py",)}, "The sdist contains files that must not be in it"),
         ({"sdist_extra": ("data/README.md",)}, "The sdist contains files that must not be in it"),
         ({"drop": ("dp_gp_lvm/py.typed",)}, "The wheel does not contain these files: dp_gp_lvm/py.typed"),

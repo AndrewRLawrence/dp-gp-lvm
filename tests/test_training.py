@@ -11,7 +11,7 @@ import torch
 from synthetic import smooth_data, two_group_data
 
 from dp_gp_lvm import DPGPLVM, BayesianGPLVM, DirichletProcess, fit, fit_restarts
-from dp_gp_lvm.optim import ADAM_FRACTION, STOP_STEPS, LegacyAdam, make_optimiser, minimise
+from dp_gp_lvm.optim import ADAM_FRACTION, STOP_STEPS, LegacyAdam, OptimiserName, make_optimiser, minimise
 
 
 def test_fit_reduces_the_objective(rng: np.random.Generator) -> None:
@@ -28,6 +28,51 @@ def test_fit_trains_a_dirichlet_process(rng: np.random.Generator) -> None:
     dp = DirichletProcess(6, 3, rng=rng)
     history = fit(dp, 20, learning_rate=0.1, optimiser="legacy")
     assert history[-1] < history[0]
+
+
+@pytest.mark.parametrize("optimiser", ["adam-lbfgs", "adam", "legacy"])
+def test_warm_up_holds_the_dirichlet_process(optimiser: OptimiserName, rng: np.random.Generator) -> None:
+    y = rng.standard_normal((10, 4))
+    model = DPGPLVM(y, 2, 4, 3, seed=0)
+    before = {name: p.detach().clone() for name, p in model.named_parameters()}
+    changed: list[set[str]] = []
+    steps: list[int] = []
+
+    def callback(step: int, value: float) -> None:
+        # The loop calls this function after the update of the step.
+        steps.append(step)
+        changed.append({name for name, p in model.named_parameters() if not torch.equal(p, before[name])})
+
+    history = fit(model, 12, 0.05, optimiser=optimiser, warm_up=5, callback=callback)
+    assert steps == list(range(len(history)))
+    held = {name for name in before if name.startswith("dp.")}
+    assert len(held) > 0
+    assert all(names == set(before) - held for names in changed[:5])
+    assert all(names == set(before) for names in changed[5:])
+    assert all(p.requires_grad for p in model.parameters())
+
+
+def test_warm_up_does_not_calculate_the_gradients_of_the_dirichlet_process(rng: np.random.Generator) -> None:
+    model = DPGPLVM(rng.standard_normal((10, 4)), 2, 4, 3, seed=0)
+    model.dp.q_alpha_w1_raw.requires_grad_(False)  # The warm-up must not change this choice of the user.
+    flags = [p.requires_grad for p in model.dp.parameters()]
+    assert flags.count(False) == 1
+    fit(model, 4, 0.05, optimiser="adam", warm_up=4)
+    assert all(p.grad is None for p in model.dp.parameters())
+    assert [p.requires_grad for p in model.dp.parameters()] == flags
+    assert any(p.grad is not None for p in model.parameters())
+
+
+def test_warm_up_changes_nothing_without_a_dirichlet_process(rng: np.random.Generator) -> None:
+    y = rng.standard_normal((10, 3))
+    histories = [fit(BayesianGPLVM(y, 2, 4, seed=0), 6, 0.05, warm_up=warm_up) for warm_up in (0, 3)]
+    assert histories[0] == histories[1]
+
+
+@pytest.mark.parametrize("warm_up", [-1, 7])
+def test_warm_up_must_be_a_part_of_the_iterations(warm_up: int, rng: np.random.Generator) -> None:
+    with pytest.raises(ValueError, match="0 to 6 steps"):
+        fit(BayesianGPLVM(rng.standard_normal((10, 3)), 2, 4, seed=0), 6, warm_up=warm_up)
 
 
 def test_fit_skips_frozen_parameters(rng: np.random.Generator) -> None:
@@ -105,6 +150,23 @@ def test_minimise_finds_the_rosenbrock_minimum() -> None:
     torch.testing.assert_close(x.detach(), torch.ones(2, dtype=torch.float64), rtol=0.0, atol=1e-6)
     assert len(history) < 1000
     assert calls == list(range(len(history)))
+
+
+def test_minimise_can_hold_parameters_in_the_adam_steps() -> None:
+    first, second = (torch.ones(2, dtype=torch.float64, requires_grad=True) for _ in range(2))
+    values: list[torch.Tensor] = []
+    minimise(
+        lambda: (first**2).sum() + (second**2).sum(),
+        [first, second],
+        50,
+        0.05,
+        adam_parameters=[first],
+        callback=lambda step, _: values.append(second.detach().clone()),
+    )
+    adam_steps = round(ADAM_FRACTION * 50)
+    assert all(torch.equal(value, torch.ones(2, dtype=torch.float64)) for value in values[:adam_steps])
+    torch.testing.assert_close(second, torch.zeros(2, dtype=torch.float64), atol=1e-6, rtol=0.0)
+    torch.testing.assert_close(first, torch.zeros(2, dtype=torch.float64), atol=1e-6, rtol=0.0)
 
 
 def test_minimise_stops_when_the_objective_does_not_change() -> None:

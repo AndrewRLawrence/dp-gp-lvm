@@ -188,8 +188,9 @@ def check_members(kind: str, members: list[str], allowed: re.Pattern[str], requi
 def check_wheel(path: Path, version: str) -> list[str]:
     """Check the files and the version of the wheel, and return its file names."""
     info = f"{PACKAGE}-{version}.dist-info"
+    # The package has subpackages, for example dp_gp_lvm/kernels. Only Python files and py.typed are allowed.
     allowed = re.compile(
-        rf"{PACKAGE}/\w+\.py|{PACKAGE}/py\.typed|{re.escape(info)}/(METADATA|WHEEL|RECORD|licenses/LICENSE)"
+        rf"{PACKAGE}/(\w+/)*\w+\.py|{PACKAGE}/py\.typed|{re.escape(info)}/(METADATA|WHEEL|RECORD|licenses/LICENSE)"
     )
     with zipfile.ZipFile(path) as wheel:
         members = [name for name in wheel.namelist() if not name.endswith("/")]
@@ -206,7 +207,7 @@ def check_sdist(path: Path, version: str) -> list[str]:
     prefix = f"{PACKAGE}-{version}/"
     allowed = re.compile(
         rf"{re.escape(prefix)}(PKG-INFO|pyproject\.toml|pyproject\.toml\.orig|README\.md|LICENSE"
-        rf"|src/{PACKAGE}/\w+\.py|src/{PACKAGE}/py\.typed)"
+        rf"|src/{PACKAGE}/(\w+/)*\w+\.py|src/{PACKAGE}/py\.typed)"
     )
     with tarfile.open(path, "r:gz") as sdist:
         entries = sdist.getmembers()
