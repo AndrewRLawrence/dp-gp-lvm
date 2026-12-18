@@ -29,7 +29,9 @@ from dp_gp_lvm import (
     fit,
     fit_restarts,
 )
-from dp_gp_lvm._svi_bound import (
+from dp_gp_lvm.svi import EVALUATION_SAMPLES
+from dp_gp_lvm.svi._base import log_normal_prior, raw_parameters
+from dp_gp_lvm.svi._bound import (
     function_moments,
     initial_tril_raw,
     lower_triangular,
@@ -37,7 +39,6 @@ from dp_gp_lvm._svi_bound import (
     sample_points,
     whitened_kl,
 )
-from dp_gp_lvm.svi import EVALUATION_SAMPLES, log_normal_prior, raw_parameters
 
 N, D, M, Q = 14, 4, 5, 2
 

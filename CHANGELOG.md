@@ -188,7 +188,7 @@ This file records the notable changes of each version. The format follows
   - For an RBF kernel and Gaussian noise, the bound with the best q(U) is the collapsed bound of `BayesianGPLVM`.
     The tests use this fact.
   - `dp_gp_lvm.svi.SVIModel` is the base class. A new SVI model gives `function_moments`, `prior_terms`, and
-    `likelihood_hyperparameters`. `set_inducing_distribution` sets q(U). `dp_gp_lvm._svi_bound` has the shared
+    `likelihood_hyperparameters`. `set_inducing_distribution` sets q(U). `dp_gp_lvm.svi._bound` has the shared
     steps of the bound.
 - Likelihoods for data that is not Gaussian, in `dp_gp_lvm.likelihoods`. A likelihood gives `p(y | f)` for each
   observed value and its function value. The SVI models use them.

@@ -22,7 +22,8 @@ from dp_gp_lvm import (
     SumKernel,
 )
 from dp_gp_lvm._numerics import JITTER
-from dp_gp_lvm.kernels import ElementaryKernel, Kernel, KernelCombination, _safe_sqrt
+from dp_gp_lvm.kernels import ElementaryKernel, Kernel, KernelCombination
+from dp_gp_lvm.kernels._base import _safe_sqrt
 
 N, N1, Q, B = 7, 4, 3, 2
 

@@ -75,7 +75,7 @@ Gaussian marginal:
 q(f_d | x) = N(aᵀ m_d,  k_d(x, x) − aᵀ a + aᵀ S_d a),      a = L_d⁻¹ k_d(X_u, x).
 ```
 
-`dp_gp_lvm._svi_bound.function_moments` computes these moments for all dimensions and all points.
+`dp_gp_lvm.svi._bound.function_moments` computes these moments for all dimensions and all points.
 
 **The expectation over `f`.** `Likelihood.expected_log_prob` gives `E_{q(f)}[log p(y | f)]`. The Gaussian, Laplace,
 and Poisson likelihoods have closed forms. The other likelihoods use a Gauss-Hermite quadrature with 20 points.

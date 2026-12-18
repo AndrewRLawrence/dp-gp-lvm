@@ -26,8 +26,8 @@ from dp_gp_lvm import (
     fit,
     fit_restarts,
 )
-from dp_gp_lvm._svi_bound import whitened_kl
 from dp_gp_lvm.svi import SVIModel
+from dp_gp_lvm.svi._bound import whitened_kl
 
 N, D, M, Q, T = 14, 4, 5, 2, 3
 
