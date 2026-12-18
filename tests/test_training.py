@@ -52,6 +52,17 @@ def test_warm_up_holds_the_dirichlet_process(optimiser: OptimiserName, rng: np.r
     assert all(p.requires_grad for p in model.parameters())
 
 
+def test_warm_up_does_not_calculate_the_gradients_of_the_dirichlet_process(rng: np.random.Generator) -> None:
+    model = DPGPLVM(rng.standard_normal((10, 4)), 2, 4, 3, seed=0)
+    model.dp.q_alpha_w1_raw.requires_grad_(False)  # The warm-up must not change this choice of the user.
+    flags = [p.requires_grad for p in model.dp.parameters()]
+    assert flags.count(False) == 1
+    fit(model, 4, 0.05, optimiser="adam", warm_up=4)
+    assert all(p.grad is None for p in model.dp.parameters())
+    assert [p.requires_grad for p in model.dp.parameters()] == flags
+    assert any(p.grad is not None for p in model.parameters())
+
+
 def test_warm_up_changes_nothing_without_a_dirichlet_process(rng: np.random.Generator) -> None:
     y = rng.standard_normal((10, 3))
     histories = [fit(BayesianGPLVM(y, 2, 4, seed=0), 6, 0.05, warm_up=warm_up) for warm_up in (0, 3)]

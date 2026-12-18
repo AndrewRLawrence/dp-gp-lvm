@@ -10,6 +10,7 @@ A ``NaN`` in the observed data is a missing value. Its term in each result is ze
 from __future__ import annotations
 
 import math
+import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 
@@ -800,6 +801,13 @@ class BetaLikelihood(Likelihood):
 
     The mean is :math:`\mu = 1 / (1 + e^{-f})`. The hyperparameter is the concentration :math:`s`. A large
     concentration gives a small variance. The observed values are proportions, for example pixel intensities.
+
+    The density of a beta distribution is not finite at 0 and at 1. The class moves each observed value into the
+    interval from :data:`UNIT_INTERVAL_MARGIN` to ``1 - UNIT_INTERVAL_MARGIN``. For a value of exactly 0 or 1, the
+    log density then depends on this margin, and so do the lower bound and the concentration that the model learns.
+    If the data has such values, move all values into the open interval first, for example with
+    ``(y * (n - 1) + 0.5) / n`` for ``n`` rows (Smithson and Verkuilen, 2006). A model gives a warning if the
+    training data has a value of exactly 0 or 1.
     """
 
     fill_value = 0.5
@@ -884,7 +892,7 @@ class BetaLikelihood(Likelihood):
         return mean * (1.0 - mean) / (1.0 + hyperparameters["concentration"])
 
     def to_real_line(self, y: np.ndarray) -> np.ndarray:
-        """Return the logit of the observed values.
+        """Return the logit of the observed values. Give a warning if a value is exactly 0 or 1.
 
         Parameters
         ----------
@@ -896,6 +904,14 @@ class BetaLikelihood(Likelihood):
         numpy.ndarray
             The mapped data, with the shape ``(N, D)``.
         """
+        if np.any((y == 0.0) | (y == 1.0)):
+            msg = (
+                "The data has values of exactly 0 or 1. The beta likelihood moves them to "
+                f"{UNIT_INTERVAL_MARGIN:g} and 1 - {UNIT_INTERVAL_MARGIN:g}, and the lower bound depends on this "
+                "margin. Move the data into the open interval first, for example with (y * (n - 1) + 0.5) / n for "
+                "n rows."
+            )
+            warnings.warn(msg, UserWarning, stacklevel=2)
         return _logit(np.clip(y, 1.0e-3, 1.0 - 1.0e-3))
 
     def initial_bias(self, y: np.ndarray) -> np.ndarray:

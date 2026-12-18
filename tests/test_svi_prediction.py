@@ -18,8 +18,10 @@ from dp_gp_lvm import (
     SVIBayesianGPLVM,
     fit,
 )
+from dp_gp_lvm.distributions import kl_standard_normal
 from dp_gp_lvm.gplvm import _view_moments
 from dp_gp_lvm.prediction import InputPrediction, MissingDataBound, ViewsInputPrediction, ViewsMissingDataBound
+from dp_gp_lvm.svi import TEST_FIT_SAMPLES, SVIModel
 
 # The data must be large enough for a latent space. With 16 points and 5 dimensions, the best lower bound of each
 # model, also of the collapsed model, is a model without latent structure.
@@ -166,6 +168,120 @@ class TestMissingData:
         # A row without a value in common with the training data starts at the first training point.
         empty = torch.full((1, D), np.nan, dtype=torch.float64)
         assert float((trained.initial_test_free_mean(empty) - trained.latent_mean.detach()[:1]).abs().max()) < 0.1
+
+
+NEW_SAMPLES = 1024
+
+
+def new_samples(model: SVIModel, num_points: int, seed: int) -> torch.Tensor:
+    """Return standard normal samples that the model does not use, with the shape ``(1024, n, Q)``."""
+    return model._standard_normal(NEW_SAMPLES, num_points, torch.Generator().manual_seed(seed))
+
+
+def sample_terms(
+    model: SVIModel, y: torch.Tensor, mean: torch.Tensor, variance: torch.Tensor, samples: torch.Tensor
+) -> torch.Tensor:
+    """Return the expected log-likelihood of some data for each sample of the latent points."""
+    with torch.no_grad():
+        return torch.stack([model.data_term(y, mean, variance, sample[None]) for sample in samples])
+
+
+def standard_error(terms: torch.Tensor) -> float:
+    """Return the standard error of the difference of a mean of 64 samples and a mean of 1024 samples."""
+    return float(terms.std() * (1.0 / 64.0 + 1.0 / NEW_SAMPLES) ** 0.5)
+
+
+class TestReportedBounds:
+    """The fit of test data must not report its lower bounds with the samples that it optimised."""
+
+    @pytest.fixture
+    def y_test(self) -> np.ndarray:
+        return smooth_data(np.random.default_rng(7), N, D)[:8]
+
+    @pytest.mark.parametrize("num_samples", [2, None])
+    def test_test_log_likelihood_agrees_with_new_samples(
+        self, trained: SVIBayesianGPLVM, y_test: np.ndarray, num_samples: int | None
+    ) -> None:
+        """With 2 fixed samples, the objective of the fit is far above the value for new samples."""
+        result = trained.predict_new_latent_variables(y_test, iterations=200, num_samples=num_samples)
+        mean, variance = result.latent_mean, result.latent_variance
+        terms = sample_terms(trained, t(y_test), mean, variance, new_samples(trained, y_test.shape[0], 4321))
+        expected = float(terms.mean() - kl_standard_normal(mean, variance))
+        assert abs(float(result.bound.test_log_likelihood) - expected) < 3.0 * standard_error(terms)
+        if num_samples == 2:
+            fitted = result.history[-1] + float(trained.kl_divergence().detach())
+            assert fitted - expected > 10.0 * standard_error(terms)
+
+    def test_lower_bound_is_the_test_log_likelihood_plus_the_training_bound(
+        self, trained: SVIBayesianGPLVM, y_test: np.ndarray
+    ) -> None:
+        """The training bound uses the samples of ``evaluate``. Thus, the two values are comparable."""
+        result = trained.predict_new_latent_variables(y_test, iterations=20)
+        with torch.no_grad():
+            training_bound = -trained.evaluate() - trained.prior_terms()
+        torch.testing.assert_close(
+            result.bound.lower_bound - result.bound.test_log_likelihood, training_bound, rtol=1e-10, atol=1e-10
+        )
+
+    def test_gp_prior_uses_the_same_training_samples_for_the_two_bounds(self, rng: np.random.Generator) -> None:
+        """A GP prior couples the points. The test points then change the term of the training data.
+
+        The test log-likelihood has the difference of two estimates of this term. With the same samples for the two
+        estimates, its error is small. With different samples, its error is the error of the term itself.
+        """
+        times = np.linspace(0.0, 3.0, N)
+        sequence = smooth_data(rng, N, D)
+        model = SVIBayesianGPLVM(sequence, Q, M, latent_prior=GPPrior(times), seed=0)
+        fit(model, 40, 0.05)
+        y_train, y_test, test_times = t(sequence), t(sequence[:N_TEST]), times[:N_TEST] + 0.03
+        result = model.predict_new_latent_variables(y_test, iterations=0, test_inputs=test_times)
+        assert result.history == []
+        with torch.no_grad():
+            latents = model.initial_test_latents(model.initial_test_free_mean(y_test))
+            joint = model.joint_latents(latents.free_mean, latents.free_variance, test_inputs=test_times)
+            assert float((joint.train_variance - model.latent_variance).abs().max()) > 1e-4
+            train_samples, test_samples = new_samples(model, N, 4321), new_samples(model, N_TEST, 8765)
+            training = sample_terms(model, y_train, model.latent_mean, model.latent_variance, train_samples)
+            change = sample_terms(model, y_train, joint.train_mean, joint.train_variance, train_samples) - training
+            terms = sample_terms(model, y_test, joint.test_mean, joint.test_variance, test_samples) + change
+            expected = float(terms.mean() - (joint.kl - model.kl_divergence()))
+            training_bound = -model.evaluate() - model.prior_terms()
+        assert abs(float(result.bound.test_log_likelihood) - expected) < 3.0 * standard_error(terms)
+        assert standard_error(training) > 3.0 * standard_error(change)
+        torch.testing.assert_close(
+            result.bound.lower_bound - result.bound.test_log_likelihood, training_bound, rtol=1e-8, atol=1e-8
+        )
+
+    def test_second_call_gives_the_same_result(self, trained: SVIBayesianGPLVM, y_test: np.ndarray) -> None:
+        """The samples and the first values have fixed seeds. The call does not use the generators of the model."""
+        torch_state = trained._generator.get_state()
+        numpy_state = trained._rng.bit_generator.state
+        first = trained.predict_missing_data(y_test[:, :5], iterations=30)
+        second = trained.predict_missing_data(y_test[:, :5], iterations=30)
+        assert first.history == second.history
+        torch.testing.assert_close(first.latent_mean, second.latent_mean, rtol=0.0, atol=0.0)
+        torch.testing.assert_close(first.bound.lower_bound, second.bound.lower_bound, rtol=0.0, atol=0.0)
+        torch.testing.assert_close(first.bound.mean, second.bound.mean, rtol=0.0, atol=0.0)
+        assert torch.equal(trained._generator.get_state(), torch_state)
+        assert trained._rng.bit_generator.state == numpy_state
+
+    def test_default_number_of_samples(
+        self, y: np.ndarray, y_test: np.ndarray, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The fit uses at least 32 samples, or the number of the model if this is larger."""
+        counts: list[int] = []
+        original = SVIModel._standard_normal
+
+        def record(model: SVIModel, num_samples: int, num_points: int, generator: torch.Generator) -> torch.Tensor:
+            counts.append(num_samples)
+            return original(model, num_samples, num_points, generator)
+
+        monkeypatch.setattr(SVIModel, "_standard_normal", record)
+        for num_samples in (4, 2 * TEST_FIT_SAMPLES):
+            model = SVIBayesianGPLVM(y, Q, M, num_samples=num_samples, seed=0)
+            counts.clear()
+            model.predict_new_latent_variables(y_test, iterations=1)
+            assert counts[0] == max(num_samples, TEST_FIT_SAMPLES)
 
 
 class TestOtherModels:

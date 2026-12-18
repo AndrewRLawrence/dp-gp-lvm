@@ -17,6 +17,7 @@ This is the bound of Lalchand, Ravuri, and Lawrence, "Generalised GPLVM with Sto
 from __future__ import annotations
 
 import math
+import warnings
 from abc import abstractmethod
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -33,6 +34,7 @@ from dp_gp_lvm._base import (
     LatentVariableModel,
     check_positive_int,
 )
+from dp_gp_lvm._init import nearest_observed_neighbour
 from dp_gp_lvm._numerics import DTYPE, ArrayInput, as_numpy, inverse_softplus, positive
 from dp_gp_lvm._svi_bound import (
     function_moments,
@@ -71,11 +73,28 @@ type Sampling = Literal["fresh", "fixed"]
 #: The default number of samples of each latent point for one evaluation of the objective.
 DEFAULT_SAMPLES = 8
 
+#: A model with fixed samples gives a warning if it has fewer samples than this. With 1 to 3 fixed samples, the
+#: optimiser fits the samples: in 6 tests, the lower bound for other samples was 0.4 to 211 nats lower for each
+#: observed value.
+MIN_FIXED_SAMPLES = 4
+
 #: The default number of samples of each latent point in :meth:`SVIModel.evaluate`.
 EVALUATION_SAMPLES = 64
 
 #: The seed of the samples in :meth:`SVIModel.evaluate`.
 EVALUATION_SEED = 20190609
+
+#: The seed of the fixed samples and of the initial values in a fit of test data. It is not the evaluation seed,
+#: because the values that the fit reports must not use the samples that the fit optimised.
+TEST_FIT_SEED = EVALUATION_SEED + 1
+
+#: The seed of the samples of the test points in the values that a fit of test data reports.
+TEST_EVALUATION_SEED = EVALUATION_SEED + 2
+
+#: The smallest default number of fixed samples of each latent point in a fit of test data. In 6 tests, the test
+#: log-likelihood of a fit with 8 samples was 9 to 282 nats lower than that of a fit with 256 samples. With 32
+#: samples, it was 1.1 to 1.8 nats lower.
+TEST_FIT_SAMPLES = 32
 
 #: The initial value of every kernel hyperparameter and every likelihood hyperparameter.
 INITIAL_HYPERPARAMETER = 1.0
@@ -154,11 +173,14 @@ class TestFit:
         The marginal variances of q(X*), with the shape ``(N*, Q)``.
     lower_bound : torch.Tensor
         The lower bound of the training data and the observed test data together, without the prior terms of the
-        hyperparameters.
+        hyperparameters. It is an estimate with :data:`EVALUATION_SAMPLES` samples that the fit did not use.
     test_log_likelihood : torch.Tensor
-        The lower bound above minus the lower bound of the training data. It approximates ``log p(Y* | Y)``.
+        The lower bound above minus the lower bound of the training data. It approximates ``log p(Y* | Y)``. The two
+        bounds use the same samples for the training points.
     history : list of float
-        The lower bound of the fit before each optimiser step.
+        The objective of the fit before each optimiser step: the terms of the lower bound that depend on q(X*), with
+        the fixed samples of the fit. The optimiser fits these samples, so the last values are too high. Do not
+        compare them with ``lower_bound``.
     """
 
     __test__ = False  # This is not a pytest test class.
@@ -195,7 +217,9 @@ class SVIModel(LatentVariableModel):
         ``sampling="fresh"``.
     sampling : {"fixed", "fresh"}, optional
         ``"fixed"`` keeps the samples, so the objective is deterministic. L-BFGS and the comparison of restarts then
-        work as for the collapsed models. With a small ``num_samples``, the optimiser can fit the fixed samples.
+        work as for the collapsed models. The optimiser fits the fixed samples, so the objective in the training
+        history is too low: use :meth:`evaluate` to report or to compare models. With fewer than 4 fixed samples,
+        the model is not useful with other samples, and the class gives a warning.
         ``"fresh"`` draws new samples for each evaluation of the objective. Use it with an Adam optimiser.
         The default is ``"fixed"``, or ``"fresh"`` with a mini-batch.
     seed : int, optional
@@ -251,6 +275,12 @@ class SVIModel(LatentVariableModel):
         if np.isnan(y_train).all(axis=0).any():
             msg = "Each observed dimension must have at least one observed value."
             raise ValueError(msg)
+        if sampling == "fixed" and num_samples < MIN_FIXED_SAMPLES:
+            msg = (
+                f"With fewer than {MIN_FIXED_SAMPLES} fixed samples, the optimiser fits the samples, and the model "
+                "is not useful with other samples. Use more samples, or sampling='fresh'."
+            )
+            warnings.warn(msg, UserWarning, stacklevel=3)
         likelihood = GaussianLikelihood() if likelihood is None else likelihood
         rng = np.random.default_rng(seed)
         super().__init__(
@@ -467,13 +497,15 @@ class SVIModel(LatentVariableModel):
             total = total + samples.shape[0] * self.expected_log_likelihood(None, samples)
         return -self._bound(total / num_samples)
 
-    def _evaluation_samples(self, num_samples: int, num_points: int) -> Iterator[torch.Tensor]:
+    def _evaluation_samples(
+        self, num_samples: int, num_points: int, seed: int = EVALUATION_SEED
+    ) -> Iterator[torch.Tensor]:
         """Yield the standard normal samples of an evaluation in chunks of not more than ``self.num_samples``.
 
         The samples are always the same. The chunks keep the memory use of an evaluation as in training.
         """
         generator = torch.Generator()
-        generator.manual_seed(EVALUATION_SEED)
+        generator.manual_seed(seed)
         remaining = num_samples
         while remaining > 0:
             size = min(self.num_samples, remaining)
@@ -555,16 +587,27 @@ class SVIModel(LatentVariableModel):
             parts.append(values.reshape(self.num_dims, samples.shape[0], num_points))
         return (torch.logsumexp(torch.cat(parts, dim=1), dim=1) - math.log(num_samples)).T
 
-    def initial_test_free_mean(self, y_test: torch.Tensor) -> torch.Tensor:
+    def initial_test_free_mean(
+        self,
+        y_test: torch.Tensor,
+        test_inputs: ArrayInput | None = None,
+        test_sequence_ids: ArrayInput | None = None,
+    ) -> torch.Tensor:
         """Return initial free means for q(X*): the latent mean of the nearest training row, plus a little noise.
 
         The distance between two rows is the mean squared difference of the values that the two rows have. With a
-        GP prior, the free means start at zero. The latent means are then the GP prediction at the test inputs.
+        GP prior, the free means of a test point in a training sequence start at zero. The latent means are then the
+        GP prediction at the test inputs. See :meth:`~dp_gp_lvm.GPPrior.initial_test_free_mean` for a sequence that
+        is not in the training data. The noise has a fixed seed, so each call gives the same values.
 
         Parameters
         ----------
         y_test : torch.Tensor
             The test data, with the shape ``(N*, D)``. ``NaN`` marks a missing value.
+        test_inputs : array_like, optional
+            The inputs of the test points. Give them only if the prior is a :class:`~dp_gp_lvm.GPPrior`.
+        test_sequence_ids : array_like, optional
+            The sequence of each test point. Give it only if the prior has more than one sequence.
 
         Returns
         -------
@@ -572,14 +615,11 @@ class SVIModel(LatentVariableModel):
             The initial free means, with the shape ``(N*, Q)``.
         """
         train, test = self.y_train.detach().cpu().numpy(), y_test.detach().cpu().numpy()
-        squared = (train[:, np.newaxis, :] - test[np.newaxis, :, :]) ** 2
-        observed = ~np.isnan(squared)
-        counts = observed.sum(axis=-1)
-        sums = np.where(observed, squared, 0.0).sum(axis=-1)
-        distances = np.where(counts > 0, sums / np.maximum(counts, 1), np.inf)
-        index = torch.as_tensor(np.argmin(distances, axis=0), device=self.x_mean.device)
-        noise = self._rng.normal(scale=INIT_NOISE_SCALE, size=(test.shape[0], self.num_latent_dims))
-        return self.latent_prior.initial_test_free_mean(self.latent_mean.detach()[index] + self._tensor(noise))
+        index = torch.as_tensor(nearest_observed_neighbour(train, test), device=self.x_mean.device)
+        rng = np.random.default_rng(TEST_FIT_SEED)
+        noise = rng.normal(scale=INIT_NOISE_SCALE, size=(test.shape[0], self.num_latent_dims))
+        mean = self.latent_mean.detach()[index] + self._tensor(noise)
+        return self.latent_prior.initial_test_free_mean(mean, test_inputs, test_sequence_ids)
 
     def _test_bound(
         self,
@@ -613,9 +653,12 @@ class SVIModel(LatentVariableModel):
         test_inputs: ArrayInput | None,
         test_sequence_ids: ArrayInput | None,
     ) -> TestFit:
-        """Fit q(X*) to test data. The model parameters do not change.
+        """Fit q(X*) to test data. The model and the state of its random generators do not change.
 
-        The fit uses fixed samples, so its objective is deterministic and ``"adam-lbfgs"`` works.
+        The fit uses fixed samples, so its objective is deterministic and ``"adam-lbfgs"`` works. The optimiser fits
+        these samples, so the objective of the fit is too high. Thus, the result has the lower bounds for
+        :data:`EVALUATION_SAMPLES` other samples, as in :meth:`evaluate`. The samples have fixed seeds, so a second
+        call with the same arguments gives the same result.
 
         Parameters
         ----------
@@ -628,7 +671,8 @@ class SVIModel(LatentVariableModel):
         optimiser : {"adam-lbfgs", "adam", "legacy"}
             The optimiser. See :func:`~dp_gp_lvm.optim.minimise`.
         num_samples : int, optional
-            The number of samples of each latent point. The default is the number of the model.
+            The number of fixed samples of each latent point in the fit. The default is the larger of the number of
+            the model and :data:`TEST_FIT_SAMPLES`.
         test_inputs : array_like, optional
             The inputs of the test points. Give them only if the prior is a :class:`~dp_gp_lvm.GPPrior`.
         test_sequence_ids : array_like, optional
@@ -642,14 +686,17 @@ class SVIModel(LatentVariableModel):
         if torch.isnan(y_test).all():
             msg = "The test data must have at least one observed value."
             raise ValueError(msg)
-        num_samples = self.num_samples if num_samples is None else num_samples
-        test_samples = self._standard_normal(num_samples, y_test.shape[0], self._generator)
-        train_samples = self._standard_normal(num_samples, self.num_data, self._generator)
+        num_samples = max(self.num_samples, TEST_FIT_SAMPLES) if num_samples is None else num_samples
+        num_test = y_test.shape[0]
+        generator = torch.Generator()
+        generator.manual_seed(TEST_FIT_SEED)
+        test_samples = self._standard_normal(num_samples, num_test, generator)
+        train_samples = self._standard_normal(num_samples, self.num_data, generator)
 
         def bound(mean: torch.Tensor, variance: torch.Tensor) -> tuple[torch.Tensor, JointLatents]:
             return self._test_bound(y_test, mean, variance, test_samples, train_samples, test_inputs, test_sequence_ids)
 
-        latents = self.initial_test_latents(self.initial_test_free_mean(y_test))
+        latents = self.initial_test_latents(self.initial_test_free_mean(y_test, test_inputs, test_sequence_ids))
         with frozen(self):
             history = optimise_test_latents(
                 lambda mean, variance: bound(mean, variance)[0],
@@ -659,14 +706,39 @@ class SVIModel(LatentVariableModel):
                 optimiser=optimiser,
             )
         with torch.no_grad():
-            terms, joint = bound(latents.free_mean, latents.free_variance)
+            joint = self.joint_latents(latents.free_mean, latents.free_variance, test_inputs, test_sequence_ids)
+            joint_term, training_term = self._test_fit_terms(y_test, joint)
             kl_u = whitened_kl(self.u_mean, self.u_tril)
-            training_term = self.data_term(self.y_train, self.latent_mean, self.latent_variance, train_samples)
-            lower_bound = terms - kl_u if joint.coupled else terms - kl_u + training_term
+            lower_bound = joint_term - joint.kl - kl_u
             training_bound = training_term - self.kl_divergence() - kl_u
         return TestFit(
             joint.test_mean.detach(), joint.test_variance.detach(), lower_bound, lower_bound - training_bound, history
         )
+
+    def _test_fit_terms(self, y_test: torch.Tensor, joint: JointLatents) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return the expected log-likelihood of all data with q(X, X*), and of the training data with q(X).
+
+        The estimates use :data:`EVALUATION_SAMPLES` samples that the fit did not use. The two terms use the same
+        samples of the training points. Thus, the noise of these samples is not in the difference of the two terms.
+        """
+        test_term = training_term = joint_training_term = torch.zeros((), dtype=self._dtype, device=self._device)
+        train_mean, train_variance = self.latent_mean, self.latent_variance
+        chunks = zip(
+            self._evaluation_samples(EVALUATION_SAMPLES, self.num_data),
+            self._evaluation_samples(EVALUATION_SAMPLES, y_test.shape[0], TEST_EVALUATION_SEED),
+            strict=True,
+        )
+        for train_samples, test_samples in chunks:
+            weight = train_samples.shape[0] / EVALUATION_SAMPLES
+            test_term = test_term + weight * self.data_term(y_test, joint.test_mean, joint.test_variance, test_samples)
+            training_term = training_term + weight * self.data_term(
+                self.y_train, train_mean, train_variance, train_samples
+            )
+            if joint.coupled:
+                joint_training_term = joint_training_term + weight * self.data_term(
+                    self.y_train, joint.train_mean, joint.train_variance, train_samples
+                )
+        return test_term + (joint_training_term if joint.coupled else training_term), training_term
 
 
 class SingleViewSVIModel(SVIModel):
@@ -713,7 +785,8 @@ class SingleViewSVIModel(SVIModel):
         optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
             The optimiser. See :func:`~dp_gp_lvm.optim.minimise`.
         num_samples : int, optional
-            The number of samples of each latent point in the fit. The default is the number of the model.
+            The number of fixed samples of each latent point in the fit. The default is the larger of the number of
+            the model and 32. With fewer samples, the fit can stop far from the best q(X*).
         test_inputs : array_like, optional
             The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``. Give them only if the prior on
             the latent space is a :class:`~dp_gp_lvm.GPPrior`.
@@ -764,7 +837,8 @@ class SingleViewSVIModel(SVIModel):
         optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
             The optimiser. See :func:`~dp_gp_lvm.optim.minimise`.
         num_samples : int, optional
-            The number of samples of each latent point in the fit. The default is the number of the model.
+            The number of fixed samples of each latent point in the fit. The default is the larger of the number of
+            the model and 32. With fewer samples, the fit can stop far from the best q(X*).
         test_inputs : array_like, optional
             The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``. Give them only if the prior on
             the latent space is a :class:`~dp_gp_lvm.GPPrior`.
@@ -1171,7 +1245,8 @@ class SVIMRD(SVIModel):
         optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
             The optimiser. See :func:`~dp_gp_lvm.optim.minimise`.
         num_samples : int, optional
-            The number of samples of each latent point in the fit. The default is the number of the model.
+            The number of fixed samples of each latent point in the fit. The default is the larger of the number of
+            the model and 32. With fewer samples, the fit can stop far from the best q(X*).
         test_inputs : array_like, optional
             The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``. Give them only if the prior on
             the latent space is a :class:`~dp_gp_lvm.GPPrior`.
@@ -1219,7 +1294,8 @@ class SVIMRD(SVIModel):
         optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
             The optimiser. See :func:`~dp_gp_lvm.optim.minimise`.
         num_samples : int, optional
-            The number of samples of each latent point in the fit. The default is the number of the model.
+            The number of fixed samples of each latent point in the fit. The default is the larger of the number of
+            the model and 32. With fewer samples, the fit can stop far from the best q(X*).
         test_inputs : array_like, optional
             The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``. Give them only if the prior on
             the latent space is a :class:`~dp_gp_lvm.GPPrior`.

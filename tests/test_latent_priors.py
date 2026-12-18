@@ -16,6 +16,8 @@ from dp_gp_lvm import (
     DPGPLVM,
     MRD,
     SVIDPGPLVM,
+    SVIMRD,
+    ARDLinearKernel,
     ARDMatern32Kernel,
     ARDPeriodicKernel,
     ARDRBFKernel,
@@ -29,6 +31,7 @@ from dp_gp_lvm import (
 )
 from dp_gp_lvm._numerics import positive
 from dp_gp_lvm.distributions import kl_standard_normal
+from dp_gp_lvm.latent_priors import INITIAL_LAMBDA
 from dp_gp_lvm.prediction import TestLatents, ViewsInputPrediction, ViewsMissingDataBound, frozen, optimise_test_latents
 
 N, N_TEST, Q, D, M = 12, 4, 2, 5, 4
@@ -89,6 +92,7 @@ class TestStandardNormalPrior:
         assert prior.variance(variance) is variance
         assert prior.initial_free_mean(mean) is mean
         assert prior.initial_test_free_mean(mean) is mean
+        assert prior.initial_test_free_mean(mean, np.zeros(N), np.zeros(N)) is mean
         assert prior.initial_free_variance(0.5) == 0.5
         torch.testing.assert_close(prior.kl(mean, variance), kl_standard_normal(mean, variance))
 
@@ -220,6 +224,33 @@ class TestGPPrior:
         joint = prior.joint(*free, torch.zeros_like(mean), torch.ones_like(mean), test_times, test_ids)
         assert joint.test_mean.shape == (N_TEST, Q)
 
+    def test_initial_test_free_means_of_a_new_sequence(
+        self,
+        times: np.ndarray,
+        test_times: np.ndarray,
+        free: tuple[torch.Tensor, torch.Tensor],
+        rng: np.random.Generator,
+    ) -> None:
+        """A sequence without training points starts at a smooth version of the proposed means, not at zero."""
+        prior = GPPrior(times, sequence_ids=np.repeat([0, 1], N // 2))
+        proposed = t(rng.standard_normal((N_TEST, Q)))
+        test_ids = np.array([2, 0, 2, 3])
+        new = torch.as_tensor(test_ids >= 2)
+        initial = prior.initial_test_free_mean(proposed, test_times, test_ids)
+        assert torch.count_nonzero(initial[~new]) == 0
+        # Sequences 2 and 3 are independent, so their points have separate GP regressions.
+        new_times = t(test_times[test_ids >= 2]).unsqueeze(-1)
+        k = prior.kernel.covariance_matrix(new_times)[0] * torch.tensor([[1, 1, 0], [1, 1, 0], [0, 0, 1]])
+        expected = torch.linalg.inv(k + torch.eye(3, dtype=torch.float64) / INITIAL_LAMBDA) @ proposed[new]
+        torch.testing.assert_close(initial[new], expected)
+        joint = prior.joint(*free, initial, torch.ones_like(initial), test_times, test_ids)
+        torch.testing.assert_close(joint.test_mean[new], k @ expected)
+        assert (joint.test_mean[new] - proposed[new]).abs().max() < proposed[new].abs().max()
+        # Zeros give the GP prediction, which is correct for a point in a sequence of the training data.
+        assert torch.count_nonzero(prior.initial_test_free_mean(proposed, test_times, np.array([0, 0, 1, 1]))) == 0
+        assert torch.count_nonzero(prior.initial_test_free_mean(proposed)) == 0
+        assert torch.count_nonzero(GPPrior(times).initial_test_free_mean(proposed, test_times)) == 0
+
     def test_gradients_match_finite_differences(self, rng: np.random.Generator) -> None:
         terms = PriorTerms(GPPrior(np.linspace(0.0, 1.0, 5), ARDMatern32Kernel, fixed=()))
         names = [name for name, _ in terms.named_parameters()]
@@ -324,6 +355,26 @@ class TestGPPrior:
             torch.testing.assert_close(values[name], torch.full((1, 1), value, dtype=torch.float64))
         # With a period of 1, the covariance of integer inputs is one for all pairs of points.
         assert int(torch.linalg.matrix_rank(GPPrior(frames, ARDPeriodicKernel)._train_covariance().detach())) > 5
+
+    def test_initial_ard_weight_of_a_linear_kernel(self) -> None:
+        """The prior variance of a linear kernel is the ARD weight times ``t²``. The default keeps it at 1 or less."""
+        frames = np.arange(60.0)
+        values = GPPrior(frames, SumKernel.of(ARDRBFKernel, ARDLinearKernel)).kernel.hyperparameters
+        expected = {"k0_ard_weights": (10.0 / 59.0) ** 2, "k1_ard_weights": 1.0 / 59.0**2}
+        for name, value in expected.items():
+            torch.testing.assert_close(values[name], torch.full((1, 1), value, dtype=torch.float64))
+        variance = torch.diagonal(GPPrior(frames - 20.0, ARDLinearKernel)._train_covariance().detach())
+        torch.testing.assert_close(variance.max(), torch.ones((), dtype=torch.float64), rtol=1e-6, atol=0.0)
+        # An input dimension that is zero for all points has the default 1.
+        inputs = np.stack([frames, np.zeros(60)], axis=1)
+        weights = GPPrior(inputs, ARDLinearKernel).kernel.ard_weights
+        torch.testing.assert_close(weights, t(np.array([[1.0 / 59.0**2, 1.0]])))
+
+    def test_type_other_than_float64_gives_a_warning(self, times: np.ndarray) -> None:
+        """The jitter is less than the resolution of float32, so the Cholesky factorisations can fail."""
+        with pytest.warns(UserWarning, match="needs float64"):
+            prior = GPPrior(times, dtype=torch.float32)
+        assert prior.inputs.dtype == torch.float32
 
     def test_hyperparameters_of_a_combination(self, times: np.ndarray) -> None:
         kernel = SumKernel.of(ARDPeriodicKernel, ARDRBFKernel)
@@ -727,9 +778,33 @@ def test_prediction_inputs_must_fit_the_prior(y: np.ndarray, times: np.ndarray, 
         mixture.predict_from_inputs(test_times)
 
 
-def test_initial_test_means_with_a_gp_prior_are_zero(y: np.ndarray, times: np.ndarray) -> None:
+def test_initial_test_means_with_a_gp_prior_are_zero(y: np.ndarray, times: np.ndarray, test_times: np.ndarray) -> None:
     model = BayesianGPLVM(y, Q, M, latent_prior=GPPrior(times), seed=0)
     y_test = torch.as_tensor(y[:N_TEST])
     for use_pca in (False, True):
-        initial = model.initial_test_mean(model.y_train, y_test, use_pca=use_pca)
-        torch.testing.assert_close(initial, torch.zeros(N_TEST, Q, dtype=torch.float64))
+        for test_inputs in (None, test_times):
+            initial = model.initial_test_mean(model.y_train, y_test, use_pca=use_pca, test_inputs=test_inputs)
+            torch.testing.assert_close(initial, torch.zeros(N_TEST, Q, dtype=torch.float64))
+
+
+@pytest.mark.parametrize("name", [*MODELS, "svi_bgplvm", "svi_mrd"])
+def test_test_points_of_a_new_sequence_do_not_start_at_the_prior_mean(
+    name: str, y: np.ndarray, times: np.ndarray, test_times: np.ndarray
+) -> None:
+    """Without optimiser steps, the result is the start: zero free means give latent means of exactly zero."""
+    prior = GPPrior(times, sequence_ids=np.repeat([0, 1], N // 2))
+    views = [y[:, :2], y[:, 2:]]
+    if name == "svi_bgplvm":
+        model = SVIBayesianGPLVM(y, Q, M, latent_prior=prior, seed=0)
+    elif name == "svi_mrd":
+        model = SVIMRD(views, Q, M, latent_prior=prior, seed=0)
+    else:
+        model = build(name, y, prior)
+    y_test = [view[:N_TEST] for view in views] if name.endswith("mrd") else y[:N_TEST]
+    test_ids = np.array([0, 5, 5, 1])
+    new = torch.as_tensor(test_ids == 5)
+    start = model.predict_new_latent_variables(y_test, iterations=0, test_inputs=test_times, test_sequence_ids=test_ids)  # ty: ignore[invalid-argument-type]
+    # The test rows are training rows, so the nearest training row of each one is the row itself.
+    nearest = model.latent_mean.detach()[:N_TEST]
+    assert (start.latent_mean[new] - nearest[new]).abs().max() < 0.6 * nearest[new].abs().max()
+    assert start.latent_mean[new].abs().min() > 0.0

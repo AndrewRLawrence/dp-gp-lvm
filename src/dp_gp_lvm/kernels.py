@@ -718,6 +718,11 @@ class ARDLinearKernel(ElementaryKernel):
 
     The functions of this kernel are linear in the inputs. The ARD weights are the variances of the slopes.
 
+    The covariance matrix of the inducing inputs has a rank of not more than ``Q``. With more than ``Q`` inducing
+    points, only the jitter makes it positive definite. This works with float64. With float32, the Cholesky
+    factorisation fails. Then use not more than ``Q`` inducing points, or add a second kernel with
+    :class:`SumKernel`.
+
     Parameters
     ----------
     ard_weights : torch.Tensor
@@ -819,7 +824,13 @@ class CombinationKernel(Kernel):
 
     @property
     def ard_weights(self) -> torch.Tensor:
-        """The sum of the ARD weights of the combined kernels, with the shape ``(B, Q)``."""
+        """The sum of the ARD weights of the combined kernels, with the shape ``(B, Q)``.
+
+        The ARD weights of different kernels have different units: an inverse squared length scale (RBF, Matérn,
+        rational quadratic), the variance of a slope (linear), and the weight of a sine (periodic). Thus, the sum
+        only shows which latent dimensions the kernel uses. A weight of zero means that no kernel uses that
+        dimension.
+        """
         return torch.stack([kernel.ard_weights for kernel in self.kernels]).sum(dim=0)
 
     @property

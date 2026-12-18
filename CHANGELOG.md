@@ -34,6 +34,10 @@ This file records the notable changes of each version. The format follows
   - q(X) starts as the GP regression on the PCA values with the noise variance `1 / Λ`.
   - `sequence_ids` makes the sequences independent in the prior.
   - The cost of one evaluation of the prior is `O(Q N³)`.
+  - The prior needs float64. With a different type, it gives a warning, because the Cholesky factorisations can
+    fail.
+  - The default ARD weight of an `ARDLinearKernel` on the inputs is `1 / max(t²)`. The prior variance is then not
+    more than 1.
 - `predict_from_inputs(test_inputs)` for the three models: the prediction of all observed dimensions at new inputs
   of a `GPPrior`, without test data. The result types are `InputPrediction` and `ViewsInputPrediction`.
 - The arguments `test_inputs` and `test_sequence_ids` of `new_data_bound`, `missing_data_bound`,
@@ -43,12 +47,28 @@ This file records the notable changes of each version. The format follows
   appendix D.1 of that paper. The model does not change. In 43 of 48 test cases on two CMU walks, this fit has a
   better lower bound after 1000 steps than a fit of the test points only. In the other cases, the fit did not converge
   in 1000 steps.
+  - The free means of a test point in a training sequence start at zero. Its latent mean is then the GP prediction
+    from the training points.
+  - A test sequence that is not in the training data has no such prediction. Its points start at the GP regression
+    on the latent means of the nearest training rows. In 24 tests with one CMU walk as the training data and a
+    different walk as the test sequence, the root mean squared error of the predicted dimensions after 1000 steps
+    was lower by more than 0.04 in 14 tests, and changed by less than 0.02 in the other 10 tests. The largest
+    decrease was 0.36. The test log-likelihood was higher by more than 400 nats in 7 tests, and lower by 176 nats
+    in 1 test.
 - `LatentPrior`, `StandardNormalPrior`, and `JointLatents`. `kl_divergence()`, `joint_latents()`, and
   `test_marginals()` are methods of the base class of the models.
 - Prediction for the SVI models. `SVIBayesianGPLVM` and `SVIDPGPLVM` have `predict_new_latent_variables`,
   `predict_missing_data`, and `predict_from_inputs`. `SVIMRD` has the same methods for lists of views.
   - q(U) is explicit, so a test row adds only its own term to the lower bound. The fit of q(X\*) uses fixed
     samples, so `"adam-lbfgs"` works. The model parameters do not change.
+  - The fit uses 32 samples for each latent point, or the number of the model if this is larger. In 6 tests, the
+    test log-likelihood of a fit with 8 samples was 9 to 282 nats lower than that of a fit with 256 samples. With 32
+    samples, it was 1.1 to 1.8 nats lower.
+  - The result has the lower bound and the test log-likelihood for 64 other samples, not for the samples of the
+    fit. The optimiser fits the samples of the fit, so their value is too good: in one test, it was -164.9, and the
+    value for other samples was -217.3. The samples have fixed seeds, so a second call gives the same result.
+  - The first values of q(X\*) come from the nearest training row. The function uses matrix products, so its
+    largest array has the size `N x N*`.
   - `predict_missing_data` takes the first `Do` dimensions, as the collapsed models, and predicts the other
     dimensions. It also takes all `D` dimensions with `NaN` for each missing value. It then predicts all dimensions.
   - `predict_observations` gives the predictive mean and variance at latent points with uncertainty, for each
@@ -128,7 +148,8 @@ This file records the notable changes of each version. The format follows
     values, the lower bounds of one group and of the two true groups differ by less than the difference between
     two restarts. The restart with the best lower bound then does not always have the true groups.
 - The argument `warm_up` of `fit` and `fit_restarts`, and the experiment option `--warm-up`: the number of steps at
-  the start that do not change the Dirichlet process. The default is 0. Some seeds put all observed dimensions in one
+  the start that do not change the Dirichlet process. These steps do not calculate the gradients of its parameters.
+  The default is 0. Some seeds put all observed dimensions in one
   group early in the training. This is usually a local optimum, not the selection of a simpler model: for each of the
   24 default runs that stopped with one group, a different run with more groups had a lower objective. The table gives
   the results of 72 runs of 1500 steps for each length, with the collapsed and the SVI models, two or four true groups,
@@ -151,7 +172,11 @@ This file records the notable changes of each version. The format follows
     `"adam-lbfgs"` works. This is the default.
   - `sampling="fresh"` draws new samples for each evaluation of the objective. A mini-batch needs it. It is the
     default with `batch_size`.
-  - `evaluate()` gives a deterministic estimate of the objective with many samples.
+  - `evaluate()` gives a deterministic estimate of the objective with many samples. Use it to report a model or to
+    compare models. The optimiser fits the fixed samples, so the training history is too good: approximately 0.1
+    nats for each observed value with the default of 8 samples. `docs/svi-bound.md` gives the measured values.
+  - With fewer than 4 fixed samples, the model gives a warning. The trained model is then not useful with other
+    samples.
   - For an RBF kernel and Gaussian noise, the bound with the best q(U) is the collapsed bound of `BayesianGPLVM`.
     The tests use this fact.
   - `SVIModel` is the base class. `dp_gp_lvm._svi_bound` has the shared steps of the bound.
@@ -160,6 +185,9 @@ This file records the notable changes of each version. The format follows
   - `GaussianLikelihood`: the noise of the paper, with closed forms.
   - `StudentTLikelihood` and `LaplaceLikelihood`: noise with heavy tails, for data with outliers.
   - `BernoulliLikelihood` for binary data, `PoissonLikelihood` for counts, and `BetaLikelihood` for proportions.
+    `BetaLikelihood` gives a warning if the training data has a value of exactly 0 or 1. The log density of such a
+    value depends on the margin of `1e-6` that keeps it in the open interval. Move the data into the open interval
+    first, for example with `(y * (n - 1) + 0.5) / n` for `n` rows.
   - `MixedLikelihood`: a different likelihood for each group of observed dimensions.
   - Each likelihood gives the expected log density, the predictive mean and variance, and the log predictive
     density for a Gaussian `q(f)`. The default is a Gauss-Hermite quadrature with 20 points. The Gaussian, Laplace,

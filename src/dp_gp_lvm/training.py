@@ -9,6 +9,7 @@ import torch
 from torch import nn
 
 from dp_gp_lvm.optim import OptimiserName, minimise
+from dp_gp_lvm.prediction import frozen
 
 
 class Trainable(Protocol):
@@ -95,7 +96,8 @@ def fit(
         held = {id(p) for p in dp.parameters()}
         first = [p for p in parameters if id(p) not in held]
         adam: OptimiserName = "legacy" if optimiser == "legacy" else "adam"
-        history = minimise(model.objective, first, warm_up, learning_rate, optimiser=adam, callback=callback)
+        with frozen(dp):
+            history = minimise(model.objective, first, warm_up, learning_rate, optimiser=adam, callback=callback)
     steps = len(history)
     shifted = None if callback is None else lambda step, value: callback(steps + step, value)
     return history + minimise(

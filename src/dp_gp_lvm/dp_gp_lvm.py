@@ -267,9 +267,7 @@ class DPGPLVM(LatentVariableModel):
         A coupled ``latents`` gives the training marginals of q(X, X*).
         """
         kernel = self.kernel
-        coupled = latents is not None and latents.coupled
-        mean = latents.train_mean if latents is not None and coupled else self.latent_mean
-        var = latents.train_variance if latents is not None and coupled else self.latent_variance
+        mean, var = self._training_marginals(latents)
         beta = self.noise_precision
         beta_d11 = beta.unsqueeze(-1)
         psi_0 = kernel.psi_0(self.x_u, mean, var)
@@ -551,6 +549,7 @@ class DPGPLVM(LatentVariableModel):
             learning_rate=learning_rate,
             use_pca=use_pca,
             optimiser=optimiser,
+            **inputs,
         )
         with torch.no_grad():
             bound = self.new_data_bound(y, latents.free_mean, latents.free_variance, **inputs)
@@ -604,6 +603,7 @@ class DPGPLVM(LatentVariableModel):
             learning_rate=learning_rate,
             use_pca=use_pca,
             optimiser=optimiser,
+            **inputs,
         )
         with torch.no_grad():
             bound = self.missing_data_bound(y, latents.free_mean, latents.free_variance, **inputs)

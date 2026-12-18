@@ -244,6 +244,14 @@ class TestSampling:
         copy.load_state_dict(model.state_dict())
         torch.testing.assert_close(copy.objective(), model.objective(), rtol=0.0, atol=0.0)
 
+    @pytest.mark.parametrize("num_samples", [1, 3])
+    def test_very_few_fixed_samples_give_a_warning(self, y: np.ndarray, num_samples: int) -> None:
+        """The optimiser fits so few fixed samples. With new samples for each evaluation, this cannot occur."""
+        with pytest.warns(UserWarning, match="fewer than 4 fixed samples"):
+            SVIBayesianGPLVM(y, Q, M, num_samples=num_samples, sampling="fixed", seed=0)
+        SVIBayesianGPLVM(y, Q, M, num_samples=4, sampling="fixed", seed=0)
+        SVIBayesianGPLVM(y, Q, M, num_samples=num_samples, sampling="fresh", seed=0)
+
     def test_fresh_samples_give_a_stochastic_objective(self, y: np.ndarray, rng: np.random.Generator) -> None:
         model = SVIBayesianGPLVM(y, Q, M, sampling="fresh", seed=0)
         random_inducing_distribution(model, rng)
@@ -332,7 +340,7 @@ class TestMissingValues:
 class TestGradients:
     @pytest.mark.parametrize("kernel", [ARDRBFKernel, ARDMatern52Kernel, SumKernel.of(ARDRBFKernel, ARDLinearKernel)])
     def test_gradients_match_finite_differences(self, y: np.ndarray, kernel: type[ARDRBFKernel]) -> None:
-        model = SVIBayesianGPLVM(y[:6, :3], 2, 3, kernel=kernel, num_samples=2, sampling="fixed", seed=0)
+        model = SVIBayesianGPLVM(y[:6, :3], 2, 3, kernel=kernel, num_samples=4, sampling="fixed", seed=0)
         names = [name for name, _ in model.named_parameters()]
         values = tuple(p.detach().clone().requires_grad_(True) for p in model.parameters())
 
@@ -349,7 +357,7 @@ class TestGradients:
             3,
             likelihood=StudentTLikelihood(),
             latent_prior=prior,
-            num_samples=2,
+            num_samples=4,
             sampling="fixed",
             seed=0,
         )
@@ -384,6 +392,16 @@ class TestTraining:
         history = fit(model, 40, 0.05)
         assert history[-1] < history[0]
         assert np.all(np.diff(history[10:]) <= 1e-9)  # The L-BFGS steps do not increase the objective.
+
+    def test_linear_kernel_with_more_inducing_points_than_latent_dimensions(self, y: np.ndarray) -> None:
+        """The covariance of the inducing inputs then has the rank ``Q``. With float64, the jitter is sufficient."""
+        model = SVIBayesianGPLVM(y, Q, M, kernel=ARDLinearKernel, seed=0)
+        covariance = model.kernel.covariance_matrix(model.x_u)[0].detach()
+        assert covariance.shape == (M, M)
+        assert int(torch.linalg.matrix_rank(covariance, rtol=1e-6)) == Q
+        history = fit(model, 30, 0.05)
+        assert history[-1] < history[0]
+        assert torch.isfinite(model.evaluate())
 
     def test_restarts_use_the_evaluation(self, y: np.ndarray) -> None:
         restarts = fit_restarts(lambda seed: SVIBayesianGPLVM(y, Q, M, seed=seed), [0, 1], 5, 0.05)

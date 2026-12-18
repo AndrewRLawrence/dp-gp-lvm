@@ -268,9 +268,7 @@ class BayesianGPLVM(LatentVariableModel):
 
     def _state(self, latents: JointLatents | None = None) -> _ViewState:
         """Return the training quantities. A coupled ``latents`` gives the training marginals of q(X, X*)."""
-        coupled = latents is not None and latents.coupled
-        mean = latents.train_mean if latents is not None and coupled else self.latent_mean
-        variance = latents.train_variance if latents is not None and coupled else self.latent_variance
+        mean, variance = self._training_marginals(latents)
         return _view_state(self.kernel, self.noise_precision, self.x_u, mean, variance, self.y_train)
 
     def hyperprior_log_likelihood(self) -> torch.Tensor:
@@ -464,6 +462,7 @@ class BayesianGPLVM(LatentVariableModel):
             learning_rate=learning_rate,
             use_pca=use_pca,
             optimiser=optimiser,
+            **inputs,
         )
         with torch.no_grad():
             bound = self.new_data_bound(y, latents.free_mean, latents.free_variance, **inputs)
@@ -517,6 +516,7 @@ class BayesianGPLVM(LatentVariableModel):
             learning_rate=learning_rate,
             use_pca=use_pca,
             optimiser=optimiser,
+            **inputs,
         )
         with torch.no_grad():
             bound = self.missing_data_bound(y, latents.free_mean, latents.free_variance, **inputs)
@@ -661,9 +661,7 @@ class MRD(LatentVariableModel):
 
     def _states(self, latents: JointLatents | None = None) -> list[_ViewState]:
         """Return the training quantities of each view. A coupled ``latents`` gives the training marginals."""
-        coupled = latents is not None and latents.coupled
-        mean = latents.train_mean if latents is not None and coupled else self.latent_mean
-        var = latents.train_variance if latents is not None and coupled else self.latent_variance
+        mean, var = self._training_marginals(latents)
         return [
             _view_state(kernel, beta, x_u, mean, var, y)
             for kernel, beta, x_u, y in zip(
@@ -870,6 +868,7 @@ class MRD(LatentVariableModel):
             learning_rate=learning_rate,
             use_pca=use_pca,
             optimiser=optimiser,
+            **inputs,
         )
         with torch.no_grad():
             bound = self.new_data_bound(views, latents.free_mean, latents.free_variance, **inputs)
@@ -923,6 +922,7 @@ class MRD(LatentVariableModel):
             learning_rate=learning_rate,
             use_pca=use_pca,
             optimiser=optimiser,
+            **inputs,
         )
         with torch.no_grad():
             bound = self.missing_data_bound(views, latents.free_mean, latents.free_variance, **inputs)

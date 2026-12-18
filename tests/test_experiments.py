@@ -87,7 +87,7 @@ def test_experiment_runs(case: str, restarts: int, tmp_path: Path, capsys: pytes
     assert "Skip" in capsys.readouterr().out
 
 
-SVI = ["--inference", "svi", "--samples", "2"]
+SVI = ["--inference", "svi", "--samples", "4"]
 SYNTHETIC = ["--variant", "two-func", "--num-samples", "20"]
 MISSING = ["--variant", "single", "--missing", "--num-samples", "20", "--seeds", "10"]
 MISSING += ["--percent-samples", "0.8", "--percent-dims", "0.8"]
@@ -259,7 +259,7 @@ def test_make_model_gives_the_model_of_each_kind(rng: np.random.Generator) -> No
     assert isinstance(make_model("mrd", views, svi, 0), SVIMRD)
     svi_model = make_model("dp_gp_lvm", y, svi, 0, mask_size=3)
     assert isinstance(svi_model, SVIDPGPLVM)
-    assert svi_model.num_samples == 2
+    assert svi_model.num_samples == 4
     assert svi_model.dp.mask_size == 3
     with pytest.raises(ValueError, match="Use --inference svi"):
         make_model("bgplvm", y, run_settings("--kernel", "matern52"), 0)

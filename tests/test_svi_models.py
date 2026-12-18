@@ -206,7 +206,7 @@ class TestDPGPLVM:
         torch.testing.assert_close(model.assignments[0::2], model.assignments[1::2])
 
     def test_gradients_match_finite_differences(self, y: np.ndarray) -> None:
-        model = SVIDPGPLVM(y[:6, :3], 2, 3, 2, kernel=ARDMatern52Kernel, num_samples=2, sampling="fixed", seed=0)
+        model = SVIDPGPLVM(y[:6, :3], 2, 3, 2, kernel=ARDMatern52Kernel, num_samples=4, sampling="fixed", seed=0)
         names = [name for name, _ in model.named_parameters()]
         values = tuple(p.detach().clone().requires_grad_(True) for p in model.parameters())
 
@@ -227,7 +227,7 @@ class TestDPGPLVM:
 class TestMRD:
     def test_gradients_match_finite_differences(self, y: np.ndarray) -> None:
         views = [y[:6, :1], y[:6, 1:3]]
-        model = SVIMRD(views, 2, 3, kernel=ARDMatern52Kernel, num_samples=2, sampling="fixed", seed=0)
+        model = SVIMRD(views, 2, 3, kernel=ARDMatern52Kernel, num_samples=4, sampling="fixed", seed=0)
         names = [name for name, _ in model.named_parameters()]
         values = tuple(p.detach().clone().requires_grad_(True) for p in model.parameters())
 

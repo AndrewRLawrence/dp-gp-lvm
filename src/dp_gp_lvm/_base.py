@@ -109,6 +109,15 @@ class LatentVariableModel(nn.Module):
         """The marginal variances of q(X), with the shape ``(N, Q)``."""
         return self.latent_prior.variance(positive(self.x_covar_raw))
 
+    def _training_marginals(self, latents: JointLatents | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return the marginal means and variances of the training points, each with the shape ``(N, Q)``.
+
+        A coupled ``latents`` gives the marginals of q(X, X*). If not, the result has the marginals of q(X).
+        """
+        if latents is not None and latents.coupled:
+            return latents.train_mean, latents.train_variance
+        return self.latent_mean, self.latent_variance
+
     def kl_divergence(self) -> torch.Tensor:
         """Return KL(q(X) || p(X)).
 
@@ -197,11 +206,21 @@ class LatentVariableModel(nn.Module):
         """
         return self.latent_prior.predict(self.x_mean, positive(self.x_covar_raw), test_inputs, test_sequence_ids)
 
-    def initial_test_mean(self, y_reference: torch.Tensor, y_test: torch.Tensor, *, use_pca: bool) -> torch.Tensor:
+    def initial_test_mean(
+        self,
+        y_reference: torch.Tensor,
+        y_test: torch.Tensor,
+        *,
+        use_pca: bool,
+        test_inputs: ArrayInput | None = None,
+        test_sequence_ids: ArrayInput | None = None,
+    ) -> torch.Tensor:
         """Return initial free means for q(X*).
 
         By default, each test row starts at the latent mean of its nearest training row, plus a little noise. With
-        a GP prior, the free means start at zero. The latent means are then the GP prediction at the test inputs.
+        a GP prior, the free means of a test point in a training sequence start at zero. The latent means are then
+        the GP prediction at the test inputs. See :meth:`~dp_gp_lvm.GPPrior.initial_test_free_mean` for a sequence
+        that is not in the training data.
 
         Parameters
         ----------
@@ -211,6 +230,10 @@ class LatentVariableModel(nn.Module):
             The test data, with the shape ``(N*, K)``.
         use_pca : bool
             If true, use PCA of the test data instead of the nearest neighbours.
+        test_inputs : array_like, optional
+            The inputs of the test points. Give them only if the prior is a :class:`~dp_gp_lvm.GPPrior`.
+        test_sequence_ids : array_like, optional
+            The sequence of each test point. Give it only if the prior has more than one sequence.
 
         Returns
         -------
@@ -219,13 +242,13 @@ class LatentVariableModel(nn.Module):
         """
         y_test_np = y_test.detach().cpu().numpy()
         if use_pca:
-            return self.latent_prior.initial_test_free_mean(
-                self._tensor(pca_latent_init(y_test_np, self.num_latent_dims))
-            )
-        indices = nearest_neighbour(y_reference.detach().cpu().numpy(), y_test_np)
-        noise = self._rng.normal(scale=INIT_NOISE_SCALE, size=(y_test_np.shape[0], self.num_latent_dims))
-        nearest = self.latent_mean.detach()[torch.as_tensor(indices, device=self.x_mean.device)]
-        return self.latent_prior.initial_test_free_mean(nearest + self._tensor(noise))
+            mean = self._tensor(pca_latent_init(y_test_np, self.num_latent_dims))
+        else:
+            indices = nearest_neighbour(y_reference.detach().cpu().numpy(), y_test_np)
+            noise = self._rng.normal(scale=INIT_NOISE_SCALE, size=(y_test_np.shape[0], self.num_latent_dims))
+            nearest = self.latent_mean.detach()[torch.as_tensor(indices, device=self.x_mean.device)]
+            mean = nearest + self._tensor(noise)
+        return self.latent_prior.initial_test_free_mean(mean, test_inputs, test_sequence_ids)
 
     def fit_test_latents(
         self,
@@ -237,6 +260,8 @@ class LatentVariableModel(nn.Module):
         learning_rate: float,
         use_pca: bool,
         optimiser: OptimiserName = "adam-lbfgs",
+        test_inputs: ArrayInput | None = None,
+        test_sequence_ids: ArrayInput | None = None,
     ) -> tuple[TestLatents, list[float]]:
         """Initialise q(X*) and maximise a lower bound with respect to it. The model parameters do not change.
 
@@ -259,13 +284,20 @@ class LatentVariableModel(nn.Module):
             If true, start q(X*) at the PCA of the test data. If false, start at the nearest training points.
         optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
             The optimiser. See :func:`~dp_gp_lvm.optim.minimise`.
+        test_inputs : array_like, optional
+            The inputs of the test points. Give them only if the prior is a :class:`~dp_gp_lvm.GPPrior`.
+        test_sequence_ids : array_like, optional
+            The sequence of each test point. Give it only if the prior has more than one sequence.
 
         Returns
         -------
         tuple of TestLatents and list of float
             The optimised free parameters and the lower bound before each step.
         """
-        latents = self.initial_test_latents(self.initial_test_mean(y_reference, y_test, use_pca=use_pca))
+        initial = self.initial_test_mean(
+            y_reference, y_test, use_pca=use_pca, test_inputs=test_inputs, test_sequence_ids=test_sequence_ids
+        )
+        latents = self.initial_test_latents(initial)
         with frozen(self):
             history = optimise_test_latents(
                 lower_bound, latents, iterations=iterations, learning_rate=learning_rate, optimiser=optimiser
