@@ -47,6 +47,7 @@ from dp_gp_lvm.likelihoods import Likelihood
 from dp_gp_lvm.means import PsiMeanFunction
 from dp_gp_lvm.optim import OptimiserName
 from dp_gp_lvm.svi import SVIModel
+from dp_gp_lvm.training import InducingName
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RESULTS_DIR = REPO_ROOT / "results"
@@ -135,6 +136,7 @@ class Settings:
     samples: int = 8
     batch_size: int | None = None
     warm_up: int = 0
+    inducing: InducingName = "gradient"
 
     @property
     def predict_optimiser(self) -> OptimiserName:
@@ -161,6 +163,7 @@ class Settings:
             parts += [f"timemean-{self.time_mean}"] if self.time_mean != "zero" else []
         parts += ["fresh"] if self.inference == "svi" and self.sampling == "fresh" else []
         parts += [f"warm{self.warm_up}"] if self.warm_up > 0 else []
+        parts += [f"{self.inducing}-q-u"] if self.inference == "svi" and self.inducing != "gradient" else []
         return "-".join(parts)
 
     def model_seeds(self, default: int) -> list[int]:
@@ -255,6 +258,16 @@ def parser(description: str, defaults: Defaults, name: str) -> argparse.Argument
         default=0,
         help="For the DP-GP-LVM: the number of steps at the start that do not change the Dirichlet process.",
     )
+    p.add_argument(
+        "--inducing",
+        choices=["optimal", "after-adam", "gradient"],
+        default="gradient",
+        help=(
+            "For SVI: 'gradient' lets the optimiser change q(U). 'after-adam' does the same in the Adam steps, and "
+            "sets q(U) to its optimum before each evaluation of the objective in the L-BFGS steps. 'optimal' sets "
+            "q(U) to its optimum from the first step."
+        ),
+    )
     p.add_argument("--output", type=Path, default=RESULTS_DIR / name, help="Directory for the results.")
     p.add_argument("--force", action="store_true", help="Run again, even if a result file exists.")
     p.add_argument("--log-every", type=int, default=100, help="Print the objective every this many steps.")
@@ -299,6 +312,7 @@ def settings(args: argparse.Namespace) -> Settings:
         samples=args.samples,
         batch_size=args.batch_size,
         warm_up=args.warm_up,
+        inducing=args.inducing,
     )
 
 
@@ -563,7 +577,14 @@ def train[M: Model](
 
     start = time.perf_counter()
     restarts = fit_restarts(
-        build, seeds, run.iterations, run.learning_rate, optimiser=run.optimiser, warm_up=run.warm_up, callback=log
+        build,
+        seeds,
+        run.iterations,
+        run.learning_rate,
+        optimiser=run.optimiser,
+        warm_up=run.warm_up,
+        inducing=run.inducing,
+        callback=log,
     )
     seconds = time.perf_counter() - start
     if len(seeds) == 1:
