@@ -22,6 +22,7 @@ from torch.nn import functional
 from dp_gp_lvm._numerics import column_scale, gauss_hermite
 
 __all__ = [
+    "UNIT_INTERVAL_MARGIN",
     "BernoulliLikelihood",
     "BetaLikelihood",
     "GaussianLikelihood",

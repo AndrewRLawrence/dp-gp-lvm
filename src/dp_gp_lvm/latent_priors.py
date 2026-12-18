@@ -36,7 +36,7 @@ from dp_gp_lvm.distributions import kl_standard_normal
 from dp_gp_lvm.kernels import ARDRBFKernel, Kernel, KernelFamily
 from dp_gp_lvm.means import MeanFunction
 
-__all__ = ["GPPrior", "JointLatents", "LatentPrior", "StandardNormalPrior"]
+__all__ = ["INITIAL_LAMBDA", "GPPrior", "JointLatents", "LatentPrior", "StandardNormalPrior"]
 
 #: The initial value of the diagonal of ``Λ`` for the GP prior. The first q(X) is the GP regression on the initial
 #: means with the noise variance ``1 / Λ``. The marginal variance is 0.5 for a point that is far from the other points,

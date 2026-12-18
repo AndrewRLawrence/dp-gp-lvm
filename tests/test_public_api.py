@@ -57,8 +57,8 @@ MODULES: dict[ModuleType, list[str]] = {
         "KernelCombination",
         "KernelFamily",
     ],
-    likelihoods: [*TOP_LEVEL["likelihoods"], "Likelihood"],
-    latent_priors: [*TOP_LEVEL["priors on the latent space"], "LatentPrior", "JointLatents"],
+    likelihoods: [*TOP_LEVEL["likelihoods"], "Likelihood", "UNIT_INTERVAL_MARGIN"],
+    latent_priors: [*TOP_LEVEL["priors on the latent space"], "LatentPrior", "JointLatents", "INITIAL_LAMBDA"],
     means: [*TOP_LEVEL["mean functions"], "MeanFunction", "PsiMeanFunction"],
     svi: [
         "SVIBayesianGPLVM",
