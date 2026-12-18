@@ -14,7 +14,9 @@ This file records the notable changes of each version. The format follows
   `CombinationKernel`, `KernelFamily`, and `KernelCombination` in `dp_gp_lvm.kernels`, `Likelihood` in
   `dp_gp_lvm.likelihoods`, `LatentPrior` and `JointLatents` in `dp_gp_lvm.latent_priors`, and `SVIModel` and
   `SingleViewSVIModel` in `dp_gp_lvm.svi`. Use them for an extension, for example a new kernel, and for type hints.
-  A test compares the public names with a fixed list.
+  The modules also have these constants: `UNIT_INTERVAL_MARGIN` in `dp_gp_lvm.likelihoods`, `INITIAL_LAMBDA` in
+  `dp_gp_lvm.latent_priors`, and `DEFAULT_SAMPLES`, `EVALUATION_SAMPLES`, `MIN_FIXED_SAMPLES`, and
+  `TEST_FIT_SAMPLES` in `dp_gp_lvm.svi`. A test compares the public names with a fixed list.
 - `Kernel`: the base class for a batch of kernels with ARD weights. `hyperparameters` gives the values and
   `select` gives some entries of the batch.
 - `ElementaryKernel`: the base class for a kernel that is not a combination of other kernels. The class is a kernel
@@ -181,8 +183,9 @@ This file records the notable changes of each version. The format follows
   - `sampling="fresh"` draws new samples for each evaluation of the objective. A mini-batch needs it. It is the
     default with `batch_size`.
   - `evaluate()` gives a deterministic estimate of the objective with many samples. Use it to report a model or to
-    compare models. The optimiser fits the fixed samples, so the training history is too good: approximately 0.1
-    nats for each observed value with the default of 8 samples. `docs/svi-bound.md` gives the measured values.
+    compare models. The optimiser fits the fixed samples, so the training history is too good: in 6 tests, by 0.04
+    to 0.13 nats for each observed value with the default of 8 samples. `docs/svi-bound.md` gives the measured
+    values.
   - With fewer than 4 fixed samples, the model gives a warning. The trained model is then not useful with other
     samples.
   - For an RBF kernel and Gaussian noise, the bound with the best q(U) is the collapsed bound of `BayesianGPLVM`.

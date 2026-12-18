@@ -339,8 +339,8 @@ in this repository. `data/README.md` gives the source and the licence of each da
   usually is, because the optimiser fits the samples. For the RBF kernel and Gaussian noise, the two bounds agree if
   q(U) is optimal. Use the collapsed models for this combination, and the SVI models for the others.
 - The training history of an SVI model with fixed samples is too good. With the default of 8 samples, the difference
-  is approximately 0.1 nats for each observed value. To report a model or to compare models, use `evaluate()`, which
-  uses other samples. [docs/svi-bound.md][svi-bound] gives the measured values.
+  was 0.04 to 0.13 nats for each observed value in 6 tests. To report a model or to compare models, use
+  `evaluate()`, which uses other samples. [docs/svi-bound.md][svi-bound] gives the measured values.
 - A `GPPrior` adds a cost of `O(Q N³)` to each evaluation, for `N` rows.
 - The default optimiser of `fit`, `fit_restarts`, and the prediction methods is `optimiser="adam-lbfgs"`. For an SVI
   model with `sampling="fresh"`, the default of `fit` and `fit_restarts` is `optimiser="adam"`.
