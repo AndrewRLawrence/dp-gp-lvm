@@ -263,8 +263,9 @@ This file records the notable changes of each version. The format follows
   - An example, not a test: the DP-GP-LVM of `experiments.synthetic --variant two-func --restarts 3 --model-seed 0`
     with the two values of `--inducing`. Each value is the best `evaluate()` value of the 3 restarts. The groups of
     the best restart are the same for the two values: the two true groups in the first three rows, and one group in
-    the last row. The `gradient` values are from the present code. They differ from the table above by not more
-    than 5.
+    the last row. The values are from runs with one thread (`OMP_NUM_THREADS=1`), and the table above is from runs
+    with the default number of threads. The number of threads changes the rounding. Thus, the `gradient` values
+    differ from the table above by not more than 5.
 
     | Model options | `gradient` (the default) | `after-adam` |
     |---|---|---|
