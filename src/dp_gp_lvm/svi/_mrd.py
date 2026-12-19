@@ -25,7 +25,7 @@ from dp_gp_lvm.prediction import (
     ViewsMissingDataBound,
 )
 from dp_gp_lvm.svi._base import DEFAULT_SAMPLES, Sampling, SVIModel, log_normal_prior, positive_values, raw_parameters
-from dp_gp_lvm.svi._bound import function_moments
+from dp_gp_lvm.svi._bound import function_moments, inducing_features
 
 
 class SVIMRD(SVIModel):
@@ -191,6 +191,17 @@ class SVIMRD(SVIModel):
             )
         ]
         return torch.cat([mean for mean, _ in moments]), torch.cat([variance for _, variance in moments])
+
+    @override
+    def inducing_features(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        parts = [
+            inducing_features(kernel, x_u, x, mean_function)
+            for kernel, x_u, mean_function in zip(self.kernels, self.x_us, self.mean_functions, strict=True)
+        ]
+        sizes = self.view_dims
+        a = torch.cat([a.expand(size, -1, -1) for (a, _), size in zip(parts, sizes, strict=True)])
+        c = torch.cat([c.expand(size, -1) for (_, c), size in zip(parts, sizes, strict=True)])
+        return a, c
 
     def mean_weights(self) -> list[tuple[torch.Tensor, torch.Tensor]]:
         """Return the posterior means and variances of the weights of the mean function of each view.

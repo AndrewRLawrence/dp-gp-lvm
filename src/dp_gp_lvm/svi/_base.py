@@ -37,6 +37,7 @@ from dp_gp_lvm.svi._bound import (
     sample_points,
     whitened_kl,
 )
+from dp_gp_lvm.svi._inducing import optimal_inducing_distribution
 
 #: How a model draws the samples of the latent points.
 #:
@@ -315,6 +316,24 @@ class SVIModel(LatentVariableModel):
         """
 
     @abstractmethod
+    def inducing_features(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        r"""Return the two quantities that give the function moments at some latent points for each q(U).
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            The latent points, with the shape ``(P, Q)``.
+
+        Returns
+        -------
+        tuple of torch.Tensor
+            The vectors ``a``, with the shape ``(D, M, P)`` or ``(1, M, P)``, and the variances ``c``, with the shape
+            ``(D, P)`` or ``(1, P)``. The function value of observed dimension ``d`` has the mean
+            :math:`a^\top m_d` and the variance :math:`c + a^\top S_d a`, as :meth:`function_moments` gives them.
+            With a mean function, the vectors also have its ``K`` scaled basis functions.
+        """
+
+    @abstractmethod
     def prior_terms(self) -> torch.Tensor:
         """Return the terms of the lower bound that do not depend on the data or on q(X) and q(U).
 
@@ -338,6 +357,42 @@ class SVIModel(LatentVariableModel):
         with torch.no_grad():
             self.u_mean.copy_(mean)
             self.u_tril_raw.copy_(raw_from_lower_triangular(torch.linalg.cholesky(covariance)))
+
+    def optimise_inducing_distribution(self) -> None:
+        """Set q(U) to the optimum of the lower bound for the present values of all other parameters.
+
+        For a Gaussian likelihood, the optimum has a closed form. For each other likelihood, Newton steps find it,
+        and the lower bound is not smaller than before. With a mean function, q(U) includes its weights.
+        :func:`~dp_gp_lvm.fit` calls this method before an evaluation of the objective if its option ``inducing`` is
+        ``"after-adam"`` or ``"optimal"``.
+
+        Raises
+        ------
+        ValueError
+            If the model does not have fixed samples. With new samples for each evaluation, the optimum for one
+            set of samples is not the optimum of the lower bound.
+        """
+        if self.base_samples is None:
+            msg = "The optimum of q(U) needs fixed samples. Make the model with sampling='fixed'."
+            raise ValueError(msg)
+        with torch.no_grad():
+            num_samples = self.base_samples.shape[0]
+            features, residual = self.inducing_features(
+                sample_points(self.latent_mean, self.latent_variance, self.base_samples)
+            )
+            mean, tril = optimal_inducing_distribution(
+                self.likelihood,
+                self.likelihood_hyperparameters,
+                self.y_train.T.repeat(1, num_samples),
+                features,
+                residual,
+                None if self.bias is None else self.bias.unsqueeze(-1),
+                self.u_mean,
+                self.u_tril,
+                1.0 / num_samples,
+            )
+            self.u_mean.copy_(mean)
+            self.u_tril_raw.copy_(raw_from_lower_triangular(tril))
 
     def _draw(self) -> tuple[torch.Tensor | None, torch.Tensor]:
         """Return the points and the standard normal samples for one evaluation of the objective.

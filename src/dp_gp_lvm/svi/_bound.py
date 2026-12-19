@@ -64,6 +64,46 @@ def sample_points(mean: torch.Tensor, variance: torch.Tensor, base_samples: torc
     return points.reshape(-1, mean.shape[-1])
 
 
+def inducing_features(
+    kernel: Kernel, x_u: torch.Tensor, x: torch.Tensor, mean_function: MeanFunction | None = None
+) -> tuple[torch.Tensor, torch.Tensor]:
+    r"""Return the two quantities that give the function moments at some latent points for each q(U).
+
+    With the results ``a`` and ``c``, the function value of observed dimension ``d`` at a latent point has the mean
+    :math:`a^\top m_d` and the variance :math:`c + a^\top S_d a`.
+
+    Parameters
+    ----------
+    kernel : Kernel
+        The kernel batch, with the batch size ``B``.
+    x_u : torch.Tensor
+        The inducing inputs, with the shape ``(M, Q)``.
+    x : torch.Tensor
+        The latent points, with the shape ``(P, Q)``.
+    mean_function : MeanFunction, optional
+        The mean function batch, with the batch size of the kernel and ``K`` basis functions. The default is a zero
+        mean.
+
+    Returns
+    -------
+    tuple of torch.Tensor
+        The vectors ``a``, with the shape ``(B, M, P)``: :math:`L^{-1} k(X_u, x)`. With a mean function, the scaled
+        basis functions are ``K`` more rows, and the shape is ``(B, M + K, P)``. The variances
+        :math:`c = k(x, x) - k(x, X_u) K_{uu}^{-1} k(X_u, x)`, with the shape ``(B, P)``.
+    """
+    a, features = _whitened_features(kernel, x_u, x, mean_function)
+    return features, kernel.covariance_diag(x) - (a**2).sum(dim=1)
+
+
+def _whitened_features(
+    kernel: Kernel, x_u: torch.Tensor, x: torch.Tensor, mean_function: MeanFunction | None
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return :math:`L^{-1} k(X_u, x)`, and the same with the scaled basis functions of the mean function."""
+    l_uu = torch.linalg.cholesky(kernel.covariance_matrix(x_u, include_jitter=True))
+    a = solve_lower(l_uu, kernel.covariance_matrix(x_u, x))
+    return a, a if mean_function is None else torch.cat([a, mean_function.scaled_basis(x)], dim=1)
+
+
 def function_moments(
     kernel: Kernel,
     x_u: torch.Tensor,
@@ -96,11 +136,10 @@ def function_moments(
     tuple of torch.Tensor
         The means and the variances, each with the shape ``(D, P)``.
     """
-    l_uu = torch.linalg.cholesky(kernel.covariance_matrix(x_u, include_jitter=True))
-    a = solve_lower(l_uu, kernel.covariance_matrix(x_u, x))
-    features = a if mean_function is None else torch.cat([a, mean_function.scaled_basis(x)], dim=1)
+    a, features = _whitened_features(kernel, x_u, x, mean_function)
     mean = (u_mean.unsqueeze(1) @ features).squeeze(1)
     projected = transpose(u_tril) @ features
+    # This order of the operations is the order of the gradient terms. A different order changes the rounding.
     variance = kernel.covariance_diag(x) - (a**2).sum(dim=1) + (projected**2).sum(dim=1)
     return mean, variance
 

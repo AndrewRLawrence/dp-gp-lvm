@@ -16,7 +16,7 @@ from functools import partial
 import torch
 
 from dp_gp_lvm.optim import OptimiserName
-from dp_gp_lvm.training import Trainable, fit
+from dp_gp_lvm.training import InducingName, Trainable, fit
 
 
 @dataclass(frozen=True)
@@ -73,6 +73,7 @@ def fit_restarts[M: Trainable](
     *,
     optimiser: OptimiserName | None = None,
     warm_up: int = 0,
+    inducing: InducingName | None = None,
     callback: Callable[[int, int, float], None] | None = None,
 ) -> Restarts[M]:
     """Train one model for each seed with :func:`~dp_gp_lvm.fit`. Keep the model with the lowest final objective.
@@ -99,6 +100,8 @@ def fit_restarts[M: Trainable](
         The optimiser. See :func:`~dp_gp_lvm.fit` for the default.
     warm_up : int, default 0
         The number of steps at the start that do not change the Dirichlet process. See :func:`~dp_gp_lvm.fit`.
+    inducing : {"optimal", "after-adam", "gradient"}, optional
+        How to train q(U) of an SVI model. See :func:`~dp_gp_lvm.fit` for the default.
     callback : callable, optional
         A function that the loop calls after each step with the seed, the step index, and the objective before the
         step.
@@ -132,7 +135,15 @@ def fit_restarts[M: Trainable](
         model = build(seed)
         step_callback = None if callback is None else partial(callback, seed)
         histories.append(
-            fit(model, iterations, learning_rate, optimiser=optimiser, warm_up=warm_up, callback=step_callback)
+            fit(
+                model,
+                iterations,
+                learning_rate,
+                optimiser=optimiser,
+                warm_up=warm_up,
+                inducing=inducing,
+                callback=step_callback,
+            )
         )
         final_objective = getattr(model, "evaluate", model.objective)
         with torch.no_grad():

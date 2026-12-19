@@ -111,6 +111,41 @@ print(restarts.seed, restarts.objectives)  # The seed of that model, and the fin
 
 `fit_restarts` keeps only the best model so far. Thus, not more than two models use memory at the same time.
 
+For a `DPGPLVM`, `refine` can then make the best model better. The optimiser changes a model in small steps. `refine`
+tries large changes: it moves observed dimensions to a different group, joins two groups, divides a group, and turns
+or replaces latent dimensions. After each change, it trains the model for some steps. It keeps the result only if the
+objective is lower. If not, all parameters get their old values again. Thus, the objective never becomes worse:
+
+```python
+from dp_gp_lvm import refine
+
+restarts = fit_restarts(
+    lambda seed: DPGPLVM(y, num_latent_dims=10, num_inducing_points=25, truncation_level=8, seed=seed),
+    seeds=range(5),
+    iterations=600,
+)
+result = refine(restarts.model, iterations=1500, seed=0)  # Changes restarts.model.
+print(result.initial_objective, result.objective)  # The objective before and after.
+```
+
+Short restarts and then `refine` are better than plain restarts with the same CPU time. A test compared them on 14
+data sets that had no part in the design of the method (12 synthetic, 2 real), with the time of 6 default runs for
+each method. The method above used two thirds of its time for restarts with 600 steps and one third for `refine` on
+the best model, in two rounds:
+
+| Method | Lower objective than the better plain restarts | Mean difference of the objective | Adjusted Rand index of the groups |
+|---|---:|---:|---:|
+| Plain restarts, 1500 steps | - | - | 0.79 |
+| Plain restarts, 600 steps | - | - | 0.86 |
+| Restarts with 600 steps, then `refine` | 12 of 14 data sets | -35 | 0.98 |
+| The same, and each second restart from `cluster_start` | 11 of 14 data sets | -44 | 0.99 |
+
+The adjusted Rand index compares the groups with the true groups of the 12 synthetic data sets. A value of 1 is a
+perfect result. Of the two real data sets, the methods were better on one and worse on the other.
+`cluster_start` gives a new model its first groups from clusters of the observed dimensions. The test does not show
+clearly that it adds something to `refine`. `refine` and `cluster_start` are for the `DPGPLVM` only.
+[docs/future-work.md][future-work] gives the test and all results.
+
 A result with one group is usually a local optimum. In a test on synthetic data with two or four groups, 24 of 139 runs
 stopped with one group. For each of these 24 runs, a different run with more groups had a lower objective. Thus, compare
 the objectives of restarts before you use such a result. If the run with one group has the lowest objective, the data
@@ -118,7 +153,6 @@ does not have sufficient evidence for more groups.
 
 If many seeds stop with one group, add `warm_up=400` for 1500 iterations. The first 400 steps then do not change the
 group assignments. Do not use a short warm-up: in the tests, it made the result worse.
-[docs/future-work.md][future-work] gives ideas for a better method.
 
 ### Sequence data
 
@@ -219,6 +253,14 @@ Other properties of the SVI models:
 - The models keep the samples of the latent points (`sampling="fixed"`). The objective is then deterministic, so
   the default optimiser `"adam-lbfgs"` works. `num_samples` sets the number of samples. The optimiser fits these
   samples, so the last value of the training history is too good. Use `evaluate()` to report the objective.
+- By default, the optimiser changes the distribution of the inducing variables, q(U), in each step
+  (`inducing="gradient"`). This needs many steps. With `fit(..., inducing="after-adam")`, the L-BFGS steps set q(U) to
+  its optimum before each evaluation of the objective, and L-BFGS changes only the other parameters. The optimum has a
+  closed form for the Gaussian likelihood, and Newton steps find it for each other likelihood. In a test at equal
+  computation time with the RBF kernel, `"after-adam"` gave a lower objective than the default on each of 18 new data
+  sets. In a small test with the rational quadratic kernel and a larger model, it was not better than the default
+  with three times the steps. Thus, it is an option and not the default. `inducing="optimal"` uses the optimum from
+  the first step. [docs/svi-bound.md][svi-bound] gives the equations and the results.
 - `sampling="fresh"` draws new samples in each step, and `batch_size=` uses a mini-batch of the rows. `fit` then
   uses Adam. Use these settings for large data. Adam needs many more steps than L-BFGS.
 - `fit_restarts` selects the restart with the lowest `evaluate()` value.
@@ -247,6 +289,8 @@ groups from such data. `CHANGELOG.md` gives the measured limits.
 | `PoissonLikelihood`, `BernoulliLikelihood`, `BetaLikelihood`, `MixedLikelihood` | Likelihoods for counts, binary values, proportions, and data with more than one type. | - |
 | `fit` | The training loop. It does Adam steps, then L-BFGS steps. | - |
 | `fit_restarts` | Trains one model for each seed and keeps the model with the lowest final objective. | - |
+| `refine` | Tries large changes of a trained `DPGPLVM`, and keeps a change only if the objective is lower. | - |
+| `cluster_start` | Gives a new `DPGPLVM` its first groups from clusters of the observed dimensions. | - |
 
 Each model has these prediction methods:
 
@@ -311,6 +355,7 @@ Each experiment also takes the options of the extensions:
 | `--mean-function` | `zero` (default), `constant`, `linear` | The mean function of the mapping from the latent space to the data. |
 | `--sampling`, `--samples`, `--batch-size` | - | The samples and the mini-batches of the SVI models. |
 | `--warm-up` | 0 (default) | The number of steps at the start that do not change the group assignments. |
+| `--inducing` | `optimal`, `after-adam`, `gradient` | For `--inference svi`: how the training changes q(U). `gradient` lets the optimiser change q(U). `after-adam` does the same in the Adam steps, and sets q(U) to its optimum before each evaluation of the objective in the L-BFGS steps. `optimal` uses the optimum from the first step. The default is `gradient`. |
 
 A run with options that are not the defaults writes to a directory with the name of the options, for example
 `results/synthetic/svi-matern52/`. Thus, it does not replace the results of the paper settings. These commands are
