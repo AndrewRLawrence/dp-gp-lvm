@@ -78,16 +78,24 @@ expectation. It needs a `q(U)` for each pair of an observed dimension and a comp
 ## Better optima for the DP groups
 
 The objective is not convex, and a run frequently stops in a local optimum. The package has training methods that
-reach a lower objective than plain restarts with the same CPU time: `refine` and `cluster_start` for the `DPGPLVM`,
-and `fit(..., inducing="after-adam")` for the `SVIDPGPLVM`. [training-methods.md](training-methods.md) gives the causes
-of the local optima, the methods, and the results of their tests. The tests and the development data sets in the list
-below are those of that document.
+reach a lower objective than plain restarts with the same CPU time: `refine` for the `DPGPLVM` and the `SVIDPGPLVM`,
+`cluster_start` for the `DPGPLVM`, and `fit(..., inducing="after-adam")` for the `SVIDPGPLVM`.
+[training-methods.md](training-methods.md) gives the causes of the local optima, the methods, and the results of their
+tests. The tests and the development data sets in the list below are those of that document.
 
 ### Ideas that stay open
 
-- **Moves for the SVI model.** `refine` uses the collapsed lower bound of each observed dimension, so it is for the
-  `DPGPLVM` only. A first version for the `SVIDPGPLVM` was 72 lower than the best plain restarts on the 4 development
-  data sets. It did not go to the test on new data, so this is not a confirmed result.
+- **The moves for the SVI model in more cases.** `refine` for an `SVIDPGPLVM` needs the Gaussian likelihood and
+  fixed samples, and its test showed no gain on real data
+  ([results](training-methods.md#results-for-the-moves-of-the-svidpgplvm)). These parts stay open:
+  - Other likelihoods. The moves use the bound of each observed dimension with q(U) at its optimum. This bound has a
+    closed form only for the Gaussian likelihood. For each other likelihood, Newton steps can give it, as in
+    `inducing="after-adam"`, at a higher cost.
+  - Real data. With the full time, the moves gave no gain on the 3 real data sets of the test. A test with more real
+    data sets can show where the moves help.
+  - The division of the time. The method uses about half of its time for the moves, and it uses them after each
+    restart. A rule that stops the moves early if the first trials of a restart keep nothing was not tested.
+  - Mini-batches and new samples in each step. The moves need a deterministic objective, so they need fixed samples.
 - **The number of steps of each restart.** No number of steps was the best for plain restarts. The CMU walk needs
   long restarts: there, plain restarts with 1500 steps were 110 lower than plain restarts with 600 steps, and the
   moves did not close this difference. A rule that selects the number of steps from the first restarts can help.
@@ -110,10 +118,15 @@ below are those of that document.
 - **Newton steps for other likelihoods.** On the 4 data sets of counts, `"after-adam"` was 64 lower than the better
   baseline at equal cost (4 of 4 data sets). Each evaluation is 2 to 4 times as expensive, so a rule for the number
   of Newton steps can make this better.
-- **The objective and the true groups.** A lower objective does not always come with better groups. In the test of
-  the `DPGPLVM`, the methods with a lower objective also had better groups. On the 12 synthetic Gaussian data sets,
-  the adjusted Rand index was 0.62 to 0.74 for each method of the `SVIDPGPLVM`, and 0.79 to 0.99 for each method of
-  the `DPGPLVM`. Thus, the SVI model finds the true groups less frequently, also with the better training.
+- **The objective and the true groups.** A lower objective does not always come with better groups. In the tests of
+  the moves, the methods with a lower objective also had better groups in the mean. But on one data set with four
+  groups, the `SVIDPGPLVM` with moves was 212 lower than the better baseline, and its adjusted Rand index was 0.79
+  against 0.93. The first test of `refine` and the test of `inducing="after-adam"` had the same 12 synthetic Gaussian
+  data sets. On these, the adjusted Rand index was 0.62 to 0.74 for each method of the `SVIDPGPLVM`, and 0.79 to 0.99
+  for each method of the `DPGPLVM`. Thus, the SVI model finds the true groups less frequently, also with the better
+  training. In the test of the moves for the `SVIDPGPLVM`, the index was 0.88 with moves and 0.82 without. That test
+  had different data sets, so its values do not compare with the values of the `DPGPLVM`. No test measured the two
+  models with moves on the same data sets.
 
 ## Mean functions
 
