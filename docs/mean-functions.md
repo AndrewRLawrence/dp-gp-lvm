@@ -37,9 +37,12 @@ give the numbers for this advice:
 - **Do not use a linear mean in the time prior for data without a trend.** The forecast of the control walk became
   worse.
 - **Try a periodic time kernel first for cyclic data.** With this kernel, a linear mean had no clear effect.
-- **Do not use a linear mean in the mapping to find the groups of the observed dimensions.** The training of the
-  DP-GP-LVM then stops in a local optimum with wrong groups more frequently. If the mapping is almost linear and the
-  prediction is more important than the groups, a linear mean in the mapping can help.
+- **Do not use a linear mean in the mapping to find the groups of the observed dimensions.** With plain restarts, the
+  training of the DP-GP-LVM then stops in a local optimum with wrong groups more frequently. If the mapping is almost
+  linear and the prediction is more important than the groups, a linear mean in the mapping can help.
+- **With a linear mean in the mapping, train with restarts and then `refine`.** Start each second restart with
+  `cluster_start`. In a test, this found the true groups much more frequently than plain restarts, but less frequently
+  than the same method with a zero mean.
 - **Compare the models on data that they did not see.** The lower bound does not show if a mean function helps the
   forecast. With a trend in the time prior, the bound was worse also when the forecast was better.
 
@@ -296,8 +299,80 @@ random first groups also have 3000 steps.
 
 With a linear mean, the true groups give the better lower bound for 37 of the 40 data sets. But the random starts find
 the true groups for only one of them. Thus, the problem is the optimisation, not the model. The zero mean has the same
-problem, but it occurs less frequently.
-[Better optima for the DP groups](future-work.md#better-optima-for-the-dp-groups) gives ideas for a solution.
+problem, but it occurs less frequently. The next section gives the result of a better training method.
+
+### Restarts and moves for the DP groups
+
+`refine` and `cluster_start` ([training-methods.md](training-methods.md)) work
+with a mean function. A test compared them with plain restarts on 40 new data sets of the first two types above (20 of
+each type), each with a zero mean and with a linear mean in the mapping. The model had 5 latent dimensions, 20
+inducing points, and 4 DP components. Each method had the CPU time of 6 default runs of 1500 steps on each data set,
+with new seeds and 2 repetitions. The methods were:
+
+- **Plain restarts** with 1500 steps and with 3000 steps. These are the baselines. The comparison uses the better of
+  the two on each data set.
+- **Restarts of two kinds, then moves (the primary method).** Restarts run for the time of two default runs. Then the
+  moves of `refine` run on the best model for the time of one default run. This repeats until the time ends. The
+  restarts are of two kinds in turn: the default start with 1500 steps of `fit`, and `cluster_start` (500 steps) with
+  1000 steps of `fit`.
+- **Default restarts, then moves.** The same method with the default start only.
+
+The methods and their settings came from the data sets of the earlier tests (data seeds 2001 to 2020). The rule for a
+pass is the rule of [the earlier test of `refine`](training-methods.md#the-test-at-equal-cost), and it was written
+before the test. The objective includes the hyperpriors, because each method selects its models with it. Without the
+hyperpriors, the differences of the primary method are larger: 97 lower with a linear mean (37 of 40 data sets) and 105
+lower with a zero mean (31 of 40). The reference is the start at the true groups of the table above, with 2 seeds. It
+does not have the same cost.
+
+| Mean of the mapping | Mean difference for each observed value | 95% interval | Data sets with a lower objective | Mean difference of the objective |
+|---|---:|---|---:|---:|
+| Linear (the primary test) | -0.054 | -0.067 to -0.040 | 35 of 40 | -52 |
+| Zero | -0.073 | -0.101 to -0.047 | 29 of 40 | -70 |
+
+| Mean of the mapping | Method | Adjusted Rand index | Results with the true groups | Results with one group | Error | Data sets at or below the reference |
+|---|---|---:|---:|---:|---:|---:|
+| Linear | Plain restarts, 1500 steps | 0.21 | 0 of 80 | 15 of 80 | 0.518 | 4 of 40 |
+| Linear | Plain restarts, 3000 steps | 0.19 | 0 of 80 | 19 of 80 | 0.528 | 4 of 40 |
+| Linear | Default restarts, then moves | 0.53 | 22 of 80 | 10 of 80 | 0.499 | 13 of 40 |
+| Linear | Restarts of two kinds, then moves | 0.67 | 35 of 80 | 4 of 80 | 0.502 | 21 of 40 |
+| Linear | Reference | 0.98 | 39 of 40 | 0 of 40 | 0.492 | - |
+| Zero | Plain restarts, 1500 steps | 0.42 | 18 of 80 | 20 of 80 | 0.552 | 15 of 40 |
+| Zero | Plain restarts, 3000 steps | 0.42 | 17 of 80 | 21 of 80 | 0.560 | 14 of 40 |
+| Zero | Default restarts, then moves | 0.57 | 42 of 80 | 25 of 80 | 0.538 | 19 of 40 |
+| Zero | Restarts of two kinds, then moves | 0.83 | 56 of 80 | 9 of 80 | 0.502 | 27 of 40 |
+| Zero | Reference | 0.96 | 37 of 40 | 0 of 40 | 0.530 | - |
+
+A result is the model that a method selects in one repetition. The error is for the 8 missing dimensions of the 20
+test points. The last column counts the data sets on which the objective of a method is not more than 1 above the
+objective of the reference.
+
+- The two tests pass. With a linear mean, the primary method has a lower objective than the better plain restarts on
+  35 of 40 data sets. With half of the time, the result is almost the same: 51 lower, on 38 of 40 data sets.
+- The moves find the true groups much more frequently. With a linear mean, the adjusted Rand index increases from 0.21
+  to 0.67. Plain restarts did not find the true groups in any of their 160 results with a linear mean.
+- A linear mean continues to give worse groups than a zero mean: 0.67 against 0.83 with the primary method. Of the 45
+  results without the true groups, 21 have a lower objective than the reference. For these results, the problem is the
+  model, not the optimisation. The other 24 results are local optima.
+- `cluster_start` helps on these data sets. The primary method is 25 lower than the same method without
+  `cluster_start` with a linear mean (lower on 32 of 40 data sets), and 49 lower with a zero mean (23 of 40). The 95%
+  intervals of the two differences do not include zero. In the earlier test, with 2 to 4 groups and larger data sets,
+  its gain was not clear.
+- With a zero mean, the error on the test points was 0.502 with the primary method and 0.552 with plain restarts of
+  1500 steps (95% interval of the difference: -0.087 to -0.014). With a linear mean, the difference was not clear:
+  0.502 against 0.518 (-0.047 to 0.016).
+- Plain restarts with 3000 steps were not better than plain restarts with 1500 steps.
+- The limits of the test: the data sets came from one generator, with two groups and one size of the model.
+
+Before the test, the moves were examined on development data sets. From the best of 8 plain restarts, 3000 steps of
+`refine` made the objective lower on 19 of 20 data sets with a linear mean (60 lower in the mean). Three changes of
+the moves were tried, and none was better on these 20 data sets or on the same data sets with a zero mean. Thus, the
+moves did not change:
+
+- `"split"` divides a group from the ARD weights of its observed dimensions. Then it moves each dimension to the part
+  whose mean hyperparameters give it the better bound. Without this second step, single trials were sometimes better,
+  but complete runs of `refine` were 5 higher with a linear mean and 8 higher with a zero mean.
+- `"rotate"` turns the ARD weights of the kernel, and `"reset"` sets them again. Neither changes the variances of the
+  slopes of a linear mean. When they also changed these variances, `refine` was 1 higher.
 
 ### The first objective of the SVI models
 

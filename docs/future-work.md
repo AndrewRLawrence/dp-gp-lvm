@@ -100,11 +100,8 @@ below are those of that document.
   after the training.
 - **A better first division.** `cluster_start` helped on some data sets with four groups, and it did not help in the
   mean. A different measure than the ARD weights can give better clusters, for example the lower bound of each
-  observed dimension with the hyperparameters of each other dimension.
-- **The moves with a linear mean in the mapping.** With a linear mean, the training finds the true groups much less
-  frequently, but the true groups have the better lower bound ([results](mean-functions.md#dp-groups)). `refine` and
-  `cluster_start` work with a mean function, and the move `"reassign"` uses the lower bound of each observed dimension
-  directly. No test measured the moves on these data sets.
+  observed dimension with the hyperparameters of each other dimension. A first try of this measure in the move
+  `"split"`, on 3 data sets with a linear mean in the mapping, was not better.
 - **The default training of q(U).** `inducing="after-adam"` was better than gradient steps on each of 18 data sets
   with the RBF kernel. A test with 4 data sets, the rational quadratic kernel, and a larger model did not confirm
   this. A larger test with more kernels and sizes can show if `"after-adam"` can become the default, and for which
@@ -128,10 +125,12 @@ The package has constant and linear mean functions, for the time prior and for t
   remainder. The posterior mean of each part has a closed form: the covariance matrix of the part times `μ̄`. The
   package has no method that returns the parts. The parts add up in the latent space. They do not add up in the data
   space, because the mapping is not linear.
-- **The DP groups with a linear mean in the mapping.** The training finds the true groups much less frequently than with
-  a zero mean, but the true groups have the better lower bound ([results](mean-functions.md#dp-groups)). Smaller first
-  values of the variances, or a start with a zero mean, are possible solutions. The ideas in
-  [Better optima for the DP groups](#better-optima-for-the-dp-groups) also apply.
+- **The DP groups with a linear mean in the mapping.** Restarts and `refine` find the true groups much more frequently
+  than plain restarts, but less frequently than with a zero mean: the adjusted Rand index was 0.67 against 0.83
+  ([results](mean-functions.md#restarts-and-moves-for-the-dp-groups)). Of the results without the true groups, about
+  one half have a lower objective than a model that starts at the true groups. For these, a better optimiser is not
+  sufficient: the model itself must change, for example the prior of the variances of the slopes. The other half are
+  local optima. Smaller first values of the variances, or a start with a zero mean, are possible solutions for them.
 
 ## Long sequences
 
