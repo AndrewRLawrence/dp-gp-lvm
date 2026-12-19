@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/AndrewRLawrence/dp-gp-lvm/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AndrewRLawrence/dp-gp-lvm/actions/workflows/ci.yml)
 [![Tests](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/AndrewRLawrence/dp-gp-lvm/badges/tests.json)](https://github.com/AndrewRLawrence/dp-gp-lvm/actions/workflows/ci.yml)
-[![Coverage](https://codecov.io/gh/AndrewRLawrence/dp-gp-lvm/graph/badge.svg)](https://codecov.io/gh/AndrewRLawrence/dp-gp-lvm)
+[![Coverage](https://codecov.io/gh/AndrewRLawrence/dp-gp-lvm/branch/main/graph/badge.svg)](https://codecov.io/gh/AndrewRLawrence/dp-gp-lvm)
 [![PyPI](https://img.shields.io/pypi/v/dp-gp-lvm)](https://pypi.org/project/dp-gp-lvm/)
 ![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14%20%7C%203.15-blue)
 [![PyTorch](https://img.shields.io/badge/PyTorch-2.6%2B-ee4c2c?logo=pytorch&logoColor=white)](https://pytorch.org)
