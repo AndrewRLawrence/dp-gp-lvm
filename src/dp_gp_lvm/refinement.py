@@ -450,7 +450,7 @@ def _reset(model: DPGPLVM, groups: np.ndarray, rng: np.random.Generator) -> bool
 
 
 def _rotate(model: DPGPLVM, rng: np.random.Generator) -> bool:
-    if not isinstance(model.latent_prior, StandardNormalPrior):
+    if not isinstance(model.latent_prior, StandardNormalPrior) or model.x_mean.shape[1] < 2:
         return False
     relevance = _relevance(model)
     weights = relevance + ROTATE_FLOOR * relevance.max()
@@ -512,7 +512,7 @@ def refine(
         The maximum number of training steps of all trials together.
     moves : sequence of str, default ("reassign", "rotate", "reset", "merge", "split")
         The moves, in the order of the trials. ``"rotate"`` and ``"reset"`` are not possible with a latent prior that
-        is not the standard normal prior.
+        is not the standard normal prior. ``"rotate"`` is also not possible with one latent dimension.
     trial_iterations : int, default 200
         The maximum number of L-BFGS steps after one move.
     seed : int, optional

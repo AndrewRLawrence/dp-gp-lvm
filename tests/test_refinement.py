@@ -217,6 +217,12 @@ class TestMoves:
         for new, old in zip((model.x_mean, model.x_u), before, strict=True):
             torch.testing.assert_close(torch.cdist(new, new), torch.cdist(old, old), rtol=1e-10, atol=1e-10)
 
+    def test_rotate_needs_two_latent_dimensions(self, y: np.ndarray) -> None:
+        model = DPGPLVM(y, 1, M, T, seed=0)
+        before = state_of(model)
+        assert not _propose(model, "rotate", np.random.default_rng(0))
+        assert_same_state(model, before)
+
     def test_reset_replaces_the_latent_dimension_with_the_least_relevance(self, trained: DPGPLVM) -> None:
         with torch.no_grad():
             trained.gamma_atoms_raw[:, 1] = -8.0
@@ -369,6 +375,14 @@ class TestRefine:
         fit(model, 30)
         result = refine(model, 50, trial_iterations=10, seed=0)
         assert len(result.moves) > 0
+        assert result.objective <= result.initial_objective
+
+    def test_model_with_one_latent_dimension_can_use_the_other_moves(self, y: np.ndarray) -> None:
+        model = DPGPLVM(y, 1, M, T, seed=0)
+        fit(model, 30)
+        result = refine(model, 50, trial_iterations=10, seed=0)
+        assert len(result.moves) > 0
+        assert "rotate" not in {move.name for move in result.moves}
         assert result.objective <= result.initial_objective
 
     def test_model_with_a_mean_function_can_use_the_moves(self, y: np.ndarray, monkeypatch: pytest.MonkeyPatch) -> None:

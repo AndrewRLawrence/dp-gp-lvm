@@ -214,7 +214,7 @@ This file records the notable changes of each version. The format follows
   all parameters get their values from before the move again. Thus, the objective is never higher after the function
   than before. `Refinement` is the result, with a `Move` record for each trial. The moves are:
   - `"reassign"`: move each observed dimension to the group whose hyperparameters give it the best lower bound.
-  - `"rotate"`: turn two latent dimensions by a random angle.
+  - `"rotate"`: turn two latent dimensions by a random angle. The move is not possible with one latent dimension.
   - `"reset"`: replace the latent dimension with the least relevance by a principal component of the residuals.
   - `"merge"`: join two groups.
   - `"split"`: divide one group into two groups, from clusters of the ARD weights of its observed dimensions.
