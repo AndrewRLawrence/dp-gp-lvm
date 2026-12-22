@@ -16,6 +16,7 @@ inducing points, and `T` DP components.
 - [The Dirichlet process](#the-dirichlet-process)
 - [The GP prior on the latent space](#the-gp-prior-on-the-latent-space)
 - [Samples and optimisers](#samples-and-optimisers)
+- [The optimum of q(U) during training](#the-optimum-of-qu-during-training)
 - [Prediction](#prediction)
 - [References](#references)
 
@@ -268,6 +269,131 @@ DP-GP-LVM with fixed samples gets an objective of 1718 in 1500 steps, and the co
 samples and Adam, the objective is 3020 after 1500 steps. The two SVI values are from `evaluate()`, as in the
 changelog. Thus, the fit to the fixed samples has no effect on this comparison.
 
+## The optimum of q(U) during training
+
+`q(U)` has `D M (M + 3) / 2` parameters, and an optimiser that uses only gradients needs many steps to fit them.
+With fixed samples, the best `q(U)` for given values of all other parameters is available without gradient steps.
+`fit` can use it in the L-BFGS steps, with the option `inducing="after-adam"`.
+
+The model has the whitened variables `v_d = L⁻¹ u_d` with `q(v_d) = N(m_d, S_d)`. Let `p` be one of the `P = N S`
+sample points `x_p`, and let
+
+```text
+a_p = L⁻¹ k(X_u, x_p),      c_p = k(x_p, x_p) − a_pᵀ a_p.
+```
+
+Then the function value at the point has the moments `μ_p = a_pᵀ m_d` and `σ²_p = c_p + a_pᵀ S_d a_p`. The bound of
+observed dimension `d` is
+
+```text
+L_d = Σ_p E_p(μ_p, σ²_p) − KL(N(m_d, S_d) ‖ N(0, I)),
+```
+
+where `E_p` is the expected log-likelihood of the observed value at the point, divided by `S`. The derivatives of
+`L_d` are zero where
+
+```text
+S_d⁻¹ = I + A W Aᵀ,      S_d⁻¹ m_d = A (g + W μ),      g_p = ∂E_p / ∂μ_p,      W_pp = −2 ∂E_p / ∂σ²_p,
+```
+
+with the columns `a_p` in the matrix `A`, which has the shape `(M, P)`. With a
+[mean function](mean-functions.md#the-svi-bound), `v_d` also has the `K` weights of the mean function, and `a_p` also
+has the `K` scaled basis functions at the point. The equations do not change, and `c_p` uses only the kernel.
+
+- **Gaussian likelihood.** `W_pp = β / S`, and `g + W μ = W (y − b)` with the offset `b`. The two do not depend on
+  `q(U)`, so the equations give the optimum in one step. This is the `q(U)` of the section
+  [Relation to the collapsed bound](#relation-to-the-collapsed-bound), with sums over the samples in place of the psi
+  statistics. A missing value has `W_pp = 0` and `g_p = 0`.
+- **Other likelihoods.** `g` and `W` depend on `q(U)`. The equations are then one step of Newton's method on the
+  natural parameters, which is a natural-gradient step with the step size 1 (Khan and Lin, 2017; Salimbeni et al.,
+  2018). The model repeats the step until the bound does not increase more, for not more than 20 steps. During
+  training, each start is the result of the last evaluation, so a small number of steps is sufficient. If a step makes
+  the bound of an observed dimension smaller, the step becomes shorter for that dimension. For a likelihood that is
+  not log-concave, such as the Student-t likelihood, a negative `W_pp` becomes zero. The result is then not the exact
+  optimum, but the bound is never smaller than before the steps.
+
+`SVIModel.optimise_inducing_distribution()` does this calculation and writes the result into the model.
+
+`fit` has three ways to train `q(U)`, with the option `inducing`:
+
+- `"gradient"`: the optimiser changes `q(U)` as it changes each other parameter. This is the default.
+- `"after-adam"`: the Adam steps change `q(U)` as they change each other parameter. Then `fit` sets `q(U)` to its
+  optimum before each evaluation of the objective in the L-BFGS steps, and one more time at the end. L-BFGS changes
+  only the other parameters.
+- `"optimal"`: `fit` sets `q(U)` to its optimum before each evaluation, from the first step.
+
+The gradient of the other parameters is correct without a derivative through the optimum: at the optimum, the
+derivative of the bound with respect to `q(U)` is zero, so the chain rule adds nothing (the envelope theorem). For the
+likelihoods without the exact optimum, this is an approximation.
+
+The objective has many local optima, and the first steps of a run select one of them. Thus, `"after-adam"` and
+`"optimal"` give different results:
+
+- With `"after-adam"`, the first steps are the steps of `"gradient"`. The run then stops near the result of a much
+  longer run with gradient steps.
+- With `"optimal"`, the model fits the data from the first step, as a model with the collapsed bound does. The run
+  can stop in a different local optimum, which can be better or worse.
+
+These are the conditions of the two options with the optimum:
+
+- The model has fixed samples and no mini-batches. The optimum for one set of new samples or one batch is not the
+  optimum for the data.
+- `"after-adam"` needs the optimiser `"adam-lbfgs"`.
+- For a likelihood that is not Gaussian, the Newton steps make one evaluation of the objective 2 to 4 times as
+  expensive (measured: 2 times for counts, 3.4 times for binary values).
+- The two options also set a `q(U)` that is frozen (`requires_grad` is `False`).
+
+### Results of a test at equal cost
+
+A test compared the options for the `SVIDPGPLVM` on data and seeds that had no part in the development.
+[training-methods.md](training-methods.md#the-test-at-equal-cost) gives its rules. Each method was a sequence of
+restarts that got the same CPU time: 6 times the time of one run of 1500 steps with `"gradient"`. The restarts of
+`"after-adam"` and `"optimal"` had 1500 steps. The baselines were restarts with `"gradient"` and 1500, 3000, or 4500
+steps, and each comparison uses the baseline that is better on the data set. The score is `evaluate()` with 64
+samples. The test had 18 data sets with 3 repetitions: 12 synthetic Gaussian data sets, 4 synthetic data sets of
+counts with the Poisson likelihood, and 2 real data sets. The model had the RBF kernel, 5 latent dimensions, 25
+inducing points, 8 DP components, and 8 fixed samples.
+
+| Comparison | Mean difference for each observed value | 95% interval | Data sets with a lower objective | Mean difference of the objective |
+|---|---:|---|---:|---:|
+| `"after-adam"` against the better baseline (the primary test) | -0.0254 | -0.0334 to -0.0180 | 18 of 18 | -69 |
+| `"optimal"` against the better baseline | -0.0156 | -0.0274 to -0.0041 | 15 of 18 | -43 |
+| `"after-adam"` against `"optimal"` | -0.0098 | -0.0181 to -0.0023 | 12 of 18 | -27 |
+| `"after-adam"` against `"gradient"` with 1500 steps | -0.0646 | -0.0842 to -0.0478 | 18 of 18 | -190 |
+| `"gradient"` with 4500 steps against 1500 steps | -0.0344 | -0.0561 to -0.0163 | 15 of 18 | -108 |
+
+- `"after-adam"` passes the rule of the test. It is also lower in each family of data sets: -65 on the Gaussian
+  data sets (12 of 12), -64 on the counts (4 of 4), and -104 on the real data sets (2 of 2).
+- With half of the time, the result is the same: -101, and lower on 17 of 18 data sets.
+- The groups are not worse. The adjusted Rand index of the selected model on the 16 synthetic data sets is 0.72 for
+  `"after-adam"`, 0.68 for `"optimal"`, and 0.59 to 0.65 for the baselines.
+- `"optimal"` is better than the baselines in the mean, but it is worse on 3 of the 12 Gaussian data sets, by 42 to
+  100.
+
+A second, small family had 4 of the data sets with the rational quadratic kernel and a larger model (10 latent
+dimensions, 35 inducing points, 15 DP components). These are the mean `evaluate()` values of 3 repetitions:
+
+| Data set | `"gradient"`, 1500 steps | `"gradient"`, 4500 steps | `"after-adam"` | `"optimal"` |
+|---|---:|---:|---:|---:|
+| Synthetic, 2 groups | 2572.4 | 2423.0 | 2588.7 | 2289.1 |
+| Synthetic, 3 groups | 3043.9 | 3146.5 | 3012.1 | 3066.6 |
+| Synthetic, 4 groups | 3861.3 | 3722.7 | 3752.5 | 3643.9 |
+| CMU walk | 1836.5 | 1477.3 | 1515.1 | 1283.9 |
+
+- Against the better baseline, `"after-adam"` is 50 higher in the mean (0.0213 for each observed value, interval
+  -0.0081 to 0.0635), and lower on 1 of the 4 data sets.
+- Against `"gradient"` with the same 1500 steps, `"after-adam"` is 111 lower in the mean, and lower on 3 of 4.
+  Against `"gradient"` with 4500 steps, it is 25 higher, and lower on 1 of 4.
+- `"optimal"` is 96 lower than the better baseline in the mean, and lower on 3 of 4.
+- The results of the repetitions are far apart: the standard error of a difference is up to 239. Thus, 4 data sets
+  do not show which option is better for this model. The family changes the kernel and the size of the model
+  together, so it also does not show which of the two has the effect.
+
+The rule for the default was written before the test: `"after-adam"` becomes the default only if it passes the
+primary test and is not worse than the better baseline in the mean of the second family. It passes the primary test,
+and it is worse in the second family. Thus, `"gradient"` stays the default, and `"after-adam"` is an option. For a
+model as in the primary test, `"after-adam"` is the better selection.
+
 ## Prediction
 
 `q(U)` is explicit, so a test row adds only its own term to the bound:
@@ -296,9 +422,13 @@ likelihood gives the moments of `y*`, and the result is the mean and the varianc
   inputs in Gaussian processes. JMLR 17, 2016.
 - J. Hensman, N. Fusi, and N. D. Lawrence. Gaussian processes for big data. UAI, 2013.
 - J. Hensman, A. Matthews, and Z. Ghahramani. Scalable variational Gaussian process classification. AISTATS, 2015.
+- M. E. Khan and W. Lin. Conjugate-computation variational inference: converting variational inference in
+  non-conjugate models to inferences in conjugate models. AISTATS, 2017.
 - V. Lalchand, A. Ravuri, and N. D. Lawrence. Generalised GPLVM with stochastic variational inference. AISTATS,
   2022.
 - A. R. Lawrence, C. H. Ek, and N. D. F. Campbell. DP-GP-LVM: a Bayesian non-parametric model for learning
   multivariate dependency structures. ICML, 2019.
 - M. Opper and C. Archambeau. The variational Gaussian approximation revisited. Neural Computation 21, 2009.
 - C. E. Rasmussen and C. K. I. Williams. Gaussian processes for machine learning. MIT Press, 2006.
+- H. Salimbeni, S. Eleftheriadis, and J. Hensman. Natural gradients in practice: non-conjugate variational inference
+  in Gaussian process models. AISTATS, 2018.

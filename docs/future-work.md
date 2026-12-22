@@ -77,30 +77,45 @@ expectation. It needs a `q(U)` for each pair of an observed dimension and a comp
 
 ## Better optima for the DP groups
 
-The objective is not convex, and the DP assignments frequently stop in a local optimum. The tests of the warm-up have
-577 runs of 1500 steps, with different training schedules, on 19 problems. A problem is a model and a synthetic data set
-with two or four true groups. The lowest objective of all runs on a problem is the lowest known objective.
+The objective is not convex, and a run frequently stops in a local optimum. The package has training methods that
+reach a lower objective than plain restarts with the same CPU time: `refine` and `cluster_start` for the `DPGPLVM`,
+and `fit(..., inducing="after-adam")` for the `SVIDPGPLVM`. [training-methods.md](training-methods.md) gives the causes
+of the local optima, the methods, and the results of their tests. The tests and the development data sets in the list
+below are those of that document.
 
-- A run with the default training stops at an objective that is 243 higher than the lowest known objective (median of
-  139 runs).
-- 24 of these 139 runs stopped with one group. For each of them, a different run with more groups has a lower objective.
-  Thus, one group was the result of the optimisation, not of the evidence.
-- The run with the lowest known objective has the true groups in 11 of the 19 problems. In the others, it has a
-  different division, and in 2 problems it has one group. Thus, a lower objective does not always give the true groups.
+### Ideas that stay open
 
-`fit_restarts` and a long `warm_up` help, but they do not solve the problem. These are ideas for a better method:
-
-- **First values from the data.** Now, the first assignments are random. A first clustering of the observed dimensions
-  can replace them, for example from the ARD weights of one GP for each dimension on the latent space of a trained
-  `SVIBayesianGPLVM`.
-- **Split and merge moves.** After convergence, split a group or merge two groups, train for some steps, and keep the
-  result if the objective is lower. Hughes and Sudderth (2013) use birth and merge moves for DP mixture models. A move of
-  this type can leave a local optimum, and the objective never becomes worse.
-- **Restarts that stop early.** Train many seeds for a small number of steps and continue only the best ones. The
-  cost of a fixed number of full restarts then gives more seeds.
-
-A study must use more than one data set, and it must confirm the result with new seeds. A first study of the warm-up
-gave a large improvement, and new seeds did not confirm it.
+- **Moves for the SVI model.** `refine` uses the collapsed lower bound of each observed dimension, so it is for the
+  `DPGPLVM` only. A first version for the `SVIDPGPLVM` was 72 lower than the best plain restarts on the 4 development
+  data sets. It did not go to the test on new data, so this is not a confirmed result.
+- **The number of steps of each restart.** No number of steps was the best for plain restarts. The CMU walk needs
+  long restarts: there, plain restarts with 1500 steps were 110 lower than plain restarts with 600 steps, and the
+  moves did not close this difference. A rule that selects the number of steps from the first restarts can help.
+- **Restarts that stop early.** Train many seeds for a small number of steps and continue only the best ones. On the
+  development data sets, this changed the mean result by not more than 21. Thus, it had no part in the test on new
+  data.
+- **A different start of the latent space for each seed.** All seeds start at the same principal components. A random
+  rotation of this start with a smaller first variance gave no clear gain on the development data sets: 12 lower in
+  the mean, and better on 2 of 4 data sets. The moves `"rotate"` and `"reset"` of `refine` change the latent space
+  after the training.
+- **A better first division.** `cluster_start` helped on some data sets with four groups, and it did not help in the
+  mean. A different measure than the ARD weights can give better clusters, for example the lower bound of each
+  observed dimension with the hyperparameters of each other dimension.
+- **The moves with a linear mean in the mapping.** With a linear mean, the training finds the true groups much less
+  frequently, but the true groups have the better lower bound ([results](mean-functions.md#dp-groups)). `refine` and
+  `cluster_start` work with a mean function, and the move `"reassign"` uses the lower bound of each observed dimension
+  directly. No test measured the moves on these data sets.
+- **The default training of q(U).** `inducing="after-adam"` was better than gradient steps on each of 18 data sets
+  with the RBF kernel. A test with 4 data sets, the rational quadratic kernel, and a larger model did not confirm
+  this. A larger test with more kernels and sizes can show if `"after-adam"` can become the default, and for which
+  models `"optimal"` is better. In the small test, `"optimal"` was the best method on 3 of 4 data sets.
+- **Newton steps for other likelihoods.** On the 4 data sets of counts, `"after-adam"` was 64 lower than the better
+  baseline at equal cost (4 of 4 data sets). Each evaluation is 2 to 4 times as expensive, so a rule for the number
+  of Newton steps can make this better.
+- **The objective and the true groups.** A lower objective does not always come with better groups. In the test of
+  the `DPGPLVM`, the methods with a lower objective also had better groups. On the 12 synthetic Gaussian data sets,
+  the adjusted Rand index was 0.62 to 0.74 for each method of the `SVIDPGPLVM`, and 0.79 to 0.99 for each method of
+  the `DPGPLVM`. Thus, the SVI model finds the true groups less frequently, also with the better training.
 
 ## Mean functions
 
@@ -141,8 +156,6 @@ limit:
 - M. Heinonen, H. Mannerström, J. Rousu, S. Kaski, and H. Lähdesmäki.
   [Non-stationary Gaussian process regression with Hamiltonian Monte Carlo](https://arxiv.org/abs/1508.04319).
   AISTATS, 2016.
-- M. C. Hughes and E. B. Sudderth. Memoized online variational inference for Dirichlet process mixture models. NIPS,
-  2013.
 - M. M. Noack, H. Luo, and M. D. Risser.
   [A unifying perspective on non-stationary kernels for deeper Gaussian processes](https://arxiv.org/abs/2309.10068).
   arXiv 2309.10068, 2023.

@@ -209,6 +209,75 @@ This file records the notable changes of each version. The format follows
 
   A long warm-up prevents the one group, but the result continues to depend on the seed. A short warm-up makes the
   result worse. Thus, restarts (`fit_restarts`) are the first remedy, and the warm-up is not the default.
+- `refine(model, iterations)`: moves on a trained `DPGPLVM` that the optimiser cannot make in small steps. A trial is
+  one move and then not more than 200 L-BFGS steps. The model keeps the result only if the objective is lower. If not,
+  all parameters get their values from before the move again. Thus, the objective is never higher after the function
+  than before. `Refinement` is the result, with a `Move` record for each trial. The moves are:
+  - `"reassign"`: move each observed dimension to the group whose hyperparameters give it the best lower bound.
+  - `"rotate"`: turn two latent dimensions by a random angle. The move is not possible with one latent dimension.
+  - `"reset"`: replace the latent dimension with the least relevance by a principal component of the residuals.
+  - `"merge"`: join two groups.
+  - `"split"`: divide one group into two groups, from clusters of the ARD weights of its observed dimensions.
+- `cluster_start(model)`: first groups of a new `DPGPLVM` from the data. The function trains the latent space with
+  separate hyperparameters for each observed dimension. It then puts the observed dimensions with similar ARD weights
+  into one group (Ward's method).
+- A test compared restarts and `refine` with plain restarts (`fit_restarts`) at equal CPU time: the time of 6 default
+  runs for each method on each data set. The methods and the rule for a pass were written before the test. The data
+  sets had no part in the design of the methods: 12 synthetic data sets with 2 to 4 groups, and 2 real data sets
+  (colposcopy images and a CMU walk). The comparison uses the better of two baselines on each data set: plain restarts
+  with 600 steps and with 1500 steps. The difference is the mean of 4 repetitions.
+
+  | Method | Data sets with a lower objective than the better baseline | Mean difference of the objective | 95% interval of the mean difference for each observed value |
+  |---|---|---|---|
+  | Restarts with the default start and with `cluster_start` in turn, then `refine` (the primary method) | 11 of 14 | -44 | -0.027 to -0.004 |
+  | Restarts with the default start, then `refine` | 12 of 14 | -35 | -0.021 to -0.004 |
+
+  - The two methods pass the rule: the mean difference is below zero, the interval does not include zero, and the
+    method is better on at least two thirds of the data sets.
+  - `refine` gives the gain. Restarts with 600 steps and `refine` are 75 lower than restarts with 600 steps alone,
+    on 13 of 14 data sets. The test does not show clearly that `cluster_start` adds something (9 lower in the mean,
+    and the interval includes zero).
+  - The adjusted Rand index of the groups on the synthetic data sets is 0.99 and 0.98 for the two methods, and 0.79
+    and 0.86 for plain restarts with 1500 and 600 steps.
+  - On the real data sets, the two methods are better on the colposcopy images (49 and 104 lower) and worse on the
+    CMU walk (34 and 92 higher).
+  - [docs/training-methods.md](docs/training-methods.md) gives the methods, the rule, and all results.
+- [docs/training-methods.md](docs/training-methods.md): the local optima of the training, their causes, the
+  training methods of the package, and the results of the tests at equal CPU time.
+  [docs/future-work.md](docs/future-work.md) keeps the ideas that stay open.
+- The argument `inducing` of `fit` and `fit_restarts`, the experiment option `--inducing`, and the method
+  `optimise_inducing_distribution()` of the SVI models: the optimum of q(U) during training. For given values of all
+  other parameters and fixed samples, the best q(U) has a closed form for the Gaussian likelihood, and Newton steps
+  find it for each other likelihood. The optimum includes the weights of a mean function.
+  - `inducing="gradient"`: the optimiser changes q(U) as it changes each other parameter. This is the default, so the
+    results of the SVI models do not change.
+  - `inducing="after-adam"`: the L-BFGS steps set q(U) to its optimum before each evaluation of the objective, and
+    L-BFGS changes only the other parameters.
+  - `inducing="optimal"`: the same, from the first step.
+  - A test compared restarts of the `SVIDPGPLVM` at equal CPU time, with the rules of the test of `refine`, on 18 new
+    data sets (12 synthetic Gaussian data sets, 4 synthetic data sets of counts, and 2 real data sets). The baselines
+    were restarts with `"gradient"` and 1500, 3000, or 4500 steps. Restarts with `"after-adam"` and 1500 steps were
+    lower than the better baseline on 18 of 18 data sets: 69 lower in the mean `evaluate()` value, with a 95% interval
+    of -0.033 to -0.018 for each observed value. Against `"gradient"` with 1500 steps, they were 190 lower.
+  - A second, small family had 4 data sets with the rational quadratic kernel and a larger model. There,
+    `"after-adam"` was 111 lower than `"gradient"` with 1500 steps, but 50 higher than the better baseline, and the
+    intervals include zero. The rule from before the test makes `"after-adam"` the default only if it is not worse in
+    this family. Thus, it is an option.
+  - An example, not a test: the DP-GP-LVM of `experiments.synthetic --variant two-func --restarts 3 --model-seed 0`
+    with the two values of `--inducing`. Each value is the best `evaluate()` value of the 3 restarts. The groups of
+    the best restart are the same for the two values: the two true groups in the first three rows, and one group in
+    the last row. The values are from runs with one thread (`OMP_NUM_THREADS=1`), and the table above is from runs
+    with the default number of threads. The number of threads changes the rounding. Thus, the `gradient` values
+    differ from the table above by not more than 5.
+
+    | Model options | `gradient` (the default) | `after-adam` |
+    |---|---|---|
+    | `--inference svi` | 1719.7 | 1641.1 |
+    | `--inference svi --kernel rational-quadratic` | 2034.2 | 1670.2 |
+    | `--inference svi --kernel matern52` | 2150.1 | 2085.2 |
+    | `--inference svi --samples 16` | 1794.8 | 1517.5 |
+
+  - [docs/svi-bound.md](docs/svi-bound.md) gives the equations and all results.
 - `SVIBayesianGPLVM`: the Bayesian GP-LVM with stochastic variational inference (SVI). It uses the doubly stochastic
   lower bound of Lalchand, Ravuri, and Lawrence (AISTATS 2022). The bound keeps q(U) as parameters and uses samples
   of the latent points. Thus, the model works with each kernel family (`kernel=`), each likelihood (`likelihood=`),
