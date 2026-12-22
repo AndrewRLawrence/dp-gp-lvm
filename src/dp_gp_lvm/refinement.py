@@ -42,6 +42,7 @@ import numpy as np
 import torch
 
 from dp_gp_lvm._bound import collapsed_factors, inducing_cholesky, with_mean
+from dp_gp_lvm._init import leading_eigenvectors
 from dp_gp_lvm._numerics import positive, transpose
 from dp_gp_lvm.distributions import log_normal_log_pdf, multinomial_entropy
 from dp_gp_lvm.dp_gp_lvm import DPGPLVM
@@ -649,9 +650,9 @@ def _reset(model: RefinableModel, groups: np.ndarray, rng: np.random.Generator) 
         group = int(rng.choice([-1, *used]))
         if group >= 0:
             residuals = residuals[:, _dims_of(model, groups == group)]
-        left, singular_values, _ = np.linalg.svd(residuals - residuals.mean(axis=0), full_matrices=False)
-        component = int(rng.choice(min(RESET_COMPONENTS, len(singular_values))))
-        new = torch.as_tensor(left[:, component] * math.sqrt(len(left)), dtype=model.x_mean.dtype)
+        component = int(rng.choice(min(RESET_COMPONENTS, *residuals.shape)))
+        left = leading_eigenvectors(residuals - residuals.mean(axis=0), component + 1)[:, component]
+        new = torch.as_tensor(left * math.sqrt(len(left)), dtype=model.x_mean.dtype)
         nearest = torch.cdist(model.x_u, model.x_mean).argmin(dim=1)
         raw_value = float(_inverse_positive(torch.tensor(RESET_VALUE, dtype=torch.float64)))
         model.x_mean[:, latent_dim] = new.to(model.x_mean.device)

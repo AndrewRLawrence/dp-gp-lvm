@@ -403,6 +403,13 @@ These changes are compatible:
 - `standardise` in `experiments/_common.py` finds a constant column with a tolerance. Before, it compared the standard
   deviation with zero. The mean of equal values can have a rounding error, so the standard deviation was not always
   exactly zero, and the function then divided the rounding error by itself. The column became 1 or −1.
+- Two models with the same data and the same seed have exactly the same initial values if numpy uses MKL, for example
+  from conda-forge. Before, the last bits of the PCA values could change from model to model. The objective after the
+  training then also changed, by 2e-12 to 6e-12 in the tests. The cause is the memory alignment of a work array of
+  `numpy.linalg.eigh`. The PCA now uses `torch.linalg.eigh`, which aligns this array. The PCA values change only by
+  rounding errors.
+- The `"reset"` move of `refine` had the same problem with `numpy.linalg.svd`. It now uses the same function as the PCA.
+  The new latent dimension can have the opposite sign. The sign does not change the objective.
 
 ## [0.1.0a0] - 2026-12-15
 

@@ -5,8 +5,9 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import torch
+from helpers import heap_changes
 
-from dp_gp_lvm._init import nearest_neighbour, nearest_observed_neighbour, pca_latent_init
+from dp_gp_lvm._init import leading_eigenvectors, nearest_neighbour, nearest_observed_neighbour, pca_latent_init
 from dp_gp_lvm._numerics import as_numpy, as_tensor, column_scale, inverse_softplus, positive
 
 
@@ -55,6 +56,20 @@ def test_pca_works_for_few_observations(rng: np.random.Generator) -> None:
     x = pca_latent_init(y, 3)
     assert x.shape == (4, 3)
     assert np.all(np.isfinite(x))
+
+
+def test_pca_gives_the_same_bits_in_each_call(rng: np.random.Generator) -> None:
+    y = rng.standard_normal((50, 12))
+    first = pca_latent_init(y, 3)
+    for _ in heap_changes(rng, 100):
+        np.testing.assert_array_equal(pca_latent_init(y, 3), first)
+
+
+def test_leading_eigenvectors_are_the_left_singular_vectors(rng: np.random.Generator) -> None:
+    y = rng.standard_normal((10, 5))
+    vectors = leading_eigenvectors(y, 3)
+    left, _, _ = np.linalg.svd(y, full_matrices=False)
+    np.testing.assert_allclose(np.abs(np.sum(vectors * left[:, :3], axis=0)), 1.0)
 
 
 @pytest.mark.parametrize(("shape", "q"), [((5,), 1), ((5, 4), 4), ((5, 4), 0)])

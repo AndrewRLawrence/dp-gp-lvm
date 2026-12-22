@@ -3,6 +3,31 @@
 from __future__ import annotations
 
 import numpy as np
+import torch
+
+
+def leading_eigenvectors(y: np.ndarray, count: int) -> np.ndarray:
+    """Return the leading eigenvectors of ``y @ y.T``. They are also the leading left singular vectors of ``y``.
+
+    The function gives the same bits in each call. With MKL, the last bits of a LAPACK result depend on the memory
+    alignment of the work array. ``numpy.linalg.eigh``, ``numpy.linalg.svd``, and ``torch.linalg.svd`` do not align this
+    array, so their results can change from call to call. ``torch.linalg.eigh`` aligns it.
+
+    Parameters
+    ----------
+    y : numpy.ndarray
+        The data, with the shape ``(N, D)``.
+    count : int
+        The number of eigenvectors ``K``. It must not be more than ``N``.
+
+    Returns
+    -------
+    numpy.ndarray
+        The eigenvectors as columns, with the shape ``(N, K)``. The largest eigenvalue is first. Each sign is arbitrary.
+    """
+    y = np.asarray(y, dtype=np.float64)
+    eigenvectors = torch.linalg.eigh(torch.from_numpy(y @ y.T)).eigenvectors
+    return eigenvectors.contiguous().numpy()[:, ::-1][:, :count]
 
 
 def pca_latent_init(y: np.ndarray, num_latent_dims: int) -> np.ndarray:
@@ -36,8 +61,7 @@ def pca_latent_init(y: np.ndarray, num_latent_dims: int) -> np.ndarray:
             f"N={num_samples}, D={num_dims}."
         )
         raise ValueError(msg)
-    _, eigenvectors = np.linalg.eigh(y @ y.T)
-    x_0 = eigenvectors[:, ::-1][:, :num_latent_dims]
+    x_0 = leading_eigenvectors(y, num_latent_dims)
     signs = np.sign(x_0[np.argmax(np.abs(x_0), axis=0), np.arange(num_latent_dims)])
     x_0 = x_0 * np.where(signs == 0.0, 1.0, signs)
     return x_0 / np.mean(x_0.std(axis=0, ddof=1))
