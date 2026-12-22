@@ -296,6 +296,47 @@ This file records the notable changes of each version. The format follows
     | `--inference svi --samples 16` | 1794.8 | 1517.5 |
 
   - [docs/svi-bound.md](docs/svi-bound.md) gives the equations and all results.
+- `refine` also takes a trained `SVIDPGPLVM` that has the Gaussian likelihood and fixed samples. For a different
+  likelihood and for `sampling="fresh"`, it raises a `ValueError`. These things are different from the `DPGPLVM`:
+  - The moves use the SVI bound of each observed dimension with q(U) at its optimum and with the fixed samples of
+    the model. Each evaluation of the L-BFGS steps of a trial first sets q(U) to its optimum, as
+    `inducing="after-adam"` does.
+  - `evaluate()` decides if the model keeps a trial. It uses other samples than the training. Thus, a trial that
+    only fits the fixed samples does not stay. A rejected trial also puts back all buffers and the state of the
+    sample generator.
+  - After training, an observed dimension of this model can have its probability on two DP components. A move
+    changes only the assignments that it moves, and `"reassign"` moves an assignment only if one group is better
+    than the mix.
+  - A sixth move, `"train"`, makes no change and only trains the model for more steps. It is possible only if the
+    model kept a different move after the last `"train"`. The default moves for an `SVIDPGPLVM` have `"train"` after
+    each other move. The default moves for a `DPGPLVM` do not change, and the results of `refine` for a `DPGPLVM`
+    are bit-identical to the results before this change.
+  - Use `refine` after each restart, and then select the model with the lowest `evaluate()` value. On the
+    development data sets, `refine` on the best restart only was not better than plain restarts.
+- A test compared restarts with `refine` and plain restarts of the `SVIDPGPLVM` at equal CPU time, with the rules of
+  the tests of `refine` above. The method was, for each restart: `fit` with `inducing="after-adam"` and 1500 steps,
+  then `refine` with 1500 steps and the default moves. The method, its settings, and the rule for a pass were written
+  before the test. The data sets had no part in the design of the method: 12 synthetic Gaussian data sets with 2 to 4
+  groups, and 3 real data sets (colposcopy images, a CMU walk, and skin images). The baselines were plain restarts
+  with `"after-adam"` and 1500 steps, and with `"gradient"` and 1500 or 4500 steps. The score is `evaluate()`, and
+  the difference is the mean of 3 repetitions.
+
+  | Comparison | Data sets with a lower objective | Mean difference of the objective | 95% interval of the mean difference for each observed value |
+  |---|---|---|---|
+  | Restarts with `refine` against the better baseline (the primary test) | 13 of 15 | -54 | -0.031 to -0.011 |
+  | Restarts with `refine` against plain restarts with `"after-adam"` | 13 of 15 | -55 | -0.031 to -0.011 |
+  | Restarts with `refine` against plain restarts with `"gradient"` and 4500 steps | 15 of 15 | -169 | -0.068 to -0.040 |
+  | Restarts with `refine` against plain restarts with `"gradient"` and 1500 steps | 15 of 15 | -299 | -0.112 to -0.074 |
+
+  - The method passes the rule. The better baseline was `"after-adam"` on 14 of the 15 data sets.
+  - The gain is on the synthetic data sets: 67 lower in the mean, and lower on 12 of 12. On the 3 real data sets,
+    the method was not different from plain restarts with `"after-adam"`: 29 lower on the colposcopy images, 16
+    higher on the CMU walk, and 2 higher on the skin images. The interval for the real data sets includes zero.
+  - The adjusted Rand index of the groups on the synthetic data sets is 0.88 for the method, 0.82 for plain restarts
+    with `"after-adam"`, and 0.69 and 0.65 for `"gradient"` with 1500 and 4500 steps. No result had one group.
+  - The time unit of the test was measured while the machine had more load than in most of the test. Thus, the time
+    of each method was that of 6 to 9 default runs. Each method had the same CPU time.
+  - [docs/training-methods.md](docs/training-methods.md) gives the method, the rule, and all results.
 - `SVIBayesianGPLVM`: the Bayesian GP-LVM with stochastic variational inference (SVI). It uses the doubly stochastic
   lower bound of Lalchand, Ravuri, and Lawrence (AISTATS 2022). The bound keeps q(U) as parameters and uses samples
   of the latent points. Thus, the model works with each kernel family (`kernel=`), each likelihood (`likelihood=`),
