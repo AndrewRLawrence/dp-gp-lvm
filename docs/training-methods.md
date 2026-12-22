@@ -23,6 +23,7 @@ were better than plain restarts with the same CPU time:
 |---|---|---|
 | `DPGPLVM` | Restarts with 600 steps, then `refine` on the best model. | A lower objective on 12 of 14 data sets, and better groups. |
 | `DPGPLVM` | The same, and each second restart from `cluster_start`. | A lower objective on 11 of 14 data sets. The test does not show clearly that `cluster_start` adds something. |
+| `DPGPLVM` | The same with 1500 steps, on small data sets with two groups and a zero or a linear mean in the mapping. | A lower objective on 35 of 40 data sets with a linear mean and on 29 of 40 with a zero mean, and better groups. There, `cluster_start` gave a gain in the mean. |
 | `SVIDPGPLVM` | Restarts with `inducing="after-adam"`. | A lower objective on 18 of 18 data sets with the RBF kernel. A small test with the rational quadratic kernel and a larger model did not confirm this. Thus, `"gradient"` stays the default. |
 
 `refine` and `cluster_start` are for the `DPGPLVM` only. The section "Quick start" of the
@@ -115,6 +116,15 @@ The baselines were plain restarts with 600 steps and with 1500 steps. The two me
 
 The limits of the test: each model had 5 latent dimensions, 25 inducing points, and 8 DP components. The synthetic data
 sets came from one generator, with 80 to 113 rows and 22 to 38 observed dimensions.
+
+A second test had 40 new synthetic data sets with two groups (60 rows and 16 observed dimensions), each with a zero
+mean and with a linear mean in the mapping, and a model with 4 DP components
+([results](mean-functions.md#restarts-and-moves-for-the-dp-groups)). The restarts had 1500 steps, and the baselines
+were plain restarts with 1500 steps and with 3000 steps. Restarts of two kinds, then moves, passed the same rule with
+each mean: 52 lower than the better baseline with a linear mean (35 of 40 data sets), and 70 lower with a zero mean
+(29 of 40). There, `cluster_start` gave a gain in the mean: 25 lower than the same method without it with a linear mean
+(32 of 40 data sets), and 49 lower with a zero mean (23 of 40). With a linear mean, the adjusted Rand index increased
+from 0.21 for plain restarts with 1500 steps to 0.67.
 
 ## Results for the `SVIDPGPLVM`
 

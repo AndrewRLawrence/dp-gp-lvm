@@ -143,7 +143,9 @@ the best model, in two rounds:
 The adjusted Rand index compares the groups with the true groups of the 12 synthetic data sets. A value of 1 is a
 perfect result. Of the two real data sets, the methods were better on one and worse on the other.
 `cluster_start` gives a new model its first groups from clusters of the observed dimensions. The test does not show
-clearly that it adds something to `refine`. `refine` and `cluster_start` are for the `DPGPLVM` only.
+clearly that it adds something to `refine`. In a second test, on small data sets with two groups, it gave a lower
+objective in the mean ([docs/mean-functions.md][mean-functions]). `refine` and `cluster_start` are for the `DPGPLVM`
+only.
 [docs/training-methods.md][training-methods] gives the test and all results.
 
 A result with one group is usually a local optimum. In a test on synthetic data with two or four groups, 24 of 139 runs
@@ -196,8 +198,10 @@ which adds a linear part to the mapping from the latent space to the data. Use t
 
 - With an RBF time kernel, the linear time mean gave a better forecast of the columns with a trend for all 12 test
   walks. It did not decrease the error of all columns, and it made the forecast of a walk without a strong trend worse.
-- Do not use a linear mean in the mapping to find groups with the DP-GP-LVM. The training then found the true groups
-  much less frequently.
+- Do not use a linear mean in the mapping to find groups with the DP-GP-LVM. With plain restarts, the training then
+  found the true groups much less frequently. If you use a linear mean in the mapping, train with restarts and then
+  `refine` (see above), with `cluster_start` for each second restart. In a test with two true groups, the adjusted Rand
+  index of the groups was then 0.67, against 0.21 for plain restarts and 0.83 for the same method with a zero mean.
 
 [docs/mean-functions.md][mean-functions] gives the equations, the results, and more advice.
 
