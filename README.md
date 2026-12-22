@@ -144,7 +144,7 @@ The adjusted Rand index compares the groups with the true groups of the 12 synth
 perfect result. Of the two real data sets, the methods were better on one and worse on the other.
 `cluster_start` gives a new model its first groups from clusters of the observed dimensions. The test does not show
 clearly that it adds something to `refine`. `refine` and `cluster_start` are for the `DPGPLVM` only.
-[docs/future-work.md][future-work] gives the test and all results.
+[docs/training-methods.md][training-methods] gives the test and all results.
 
 A result with one group is usually a local optimum. In a test on synthetic data with two or four groups, 24 of 139 runs
 stopped with one group. For each of these 24 runs, a different run with more groups had a lower objective. Thus, compare
@@ -153,6 +153,10 @@ does not have sufficient evidence for more groups.
 
 If many seeds stop with one group, add `warm_up=400` for 1500 iterations. The first 400 steps then do not change the
 group assignments. Do not use a short warm-up: in the tests, it made the result worse.
+Restarts and then `refine` are a second remedy. In the test of `refine` above, no result of the methods with
+`refine` had one group (0 of 112), and 4 of 112 results of plain restarts had one group.
+[docs/training-methods.md][training-methods] gives the causes of the local optima and the results of each method.
+[docs/future-work.md][future-work] lists the ideas that stay open.
 
 ### Sequence data
 
@@ -479,7 +483,8 @@ experiments/      The experiments of the paper and the thesis.
 data/             The data sets of the experiments.
 tests/            The tests and the legacy golden values.
 scripts/          The golden-value generator and the CI scripts.
-docs/             The review of the legacy behaviours, the SVI lower bound, the mean functions, and the future work.
+docs/             The review of the legacy behaviours, the SVI lower bound, the mean functions, the training
+                  methods, and the future work.
 ```
 
 ## Changes from the legacy version
@@ -537,3 +542,4 @@ The code has the [MIT license][license]. The data sets have their own licences. 
 [license]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/LICENSE
 [first-port]: https://github.com/AndrewRLawrence/dp-gp-lvm/pull/3
 [svi-bound]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/svi-bound.md
+[training-methods]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/training-methods.md

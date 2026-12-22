@@ -346,8 +346,8 @@ These are the conditions of the two options with the optimum:
 ### Results of a test at equal cost
 
 A test compared the options for the `SVIDPGPLVM` on data and seeds that had no part in the development.
-[future-work.md](future-work.md#a-study-of-training-methods) gives its rules. Each method was a sequence of restarts
-that got the same CPU time: 6 times the time of one run of 1500 steps with `"gradient"`. The restarts of
+[training-methods.md](training-methods.md#the-test-at-equal-cost) gives its rules. Each method was a sequence of
+restarts that got the same CPU time: 6 times the time of one run of 1500 steps with `"gradient"`. The restarts of
 `"after-adam"` and `"optimal"` had 1500 steps. The baselines were restarts with `"gradient"` and 1500, 3000, or 4500
 steps, and each comparison uses the baseline that is better on the data set. The score is `evaluate()` with 64
 samples. The test had 18 data sets with 3 repetitions: 12 synthetic Gaussian data sets, 4 synthetic data sets of

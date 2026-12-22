@@ -241,7 +241,10 @@ This file records the notable changes of each version. The format follows
     and 0.86 for plain restarts with 1500 and 600 steps.
   - On the real data sets, the two methods are better on the colposcopy images (49 and 104 lower) and worse on the
     CMU walk (34 and 92 higher).
-  - [docs/future-work.md](docs/future-work.md) gives the methods, the rule, and all results.
+  - [docs/training-methods.md](docs/training-methods.md) gives the methods, the rule, and all results.
+- [docs/training-methods.md](docs/training-methods.md): the local optima of the training, their causes, the
+  training methods of the package, and the results of the tests at equal CPU time.
+  [docs/future-work.md](docs/future-work.md) keeps the ideas that stay open.
 - The argument `inducing` of `fit` and `fit_restarts`, the experiment option `--inducing`, and the method
   `optimise_inducing_distribution()` of the SVI models: the optimum of q(U) during training. For given values of all
   other parameters and fixed samples, the best q(U) has a closed form for the Gaussian likelihood, and Newton steps
