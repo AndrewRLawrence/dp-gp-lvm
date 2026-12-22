@@ -78,7 +78,8 @@ This file records the notable changes of each version. The format follows
     the time kernel, it has no clear effect. On a walk without a strong trend, it made the forecast worse.
   - Do not use a linear mean in the mapping to find the DP groups. On 40 synthetic data sets with nonlinear functions,
     the mean adjusted Rand index of the groups was 0.50 with a zero mean and 0.15 with a linear mean. The true groups
-    have the better lower bound, but the training does not find them.
+    have the better lower bound, but the training does not find them. With restarts and `refine`, the index was 0.83
+    with a zero mean and 0.67 with a linear mean (see the test of `refine` below).
 - `ARDRBFKernel.psi_1_times_input`: the expected product of the cross-covariance and the latent input.
 - The experiment options `--mean-function` and `--time-mean`. `experiments.cmu_dynamics` also gives the errors of the
   columns with a trend, and the errors of one straight line for each column.
@@ -242,6 +243,23 @@ This file records the notable changes of each version. The format follows
   - On the real data sets, the two methods are better on the colposcopy images (49 and 104 lower) and worse on the
     CMU walk (34 and 92 higher).
   - [docs/training-methods.md](docs/training-methods.md) gives the methods, the rule, and all results.
+- A second test of `refine` and `cluster_start` at equal CPU time, with the same rule, on 40 new synthetic data sets
+  with two groups. Each data set had a zero mean and a linear mean in the mapping. The primary method was restarts of
+  two kinds in turn (the default start with 1500 steps of `fit`, and `cluster_start` with 1000 steps of `fit`), then
+  `refine`. The baselines were plain restarts with 1500 steps and with 3000 steps.
+
+  | Mean of the mapping | Data sets with a lower objective than the better baseline | Mean difference of the objective | 95% interval of the mean difference for each observed value | Adjusted Rand index: plain restarts with 1500 steps, method |
+  |---|---|---|---|---|
+  | Linear (the primary test) | 35 of 40 | -52 | -0.067 to -0.040 | 0.21, 0.67 |
+  | Zero | 29 of 40 | -70 | -0.101 to -0.047 | 0.42, 0.83 |
+
+  - The two tests pass. Thus, use restarts and `refine` also with a linear mean in the mapping.
+  - With a linear mean, the groups stay worse than with a zero mean. About one half of the results without the true
+    groups have a lower objective than a model that starts at the true groups.
+  - On these data sets, `cluster_start` gave a gain in the mean: 25 lower with a linear mean (32 of 40 data sets) and 49
+    lower with a zero mean (23 of 40) than the same method without it.
+  - Three changes of the moves for a linear mean were not better on the development data sets, so the moves did not
+    change. [docs/mean-functions.md](docs/mean-functions.md#restarts-and-moves-for-the-dp-groups) gives all results.
 - [docs/training-methods.md](docs/training-methods.md): the local optima of the training, their causes, the
   training methods of the package, and the results of the tests at equal CPU time.
   [docs/future-work.md](docs/future-work.md) keeps the ideas that stay open.
