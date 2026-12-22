@@ -127,10 +127,10 @@ The package has constant and linear mean functions, for the time prior and for t
   space, because the mapping is not linear.
 - **The DP groups with a linear mean in the mapping.** Restarts and `refine` find the true groups much more frequently
   than plain restarts, but less frequently than with a zero mean: the adjusted Rand index was 0.67 against 0.83
-  ([results](mean-functions.md#restarts-and-moves-for-the-dp-groups)). Of the results without the true groups, about
-  one half have a lower objective than a model that starts at the true groups. For these, a better optimiser is not
-  sufficient: the model itself must change, for example the prior of the variances of the slopes. The other half are
-  local optima. Smaller first values of the variances, or a start with a zero mean, are possible solutions for them.
+  ([results](mean-functions.md#restarts-and-moves-for-the-dp-groups)). About one half of the results without the true
+  groups are local optima. Smaller first values of the variances, or a start with a zero mean, are possible solutions
+  for them. Most of the others have a lower objective than the best known model with the true groups. For these, a
+  better optimiser is possibly not sufficient. A different prior of the variances of the slopes is an idea to test.
 
 ## Long sequences
 

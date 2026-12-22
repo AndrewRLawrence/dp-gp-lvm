@@ -298,8 +298,9 @@ random first groups also have 3000 steps.
 | Nonlinear and linear | Linear | 0.10 | 1.00 | 19 of 20 |
 
 With a linear mean, the true groups give the better lower bound for 37 of the 40 data sets. But the random starts find
-the true groups for only one of them. Thus, the problem is the optimisation, not the model. The zero mean has the same
-problem, but it occurs less frequently. The next section gives the result of a better training method.
+the true groups for only one of them. Thus, for plain restarts, the primary problem is the optimisation, not the model.
+The zero mean has the same problem, but it occurs less frequently. The next section gives the result of a better
+training method.
 
 ### Restarts and moves for the DP groups
 
@@ -351,8 +352,12 @@ objective of the reference.
 - The moves find the true groups much more frequently. With a linear mean, the adjusted Rand index increases from 0.21
   to 0.67. Plain restarts did not find the true groups in any of their 160 results with a linear mean.
 - A linear mean continues to give worse groups than a zero mean: 0.67 against 0.83 with the primary method. Of the 45
-  results without the true groups, 21 have a lower objective than the reference. For these results, the problem is the
-  model, not the optimisation. The other 24 results are local optima.
+  results without the true groups, 21 have an objective that is more than 1 lower than the reference. But the reference
+  has only 2 seeds. On 17 of the 40 data sets, a different run with the true groups has a lower objective.
+- Thus, a second comparison uses the best run with the true groups of all methods and the reference. Of the 45 results,
+  24 are more than 1 higher than this run, so they are local optima. 2 are not more than 1 different, and 19 (on 10 data
+  sets) are more than 1 lower. On these 10 data sets, the model possibly prefers other groups. This is not certain,
+  because a better optimum with the true groups can exist.
 - `cluster_start` helps on these data sets. The primary method is 25 lower than the same method without
   `cluster_start` with a linear mean (lower on 32 of 40 data sets), and 49 lower with a zero mean (23 of 40). The 95%
   intervals of the two differences do not include zero. In the earlier test, with 2 to 4 groups and larger data sets,
