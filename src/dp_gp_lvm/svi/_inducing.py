@@ -28,12 +28,15 @@ shorter for that dimension.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 
 import torch
 
-from dp_gp_lvm._numerics import transpose
+from dp_gp_lvm._numerics import solve_lower, transpose
 from dp_gp_lvm.likelihoods import GaussianLikelihood, Likelihood
+
+_LOG_2PI = math.log(2.0 * math.pi)
 
 #: The maximum number of Newton steps for a likelihood that is not Gaussian.
 MAX_NEWTON_STEPS = 20
@@ -251,3 +254,72 @@ def optimal_inducing_distribution(
             if increase <= NEWTON_RELATIVE_CHANGE * max(abs(float(value.sum())), 1.0):
                 break
     return mean, tril
+
+
+def gaussian_optimum_bound(
+    noise_precision: torch.Tensor,
+    target: torch.Tensor,
+    observed: torch.Tensor | None,
+    features: torch.Tensor,
+    residual: torch.Tensor,
+    weight: float,
+) -> torch.Tensor:
+    r"""Return the lower bound of observed dimensions at the optimum of q(U), for a Gaussian likelihood.
+
+    For a Gaussian likelihood with the noise precision :math:`\beta`, the optimum of the bound :math:`L_d` of the
+    module docstring has a closed form. With the weight ``w`` of each sample point, the target values ``t`` (the
+    observed values minus the bias), :math:`\Lambda = I + w \beta A A^\top`, and ``n`` observed values:
+
+    .. math::
+
+        \max_{q(v_d)} L_d = \frac{n}{2} \log \frac{\beta}{2 \pi} - \frac{w \beta}{2} \sum_p (t_p^2 + c_p)
+        + \frac{(w \beta)^2}{2} t^\top A^\top \Lambda^{-1} A t - \frac{1}{2} \log |\Lambda|
+
+    This is the collapsed bound of Titsias (2009), with sums over the samples in place of the psi statistics. The
+    sums use only the sample points with an observed value.
+
+    Parameters
+    ----------
+    noise_precision : torch.Tensor
+        The noise precisions, with the shape ``(B, 1)``: one for each set of hyperparameters.
+    target : torch.Tensor
+        The target values at the sample points, with the shape ``(B, J, P)`` or ``(1, J, P)``: ``J`` observed
+        dimensions for each set of hyperparameters. A missing value must be zero.
+    observed : torch.Tensor or None
+        1 for an observed value and 0 for a missing value, with the shape of ``target``. ``None`` means that all
+        values are observed.
+    features : torch.Tensor
+        The vectors ``a`` of the sample points, with the shape ``(B, M, P)``.
+    residual : torch.Tensor
+        The variances ``c`` of the sample points, with the shape ``(B, P)``.
+    weight : float
+        The weight of each sample point in the bound: the reciprocal of the number of samples.
+
+    Returns
+    -------
+    torch.Tensor
+        The bound of each observed dimension with each set of hyperparameters, with the shape ``(B, J)``.
+    """
+    scaled = weight * noise_precision
+    identity = torch.eye(features.shape[1], dtype=features.dtype, device=features.device)
+    projected = features @ transpose(target)
+    if observed is None:
+        factor = torch.linalg.cholesky(identity + scaled.unsqueeze(-1) * (features @ transpose(features)))
+        fit = (solve_lower(factor, projected) ** 2).sum(dim=1)
+        log_det = torch.log(torch.diagonal(factor, dim1=-2, dim2=-1)).sum(dim=-1, keepdim=True)
+        count: float | torch.Tensor = weight * target.shape[-1]
+        trace = residual.sum(dim=-1, keepdim=True)
+    else:
+        gram = (features.unsqueeze(1) * observed.unsqueeze(2)) @ transpose(features).unsqueeze(1)
+        factor = torch.linalg.cholesky(identity + scaled.reshape(-1, 1, 1, 1) * gram)
+        fit = (solve_lower(factor, transpose(projected).unsqueeze(-1)) ** 2).sum(dim=(-2, -1))
+        log_det = torch.log(torch.diagonal(factor, dim1=-2, dim2=-1)).sum(dim=-1)
+        count = weight * observed.sum(dim=-1)
+        trace = (residual.unsqueeze(1) * observed).sum(dim=-1)
+    squares = (target**2).sum(dim=-1)
+    return (
+        0.5 * count * (torch.log(noise_precision) - _LOG_2PI)
+        - 0.5 * scaled * (squares + trace)
+        + 0.5 * scaled**2 * fit
+        - log_det
+    )

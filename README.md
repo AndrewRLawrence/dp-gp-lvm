@@ -144,9 +144,10 @@ The adjusted Rand index compares the groups with the true groups of the 12 synth
 perfect result. Of the two real data sets, the methods were better on one and worse on the other.
 `cluster_start` gives a new model its first groups from clusters of the observed dimensions. The test does not show
 clearly that it adds something to `refine`. In a second test, on small data sets with two groups, it gave a lower
-objective in the mean ([docs/mean-functions.md][mean-functions]). `refine` and `cluster_start` are for the `DPGPLVM`
-only.
-[docs/training-methods.md][training-methods] gives the test and all results.
+objective in the mean ([docs/mean-functions.md][mean-functions]). `cluster_start` is for the `DPGPLVM` only. `refine`
+is also for an `SVIDPGPLVM` with the Gaussian likelihood, with a different procedure:
+[Other kernels and other data types](#other-kernels-and-other-data-types) gives it.
+[docs/training-methods.md][training-methods] gives the tests and all results.
 
 A result with one group is usually a local optimum. In a test on synthetic data with two or four groups, 24 of 139 runs
 stopped with one group. For each of these 24 runs, a different run with more groups had a lower objective. Thus, compare
@@ -275,6 +276,37 @@ Other properties of the SVI models:
 - `predict_missing_data` takes the first `Do` columns of the test rows, as the other models. It also takes all `D`
   columns with `NaN` for each missing value. `predictive_log_density` gives a score for held-out values.
 
+`refine` also changes a trained `SVIDPGPLVM` that has the Gaussian likelihood and fixed samples. For this model, use
+`refine` after each restart, and then select the model with the lowest objective. The restart with the lowest
+objective is frequently not the best one after the moves:
+
+```python
+from dp_gp_lvm import refine
+
+results = []
+for seed in range(4):
+    model = SVIDPGPLVM(y, num_latent_dims=10, num_inducing_points=25, truncation_level=8, seed=seed)
+    fit(model, iterations=1500, inducing="after-adam")
+    result = refine(model, iterations=1500, seed=seed)  # Changes the model. The objective is evaluate().
+    results.append((result.objective, model))
+objective, model = min(results, key=lambda result: result[0])  # The model with the lowest objective.
+```
+
+A test compared this procedure with plain restarts at equal CPU time: the time of 6 to 9 default runs for each
+method. The test had 15 data sets that had no part in the design of the method (12 synthetic, 3 real), and the model
+had the RBF kernel. The procedure and the rule for a pass were written before the test:
+
+| Method | Lower objective than the better plain restarts | Mean difference of the objective | Adjusted Rand index of the groups |
+|---|---:|---:|---:|
+| Plain restarts with gradient steps for q(U), 1500 steps | - | - | 0.69 |
+| Plain restarts with gradient steps for q(U), 4500 steps | - | - | 0.65 |
+| Plain restarts with `inducing="after-adam"`, 1500 steps | - | - | 0.82 |
+| The procedure above | 13 of 15 data sets | -54 | 0.88 |
+
+The gain is on the synthetic data sets: the procedure was better on each of the 12. On the 3 real data sets, it was
+not different from plain restarts with `inducing="after-adam"`: 29 lower, 16 higher, and 2 higher.
+[docs/training-methods.md][training-methods] gives the test and all results.
+
 A count or a binary value has less information than a real value. Thus, the SVI models need more data to find the
 groups from such data. `CHANGELOG.md` gives the measured limits.
 
@@ -297,7 +329,7 @@ groups from such data. `CHANGELOG.md` gives the measured limits.
 | `PoissonLikelihood`, `BernoulliLikelihood`, `BetaLikelihood`, `MixedLikelihood` | Likelihoods for counts, binary values, proportions, and data with more than one type. | - |
 | `fit` | The training loop. It does Adam steps, then L-BFGS steps. | - |
 | `fit_restarts` | Trains one model for each seed and keeps the model with the lowest final objective. | - |
-| `refine` | Tries large changes of a trained `DPGPLVM`, and keeps a change only if the objective is lower. | - |
+| `refine` | Tries large changes of a trained `DPGPLVM` or `SVIDPGPLVM`, and keeps a change only if the objective is lower. | - |
 | `cluster_start` | Gives a new `DPGPLVM` its first groups from clusters of the observed dimensions. | - |
 
 Each model has these prediction methods:
