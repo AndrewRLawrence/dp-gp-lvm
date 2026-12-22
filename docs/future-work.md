@@ -98,10 +98,11 @@ below are those of that document.
   rotation of this start with a smaller first variance gave no clear gain on the development data sets: 12 lower in
   the mean, and better on 2 of 4 data sets. The moves `"rotate"` and `"reset"` of `refine` change the latent space
   after the training.
-- **A better first division.** `cluster_start` helped on some data sets with four groups, and it did not help in the
-  mean. A different measure than the ARD weights can give better clusters, for example the lower bound of each
-  observed dimension with the hyperparameters of each other dimension. A first try of this measure in the move
-  `"split"`, on 3 data sets with a linear mean in the mapping, was not better.
+- **A better first division.** `cluster_start` gave a lower objective in the mean on small data sets with two groups. In
+  the first test, with larger data sets, its gain was not clear. A different measure than the ARD weights can give
+  better clusters, for example the lower bound of each observed dimension with the hyperparameters of each other
+  dimension. A first try of this measure in the move `"split"`, on 3 data sets with a linear mean in the mapping, was
+  not better.
 - **The default training of q(U).** `inducing="after-adam"` was better than gradient steps on each of 18 data sets
   with the RBF kernel. A test with 4 data sets, the rational quadratic kernel, and a larger model did not confirm
   this. A larger test with more kernels and sizes can show if `"after-adam"` can become the default, and for which
