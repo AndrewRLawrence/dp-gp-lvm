@@ -304,11 +304,11 @@ training method.
 
 ### Restarts and moves for the DP groups
 
-`refine` and `cluster_start` ([training-methods.md](training-methods.md)) work
-with a mean function. A test compared them with plain restarts on 40 new data sets of the first two types above (20 of
-each type), each with a zero mean and with a linear mean in the mapping. The model had 5 latent dimensions, 20
-inducing points, and 4 DP components. Each method had the CPU time of 6 default runs of 1500 steps on each data set,
-with new seeds and 2 repetitions. The methods were:
+`refine` and `cluster_start` ([training-methods.md](training-methods.md)) work with a mean function. A test compared
+them with plain restarts on 40 new data sets of the first two types above (20 of each type), each with a zero mean and
+with a linear mean in the mapping. The model had 5 latent dimensions, 20 inducing points, and 4 DP components. Each
+method had the CPU time of 6 default runs of 1500 steps on each data set, with new seeds and 2 repetitions. The methods
+were:
 
 - **Plain restarts** with 1500 steps and with 3000 steps. These are the baselines. The comparison uses the better of
   the two on each data set.
@@ -349,8 +349,10 @@ objective of the reference.
 
 - The two tests pass. With a linear mean, the primary method has a lower objective than the better plain restarts on
   35 of 40 data sets. With half of the time, the result is almost the same: 51 lower, on 38 of 40 data sets.
-- The moves find the true groups much more frequently. With a linear mean, the adjusted Rand index increases from 0.21
-  to 0.67. Plain restarts did not find the true groups in any of their 160 results with a linear mean.
+- The primary method finds the true groups much more frequently. With a linear mean, the adjusted Rand index increases
+  from 0.21 to 0.67. Plain restarts did not find the true groups in any of their 160 results with a linear mean.
+- The moves also help without `cluster_start`. Default restarts and then moves are 27 lower than the better plain
+  restarts with a linear mean (28 of 40 data sets), and 21 lower with a zero mean (31 of 40).
 - A linear mean continues to give worse groups than a zero mean: 0.67 against 0.83 with the primary method. Of the 45
   results without the true groups, 21 have an objective that is more than 1 lower than the reference. But the reference
   has only 2 seeds. On 17 of the 40 data sets, a different run with the true groups has a lower objective.
@@ -358,14 +360,19 @@ objective of the reference.
   24 are more than 1 higher than this run, so they are local optima. 2 are not more than 1 different, and 19 (on 10 data
   sets) are more than 1 lower. On these 10 data sets, the model possibly prefers other groups. This is not certain,
   because a better optimum with the true groups can exist.
-- `cluster_start` helps on these data sets. The primary method is 25 lower than the same method without
+- The zero mean has the same two types of results. Of its 24 results without the true groups, 11 are local optima, and
+  11 (on 8 data sets) are more than 1 lower than the best run with the true groups. For the other 2, no run found the
+  true groups. Thus, a lower objective with other groups is not specific to the linear mean. The linear mean has more
+  local optima (24 against 11).
+- `cluster_start` helps in the mean on these data sets. The primary method is 25 lower than the same method without
   `cluster_start` with a linear mean (lower on 32 of 40 data sets), and 49 lower with a zero mean (23 of 40). The 95%
-  intervals of the two differences do not include zero. In the earlier test, with 2 to 4 groups and larger data sets,
-  its gain was not clear.
+  intervals of the two differences do not include zero. But with a zero mean, 10 data sets give 91% of the gain, and the
+  median difference is only 5. In the earlier test, with 2 to 4 groups and larger data sets, its gain was not clear.
 - With a zero mean, the error on the test points was 0.502 with the primary method and 0.552 with plain restarts of
   1500 steps (95% interval of the difference: -0.087 to -0.014). With a linear mean, the difference was not clear:
   0.502 against 0.518 (-0.047 to 0.016).
-- Plain restarts with 3000 steps were not better than plain restarts with 1500 steps.
+- Plain restarts with 3000 steps and with 1500 steps had no clear difference. The 95% interval includes zero with each
+  mean.
 - The limits of the test: the data sets came from one generator, with two groups and one size of the model.
 
 Before the test, the moves were examined on development data sets. From the best of 8 plain restarts, 3000 steps of

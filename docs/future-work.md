@@ -131,7 +131,8 @@ The package has constant and linear mean functions, for the time prior and for t
   ([results](mean-functions.md#restarts-and-moves-for-the-dp-groups)). About one half of the results without the true
   groups are local optima. Smaller first values of the variances, or a start with a zero mean, are possible solutions
   for them. Most of the others have a lower objective than the best known model with the true groups. For these, a
-  better optimiser is possibly not sufficient. A different prior of the variances of the slopes is an idea to test.
+  better optimiser is possibly not sufficient. A different prior of the variances of the slopes is an idea to test. But
+  the zero mean also has such results, so this prior is not the only possible cause.
 
 ## Long sequences
 

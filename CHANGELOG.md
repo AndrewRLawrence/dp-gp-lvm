@@ -256,8 +256,8 @@ This file records the notable changes of each version. The format follows
   - The two tests pass. Thus, use restarts and `refine` also with a linear mean in the mapping.
   - With a linear mean, the groups stay worse than with a zero mean. About one half of the results without the true
     groups have a lower objective than a model that starts at the true groups.
-  - On these data sets, `cluster_start` gave a clear gain: 25 lower with a linear mean and 49 lower with a zero mean
-    than the same method without it.
+  - On these data sets, `cluster_start` gave a gain in the mean: 25 lower with a linear mean (32 of 40 data sets) and 49
+    lower with a zero mean (23 of 40) than the same method without it.
   - Three changes of the moves for a linear mean were not better on the development data sets, so the moves did not
     change. [docs/mean-functions.md](docs/mean-functions.md#restarts-and-moves-for-the-dp-groups) gives all results.
 - [docs/training-methods.md](docs/training-methods.md): the local optima of the training, their causes, the

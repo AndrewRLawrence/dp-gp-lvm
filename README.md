@@ -143,8 +143,9 @@ the best model, in two rounds:
 The adjusted Rand index compares the groups with the true groups of the 12 synthetic data sets. A value of 1 is a
 perfect result. Of the two real data sets, the methods were better on one and worse on the other.
 `cluster_start` gives a new model its first groups from clusters of the observed dimensions. The test does not show
-clearly that it adds something to `refine`. A second test, on small data sets with two groups, showed a clear gain
-([docs/mean-functions.md][mean-functions]). `refine` and `cluster_start` are for the `DPGPLVM` only.
+clearly that it adds something to `refine`. In a second test, on small data sets with two groups, it gave a lower
+objective in the mean ([docs/mean-functions.md][mean-functions]). `refine` and `cluster_start` are for the `DPGPLVM`
+only.
 [docs/training-methods.md][training-methods] gives the test and all results.
 
 A result with one group is usually a local optimum. In a test on synthetic data with two or four groups, 24 of 139 runs
