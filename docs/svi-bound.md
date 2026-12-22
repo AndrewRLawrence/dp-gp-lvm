@@ -314,6 +314,19 @@ has the `K` scaled basis functions at the point. The equations do not change, an
 
 `SVIModel.optimise_inducing_distribution()` does this calculation and writes the result into the model.
 
+For the Gaussian likelihood, the value of `L_d` at the optimum also has a closed form. Let `w = 1 / S` be the weight
+of each sample point, `t = y − b` the target values, and `n` the number of observed values of the dimension. Then
+
+```text
+max L_d = (n / 2) log(β / 2π) − (w β / 2) Σ_p (t_p² + c_p) + ((w β)² / 2) tᵀ Aᵀ Λ⁻¹ A t − ½ log|Λ|,
+
+Λ = I + w β A Aᵀ.
+```
+
+The sums use only the sample points with an observed value. This value needs no change of the model, so it can
+compare different hyperparameters for one observed dimension. The moves of `refine` use it for an `SVIDPGPLVM`:
+[training-methods.md](training-methods.md#results-for-the-moves-of-the-svidpgplvm) gives the results of a test.
+
 `fit` has three ways to train `q(U)`, with the option `inducing`:
 
 - `"gradient"`: the optimiser changes `q(U)` as it changes each other parameter. This is the default.
