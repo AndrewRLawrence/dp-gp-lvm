@@ -3,13 +3,23 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from typing import Protocol
+from typing import Literal, Protocol, get_args
 
 import torch
 from torch import nn
 
-from dp_gp_lvm.optim import OptimiserName, minimise
+from dp_gp_lvm.optim import ADAM_FRACTION, OptimiserName, _lbfgs_steps, minimise
 from dp_gp_lvm.prediction import frozen
+from dp_gp_lvm.svi import SVIModel
+
+#: How :func:`fit` trains q(U) of an SVI model.
+#:
+#: - ``"gradient"``: the optimiser changes q(U) as it changes each other parameter. This is the default.
+#: - ``"after-adam"``: the Adam steps change q(U) as they change each other parameter. Then, each evaluation of the
+#:   objective in the L-BFGS steps first sets q(U) to its optimum for the present values of the other parameters, and
+#:   L-BFGS changes only the other parameters.
+#: - ``"optimal"``: each evaluation of the objective first sets q(U) to its optimum, from the first step.
+type InducingName = Literal["optimal", "after-adam", "gradient"]
 
 
 class Trainable(Protocol):
@@ -31,6 +41,7 @@ def fit(
     *,
     optimiser: OptimiserName | None = None,
     warm_up: int = 0,
+    inducing: InducingName | None = None,
     callback: Callable[[int, float], None] | None = None,
 ) -> list[float]:
     """Minimise the objective of a model.
@@ -49,6 +60,18 @@ def fit(
     warm-up made it more frequent. The warm-up does not replace restarts (:func:`~dp_gp_lvm.fit_restarts`), because
     the groups continue to depend on the seed.
 
+    An SVI model has the distribution q(U) of the inducing variables as parameters: a mean vector and a covariance
+    matrix for each observed dimension. Gradient steps change them slowly. For given values of all other parameters
+    and fixed samples, the best q(U) has a closed form for a Gaussian likelihood, and some Newton steps find it for
+    each other likelihood (:meth:`~dp_gp_lvm.svi.SVIModel.optimise_inducing_distribution`). An evaluation of the
+    objective can use this q(U). The gradient of the other parameters stays correct, because the objective has a
+    zero gradient with respect to q(U) there. With ``inducing="after-adam"``, the L-BFGS steps use it. The Adam
+    steps do not: they change q(U) by its gradient, so the first part of the training does not change. With
+    ``inducing="optimal"``, each evaluation uses it, from the first step. In a test at equal computation time with
+    the RBF kernel, ``"after-adam"`` gave a lower objective than gradient steps on each of 18 data sets. A small test
+    with the rational quadratic kernel and a larger model did not confirm this, so ``"after-adam"`` is not the
+    default. ``docs/svi-bound.md`` gives the results.
+
     Parameters
     ----------
     model : Trainable
@@ -63,6 +86,13 @@ def fit(
     warm_up : int, default 0
         The number of steps at the start that do not change the Dirichlet process. ``iterations`` includes these
         steps. A model without a Dirichlet process does not have a warm-up.
+    inducing : {"optimal", "after-adam", "gradient"}, optional
+        How to train q(U) of an SVI model. ``"gradient"`` lets the optimiser change q(U) as it changes each other
+        parameter. ``"after-adam"`` does the same in the Adam steps. In the L-BFGS steps, it sets q(U) to its optimum
+        before each evaluation of the objective, and L-BFGS changes only the other parameters. ``"optimal"`` sets
+        q(U) to its optimum before each evaluation, from the first step. The default is ``"gradient"``. The other
+        two values also set a q(U) that does not track gradients. For a likelihood that is not Gaussian, the Newton
+        steps make one evaluation 2 to 4 times as expensive.
     callback : callable, optional
         A function that the loop calls after each step with the step index and the objective before the step.
 
@@ -74,8 +104,9 @@ def fit(
     Raises
     ------
     ValueError
-        If the model is stochastic and the optimiser is ``"adam-lbfgs"``, or if ``warm_up`` is negative or more than
-        ``iterations``.
+        If the model is stochastic and the optimiser is ``"adam-lbfgs"``, if ``warm_up`` is negative or more than
+        ``iterations``, if ``inducing`` is ``"optimal"`` or ``"after-adam"`` and the model is not an SVI model with
+        fixed samples, or if ``inducing`` is ``"after-adam"`` and the optimiser is not ``"adam-lbfgs"``.
     """
     stochastic = bool(getattr(model, "stochastic", False))
     if optimiser is None:
@@ -89,6 +120,98 @@ def fit(
     if not 0 <= warm_up <= iterations:
         msg = f"The warm-up must have 0 to {iterations} steps. The value is {warm_up}."
         raise ValueError(msg)
+    inducing = _inducing_name(model, inducing, optimiser, stochastic=stochastic)
+    if inducing == "after-adam" and isinstance(model, SVIModel):
+        return _fit_after_adam(model, iterations, learning_rate, warm_up, callback)
+    held = [model.u_mean, model.u_tril_raw] if inducing == "optimal" and isinstance(model, SVIModel) else []
+    flags = [parameter.requires_grad for parameter in held]
+    for parameter in held:
+        parameter.requires_grad_(False)
+    try:
+        return _fit(model, iterations, learning_rate, optimiser, warm_up, callback, optimal=bool(held))
+    finally:
+        for parameter, flag in zip(held, flags, strict=True):
+            parameter.requires_grad_(flag)
+
+
+def _inducing_name(
+    model: Trainable, inducing: InducingName | None, optimiser: OptimiserName, *, stochastic: bool
+) -> InducingName:
+    """Check the ``inducing`` option of :func:`fit`. If it is not set, return the default."""
+    if inducing is None:
+        return "gradient"
+    if inducing not in get_args(InducingName.__value__):
+        msg = f"The value of inducing must be 'optimal', 'after-adam', or 'gradient'. The value is {inducing!r}."
+        raise ValueError(msg)
+    if inducing != "gradient" and (not isinstance(model, SVIModel) or stochastic):
+        msg = f"inducing={inducing!r} needs an SVI model with fixed samples."
+        raise ValueError(msg)
+    if inducing == "after-adam" and optimiser != "adam-lbfgs":
+        msg = f"inducing='after-adam' needs the optimiser 'adam-lbfgs'. The optimiser is {optimiser!r}."
+        raise ValueError(msg)
+    return inducing
+
+
+def _fit_after_adam(
+    model: SVIModel,
+    iterations: int,
+    learning_rate: float,
+    warm_up: int,
+    callback: Callable[[int, float], None] | None,
+) -> list[float]:
+    """Do the steps of :func:`fit` for ``inducing="after-adam"``.
+
+    The warm-up and the Adam steps are the steps of ``inducing="gradient"``. Then, each evaluation of the objective
+    in the L-BFGS steps first sets q(U) to its optimum, and L-BFGS changes only the other parameters. At the end,
+    q(U) is at its optimum.
+    """
+    warm = warm_up if getattr(model, "dp", None) is not None else 0
+    first = warm + round(ADAM_FRACTION * (iterations - warm))
+    history = _fit(model, first, learning_rate, "adam", warm_up, callback, optimal=False)
+
+    def objective() -> torch.Tensor:
+        model.optimise_inducing_distribution()
+        return model.objective()
+
+    def record(value: float) -> None:
+        history.append(value)
+        if callback is not None:
+            callback(len(history) - 1, value)
+
+    held = [model.u_mean, model.u_tril_raw]
+    flags = [parameter.requires_grad for parameter in held]
+    for parameter in held:
+        parameter.requires_grad_(False)
+    try:
+        parameters = [p for p in model.parameters() if p.requires_grad]
+        _lbfgs_steps(objective, parameters, iterations - first, record)
+        # The last evaluation of the optimiser can be at a point that the line search rejected.
+        model.optimise_inducing_distribution()
+    finally:
+        for parameter, flag in zip(held, flags, strict=True):
+            parameter.requires_grad_(flag)
+    return history
+
+
+def _fit(
+    model: Trainable,
+    iterations: int,
+    learning_rate: float,
+    optimiser: OptimiserName,
+    warm_up: int,
+    callback: Callable[[int, float], None] | None,
+    *,
+    optimal: bool,
+) -> list[float]:
+    """Do the steps of :func:`fit`. With ``optimal``, set q(U) to its optimum before each evaluation and at the end."""
+    objective = model.objective
+    if optimal and isinstance(model, SVIModel):
+        svi_model = model
+
+        def objective() -> torch.Tensor:
+            svi_model.optimise_inducing_distribution()
+            return svi_model.objective()
+
     parameters = [p for p in model.parameters() if p.requires_grad]
     dp = getattr(model, "dp", None)
     history: list[float] = []
@@ -97,9 +220,11 @@ def fit(
         first = [p for p in parameters if id(p) not in held]
         adam: OptimiserName = "legacy" if optimiser == "legacy" else "adam"
         with frozen(dp):
-            history = minimise(model.objective, first, warm_up, learning_rate, optimiser=adam, callback=callback)
+            history = minimise(objective, first, warm_up, learning_rate, optimiser=adam, callback=callback)
     steps = len(history)
     shifted = None if callback is None else lambda step, value: callback(steps + step, value)
-    return history + minimise(
-        model.objective, parameters, iterations - steps, learning_rate, optimiser=optimiser, callback=shifted
-    )
+    history += minimise(objective, parameters, iterations - steps, learning_rate, optimiser=optimiser, callback=shifted)
+    if optimal and isinstance(model, SVIModel):
+        # The last evaluation of the optimiser can be at a point that the line search rejected.
+        model.optimise_inducing_distribution()
+    return history

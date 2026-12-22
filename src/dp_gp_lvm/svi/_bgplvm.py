@@ -21,7 +21,7 @@ from dp_gp_lvm.svi._base import (
     positive_values,
     raw_parameters,
 )
-from dp_gp_lvm.svi._bound import function_moments
+from dp_gp_lvm.svi._bound import function_moments, inducing_features
 
 
 class SVIBayesianGPLVM(SingleViewSVIModel):
@@ -138,6 +138,10 @@ class SVIBayesianGPLVM(SingleViewSVIModel):
     @override
     def function_moments(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         return function_moments(self.kernel, self.x_u, x, self.u_mean, self.u_tril, self.mean_function)
+
+    @override
+    def inducing_features(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        return inducing_features(self.kernel, self.x_u, x, self.mean_function)
 
     def mean_weights(self) -> tuple[torch.Tensor, torch.Tensor]:
         """Return the posterior means and variances of the weights of the mean function, each with the shape ``(D, K)``.
