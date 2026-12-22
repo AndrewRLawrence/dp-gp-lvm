@@ -81,7 +81,9 @@ function, its weights are more inducing variables, and the bias `b_d` has a fixe
 [Mean functions](mean-functions.md#the-svi-bound) gives the moments for this case.
 
 **The expectation over `f`.** `Likelihood.expected_log_prob` gives `E_{q(f)}[log p(y | f)]`. The Gaussian, Laplace,
-and Poisson likelihoods have closed forms. The other likelihoods use a Gauss-Hermite quadrature with 20 points.
+and Poisson likelihoods have closed forms. The other likelihoods use a Gauss-Hermite quadrature with 20 points. For
+the Bernoulli likelihood, `log p(y | f) = y f − softplus(f)`. The expectation of `y f` is `y E[f]`, so only the
+softplus term uses the quadrature.
 
 **The expectation over `x`.** The models draw `S` samples `x_n = μ_n + σ_n ε` with `ε ~ N(0, I)`. The gradient
 goes through the samples to `μ_n` and `σ_n` (the reparameterisation trick). The bound needs only the marginals of

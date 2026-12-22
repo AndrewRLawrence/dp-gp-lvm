@@ -147,6 +147,21 @@ def test_closed_forms_match_the_quadrature(
     )
 
 
+def test_bernoulli_expected_log_prob_is_equal_to_the_full_quadrature(rng: np.random.Generator) -> None:
+    """The closed form of the linear term changes only the rounding of the value and of the gradients."""
+    likelihood = BernoulliLikelihood()
+    y = t(rng.integers(0, 2, size=(6, 500)).astype(np.float64))
+    mean = t(rng.uniform(-30.0, 30.0, size=(6, 500))).requires_grad_(True)
+    variance = t(10.0 ** rng.uniform(-14.0, 2.0, size=(6, 500))).requires_grad_(True)
+    actual = likelihood.expected_log_prob(y, mean, variance, {})
+    expected = Likelihood._expected_log_prob(likelihood, y, mean, variance, {})
+    torch.testing.assert_close(actual, expected, rtol=1e-12, atol=1e-12)
+    gradients = torch.autograd.grad(actual.sum(), (mean, variance))
+    expected_gradients = torch.autograd.grad(expected.sum(), (mean, variance))
+    for gradient, expected_gradient in zip(gradients, expected_gradients, strict=True):
+        torch.testing.assert_close(gradient, expected_gradient, rtol=1e-9, atol=1e-9)
+
+
 @pytest.mark.parametrize(("likelihood", "name", "parameter", "ys"), CASES, ids=IDS)
 def test_predictive_moments_and_density_match_numerical_integration(
     likelihood: Likelihood, name: str, parameter: str | None, ys: list[float]
