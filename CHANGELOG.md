@@ -436,6 +436,9 @@ These changes are compatible:
 - The objective of `DPGPLVM` and `SVIDPGPLVM` stays finite if an assignment probability is exactly zero. Before, a
   difference of 746 or more between two assignment logits made the objective NaN, because the entropy computed
   `0 · log 0`. The term is now zero, and its gradient is finite.
+- A model copies its training data. Before, a model on the CPU shared the memory of a float64 tensor that you gave as
+  the training data. A later change of this tensor in place then also changed the data of the model, but not its initial
+  values. A numpy array did not have this problem.
 - `ARDRBFKernel`, the Matérn kernels, and `ARDRationalQuadraticKernel` are accurate for inputs far from zero, for example
   for a `GPPrior` with Unix times in seconds. They now subtract a common centre from the inputs before they compute the
   covariance matrix. Before, with 20 times that were one minute apart, the errors were up to 0.03 for a variance of 1.

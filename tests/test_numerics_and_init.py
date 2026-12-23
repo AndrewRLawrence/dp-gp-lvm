@@ -31,6 +31,14 @@ def test_array_conversions() -> None:
     assert as_numpy([[1, 2]]).dtype == np.float64
 
 
+@pytest.mark.parametrize("dtype", [torch.float64, torch.float32])
+def test_as_numpy_makes_a_copy(dtype: torch.dtype) -> None:
+    for value in (torch.ones(3, dtype=dtype), torch.ones(3, dtype=dtype).numpy()):
+        result = as_numpy(value)
+        value[0] = 5.0
+        np.testing.assert_array_equal(result, np.ones(3))
+
+
 def test_column_scale_gives_one_for_a_constant_column(rng: np.random.Generator) -> None:
     values = rng.standard_normal((10, 4))
     values[:, 1] = 0.0

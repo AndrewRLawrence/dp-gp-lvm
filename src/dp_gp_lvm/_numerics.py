@@ -103,7 +103,7 @@ def as_numpy(value: ArrayInput) -> np.ndarray:
         A float64 copy of the values on the CPU.
     """
     if isinstance(value, torch.Tensor):
-        return value.detach().cpu().to(torch.float64).numpy()
+        return value.detach().to(device="cpu", dtype=torch.float64, copy=True).numpy()
     return np.array(value, dtype=np.float64)
 
 
