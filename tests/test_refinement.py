@@ -793,7 +793,7 @@ class TestSVIRefine:
         self, y: np.ndarray, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         model = svi(y)
-        fit(model, 10)
+        fit(model, 10, inducing="gradient")
         assert inducing_gradient(model) > 1e-3
         calls: list[bool] = []
         optimise = model.optimise_inducing_distribution

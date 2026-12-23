@@ -752,8 +752,9 @@ def refine(
     ----------
     model : DPGPLVM or SVIDPGPLVM
         A trained model. The function changes it. An :class:`~dp_gp_lvm.SVIDPGPLVM` must have the Gaussian
-        likelihood and fixed samples. Train it with ``inducing="after-adam"`` or ``inducing="optimal"``. After
-        training with gradient steps for q(U), the first trials show mainly the gain from the optimum of q(U).
+        likelihood and fixed samples. Train it with the default of :func:`~dp_gp_lvm.fit` or with
+        ``inducing="optimal"``. After training with gradient steps for q(U), the first trials show mainly the gain
+        from the optimum of q(U).
     iterations : int
         The maximum number of training steps of all trials together.
     moves : sequence of str, optional
@@ -797,7 +798,7 @@ def refine(
     >>> results = []
     >>> for seed in range(4):
     ...     model = SVIDPGPLVM(y, 10, 25, 8, seed=seed)
-    ...     history = fit(model, iterations=1500, inducing="after-adam")
+    ...     history = fit(model, iterations=1500)
     ...     results.append((refine(model, iterations=1500, seed=seed).objective, model))
     >>> objective, model = min(results, key=lambda result: result[0])
     """

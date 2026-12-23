@@ -232,7 +232,8 @@ class TestReportedBounds:
         times = np.linspace(0.0, 3.0, N)
         sequence = smooth_data(rng, N, D)
         model = SVIBayesianGPLVM(sequence, Q, M, latent_prior=GPPrior(times), seed=0)
-        fit(model, 40, 0.05)
+        # With gradient steps for q(U), the term of the training data has a large error. The test needs this.
+        fit(model, 40, 0.05, inducing="gradient")
         y_train, y_test, test_times = t(sequence), t(sequence[:N_TEST]), times[:N_TEST] + 0.03
         result = model.predict_new_latent_variables(y_test, iterations=0, test_inputs=test_times)
         assert result.history == []
