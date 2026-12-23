@@ -88,19 +88,19 @@ def _free_energy(
     """Return the free energy ``Σ_d F̂_d`` (paper eq. 18). Column ``d`` of ``y`` uses kernel ``d`` of the batch.
 
     The rows of ``y`` are the latent points of the statistics. :func:`collapsed_factors` gives ``whitened``, ``l_a``,
-    and ``c``.
+    and ``c``. The data terms are ``y_dᵀ y_d = ‖y_d‖²`` and ``y_dᵀ C_dᵀ C_d y_d = ‖C_d y_d‖²``. Thus, the function makes
+    no ``N x N`` matrix.
     """
     num_samples, num_dims = y.shape
     log_det_l_a = torch.log(torch.diagonal(l_a, dim1=-2, dim2=-1)).sum()
-    c_t_c = transpose(c) @ c
-    y_beta_d1n = (y.T * beta).unsqueeze(1)
+    y_dn1 = y.T.unsqueeze(-1)
     trace_whitened = torch.diagonal(whitened, dim1=-2, dim2=-1).sum(dim=-1, keepdim=True)
     return (
         0.5 * num_samples * (torch.log(beta).sum() - num_dims * _LOG_2PI)
         - log_det_l_a
         + 0.5 * (beta * (trace_whitened - psi_0)).sum()
-        - 0.5 * (beta * torch.diagonal(y.T @ y).unsqueeze(-1)).sum()
-        + 0.5 * ((y_beta_d1n @ c_t_c) @ transpose(y_beta_d1n)).sum()
+        - 0.5 * (beta * (y_dn1**2).sum(dim=1)).sum()
+        + 0.5 * (beta**2 * ((c @ y_dn1) ** 2).sum(dim=1)).sum()
     )
 
 

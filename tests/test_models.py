@@ -8,7 +8,7 @@ import numpy as np
 import oracles
 import pytest
 import torch
-from helpers import copy_, matching_dp_gp_lvm, randomise
+from helpers import copy_, kernel_columns, matching_dp_gp_lvm, randomise
 from synthetic import smooth_data
 
 from dp_gp_lvm import DPGPLVM, MRD, ARDRBFKernel, BayesianGPLVM
@@ -136,6 +136,18 @@ class TestMRD:
 
 
 class TestDPGPLVM:
+    @pytest.mark.parametrize("num_dims", [D, 2 * N])
+    def test_free_energy_matches_oracle(self, num_dims: int, rng: np.random.Generator) -> None:
+        """Paper eq. 18: each observed dimension has its own kernel and its own noise precision."""
+        y = smooth_data(rng, N, num_dims)
+        model = DPGPLVM(y, Q, M, T, seed=0)
+        randomise(model, rng)
+        latents = model.latent_mean.detach().numpy(), model.latent_variance.detach().numpy()
+        expected = sum(
+            oracles.free_energy(y[:, d : d + 1], *latents, *values) for d, values in enumerate(kernel_columns(model))
+        )
+        np.testing.assert_allclose(model.free_energy().detach().item(), expected, rtol=1e-9)
+
     @pytest.mark.parametrize("expectation", ["plug_in", "mixture"])
     def test_one_component_equals_bayesian_gplvm(
         self, y: np.ndarray, rng: np.random.Generator, expectation: str
@@ -217,3 +229,26 @@ class TestDPGPLVM:
         arguments: dict[str, Any] = {"num_latent_dims": Q, "num_inducing_points": M, "truncation_level": T, **kwargs}
         with pytest.raises(ValueError, match=match):
             DPGPLVM(y, **arguments)
+
+
+@pytest.mark.parametrize("name", ["bgplvm", "mrd", "dp_gp_lvm", "dp_gp_lvm_mixture"])
+def test_objective_does_not_save_a_tensor_for_each_pair_of_observations(name: str, rng: np.random.Generator) -> None:
+    """Autograd must not keep an (N, N) tensor. With these sizes, all other tensors are smaller than (N, N)."""
+    n, d, m, q = 60, 3, 2, 1
+    y = smooth_data(rng, n, d)
+    models = {
+        "bgplvm": lambda: BayesianGPLVM(y, q, m, seed=0),
+        "mrd": lambda: MRD([y[:, :2], y[:, 2:]], q, m, seed=0),
+        "dp_gp_lvm": lambda: DPGPLVM(y, q, m, 2, seed=0),
+        "dp_gp_lvm_mixture": lambda: DPGPLVM(y, q, m, 2, expectation="mixture", seed=0),
+    }
+    model, sizes = models[name](), []
+
+    def pack(tensor: torch.Tensor) -> torch.Tensor:
+        sizes.append(tensor.numel())
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(pack, lambda tensor: tensor):
+        model.objective()
+    assert sizes
+    assert max(sizes) < n * n

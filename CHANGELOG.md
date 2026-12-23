@@ -398,6 +398,21 @@ These changes are compatible:
 - `fit_restarts` uses the `evaluate()` method of a model for the final objective, if the model has this method.
 - `"adam-lbfgs"` makes each gradient contiguous before the L-BFGS step. `torch.optim.LBFGS` cannot read a gradient
   that passed through a transpose.
+- `BayesianGPLVM`, `MRD`, and `DPGPLVM` compute the lower bound without an `N x N` matrix. The data term
+  `tr(Cᵀ C Y Yᵀ)` of the bound is equal to `‖C Y‖²`, so the results change only by rounding errors. This table gives the
+  time and the added peak memory of one objective evaluation and its gradient on the CPU, for 2000 observations and 30
+  observed dimensions:
+
+  | Model           | Time before | Time now | Memory before | Memory now |
+  | --------------- | ----------- | -------- | ------------- | ---------- |
+  | `BayesianGPLVM` | 228 ms      | 85 ms    | 0.22 GB       | 0.13 GB    |
+  | `MRD`, 2 views  | 498 ms      | 177 ms   | 0.38 GB       | 0.25 GB    |
+  | `DPGPLVM`       | 814 ms      | 332 ms   | 2.1 GB        | 0.62 GB    |
+
+  With 100 observations, the time is almost the same. For a very large number of observed dimensions,
+  `BayesianGPLVM` and `MRD` are slower than before. With 100 observations, the time increases from 4.9 ms to 5.4 ms for
+  20,000 observed dimensions, and from 13 ms to 21 ms for 100,000. `DPGPLVM` with `expectation="mixture"` does not
+  change.
 
 ### Fixed
 

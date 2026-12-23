@@ -98,18 +98,18 @@ def _free_energy(
     """Return the free energy ``F̂`` of the columns of ``y``. All columns share one kernel with batch size one.
 
     The rows of ``y`` are the latent points of the statistics. :func:`collapsed_factors` gives ``whitened``, ``l_a``,
-    and ``c``.
+    and ``c``. The data terms are ``tr(Y Yᵀ) = ‖Y‖²`` and ``tr(Cᵀ C Y Yᵀ) = ‖C Y‖²``, with the Frobenius norm. Thus, the
+    function makes no ``N x N`` matrix.
     """
     num_samples, num_dims = y.shape
     log_det_l_a = torch.log(torch.diagonal(l_a, dim1=-2, dim2=-1)).sum()
-    c_t_c = (transpose(c) @ c).squeeze(0)
-    yy_t = y @ y.T
+    y_squared = torch.tensordot(y, y)  # The sum of all y², without a temporary tensor that is as large as y.
     return (
         0.5 * num_samples * num_dims * (torch.log(beta).sum() - _LOG_2PI)
         - num_dims * log_det_l_a
         + 0.5 * num_dims * (beta * (batch_trace(whitened) - psi_0)).sum()
-        + 0.5 * (beta**2 * torch.trace(c_t_c @ yy_t)).sum()
-        - 0.5 * (beta * torch.trace(yy_t)).sum()
+        + 0.5 * (beta**2 * ((c @ y) ** 2).sum()).sum()
+        - 0.5 * (beta * y_squared).sum()
     )
 
 
