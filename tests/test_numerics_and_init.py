@@ -58,18 +58,30 @@ def test_pca_works_for_few_observations(rng: np.random.Generator) -> None:
     assert np.all(np.isfinite(x))
 
 
-def test_pca_gives_the_same_bits_in_each_call(rng: np.random.Generator) -> None:
-    y = rng.standard_normal((50, 12))
+@pytest.mark.parametrize("shape", [(80, 40), (40, 80)])
+def test_pca_gives_the_same_bits_in_each_call(shape: tuple[int, int], rng: np.random.Generator) -> None:
+    y = rng.standard_normal(shape)
     first = pca_latent_init(y, 3)
     for _ in heap_changes(rng, 100):
         np.testing.assert_array_equal(pca_latent_init(y, 3), first)
 
 
-def test_leading_eigenvectors_are_the_left_singular_vectors(rng: np.random.Generator) -> None:
-    y = rng.standard_normal((10, 5))
+@pytest.mark.parametrize("shape", [(10, 5), (5, 10), (6, 6)])
+def test_leading_eigenvectors_are_the_left_singular_vectors(shape: tuple[int, int], rng: np.random.Generator) -> None:
+    y = rng.standard_normal(shape)
     vectors = leading_eigenvectors(y, 3)
     left, _, _ = np.linalg.svd(y, full_matrices=False)
+    assert vectors.flags.c_contiguous
     np.testing.assert_allclose(np.abs(np.sum(vectors * left[:, :3], axis=0)), 1.0)
+
+
+def test_leading_eigenvectors_are_orthonormal_for_equal_columns(rng: np.random.Generator) -> None:
+    """The data have two different columns, so the third eigenvalue of the smaller matrix is zero."""
+    y = np.repeat(rng.standard_normal((10, 2)), 2, axis=1)
+    vectors = leading_eigenvectors(y, 3)
+    left, _, _ = np.linalg.svd(y, full_matrices=False)
+    np.testing.assert_allclose(vectors.T @ vectors, np.eye(3), atol=1e-12)
+    np.testing.assert_allclose(np.abs(np.sum(vectors[:, :2] * left[:, :2], axis=0)), 1.0)
 
 
 @pytest.mark.parametrize(("shape", "q"), [((5,), 1), ((5, 4), 4), ((5, 4), 0)])

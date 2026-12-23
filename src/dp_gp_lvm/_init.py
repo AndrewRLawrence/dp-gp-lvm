@@ -4,10 +4,19 @@ from __future__ import annotations
 
 import numpy as np
 import torch
+from torch.nn import functional
+
+#: The ``D x D`` matrix gives accurate vectors only if each eigenvalue is more than this fraction of the largest one.
+RANK_TOLERANCE = 1.0e-10
 
 
 def leading_eigenvectors(y: np.ndarray, count: int) -> np.ndarray:
     """Return the leading eigenvectors of ``y @ y.T``. They are also the leading left singular vectors of ``y``.
+
+    If ``D`` is less than ``N``, the function decomposes the ``D x D`` matrix ``y.T @ y``, which is faster. The product
+    of ``y`` and an eigenvector ``v`` of this matrix has the direction of an eigenvector of ``y @ y.T``. For an
+    eigenvalue near zero, for example because of equal columns, ``y @ v`` has no clear direction. The function then
+    decomposes the ``N x N`` matrix.
 
     The function gives the same bits in each call. With MKL, the last bits of a LAPACK result depend on the memory
     alignment of the work array. ``numpy.linalg.eigh``, ``numpy.linalg.svd``, and ``torch.linalg.svd`` do not align this
@@ -25,9 +34,14 @@ def leading_eigenvectors(y: np.ndarray, count: int) -> np.ndarray:
     numpy.ndarray
         The eigenvectors as columns, with the shape ``(N, K)``. The largest eigenvalue is first. Each sign is arbitrary.
     """
-    y = np.asarray(y, dtype=np.float64)
-    eigenvectors = torch.linalg.eigh(torch.from_numpy(y @ y.T)).eigenvectors
-    return eigenvectors.contiguous().numpy()[:, ::-1][:, :count]
+    # The products also use torch. A product of numpy uses different threads, which made the next eigh much slower.
+    values = torch.tensor(y, dtype=torch.float64, device="cpu")
+    num_samples, num_dims = values.shape
+    if count <= num_dims < num_samples:
+        eigenvalues, eigenvectors = torch.linalg.eigh(values.T @ values)
+        if eigenvalues[-count] > RANK_TOLERANCE * eigenvalues[-1]:
+            return functional.normalize(values @ eigenvectors[:, -count:].flip(1), dim=0).numpy()
+    return torch.linalg.eigh(values @ values.T).eigenvectors[:, -count:].flip(1).contiguous().numpy()
 
 
 def pca_latent_init(y: np.ndarray, num_latent_dims: int) -> np.ndarray:

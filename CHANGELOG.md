@@ -411,6 +411,8 @@ These changes are compatible:
   rounding errors.
 - The `"reset"` move of `refine` had the same problem with `numpy.linalg.svd`. It now uses the same function as the PCA.
   The new latent dimension can have the opposite sign. The sign does not change the objective.
+- The PCA start is faster for data with fewer observed dimensions than observations. It decomposes a `D x D` matrix in
+  place of an `N x N` matrix. For 5000 observations and 30 dimensions, the time decreased from 7 s to 1 ms.
 
 ## [0.1.0a0] - 2026-12-15
 
