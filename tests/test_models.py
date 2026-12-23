@@ -14,6 +14,7 @@ from synthetic import smooth_data
 from dp_gp_lvm import DPGPLVM, MRD, ARDRBFKernel, BayesianGPLVM
 from dp_gp_lvm._numerics import positive
 from dp_gp_lvm.distributions import log_normal_log_pdf
+from dp_gp_lvm.dp_gp_lvm import Expectation
 from dp_gp_lvm.gplvm import _view_state
 
 N, D, M, Q, T = 20, 6, 5, 3, 4
@@ -170,6 +171,25 @@ class TestDPGPLVM:
         for model in (plug_in, mixture):
             copy_(model.dp.phi_logits, hard)
         torch.testing.assert_close(mixture.free_energy(), plug_in.free_energy(), rtol=1e-10, atol=1e-8)
+
+    @pytest.mark.parametrize("expectation", ["plug_in", "mixture"])
+    def test_objective_is_finite_for_an_assignment_probability_of_zero(
+        self, y: np.ndarray, expectation: Expectation
+    ) -> None:
+        """A difference of 746 or more between two logits gives a probability of zero in float64."""
+        model = DPGPLVM(y, Q, M, T, expectation=expectation, seed=0)
+        values = []
+        for gap in (700.0, 800.0):
+            logits = torch.zeros((D, T), dtype=torch.float64)
+            logits[:, 1:] = -gap
+            copy_(model.dp.phi_logits, logits)
+            model.zero_grad()
+            objective = model.objective()
+            objective.backward()
+            values.append(objective.detach())
+            assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
+        assert torch.all(model.assignments[:, 1:] == 0.0)
+        torch.testing.assert_close(values[1], values[0], rtol=1e-14, atol=0.0)
 
     def test_plug_in_kernel_uses_expected_hyperparameters(self, y: np.ndarray) -> None:
         model = DPGPLVM(y, Q, M, T, seed=0)

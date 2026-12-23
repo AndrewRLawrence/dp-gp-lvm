@@ -429,6 +429,9 @@ These changes are compatible:
   The new latent dimension can have the opposite sign. The sign does not change the objective.
 - The PCA start is faster for data with fewer observed dimensions than observations. It decomposes a `D x D` matrix in
   place of an `N x N` matrix. For 5000 observations and 30 dimensions, the time decreased from 7 s to 1 ms.
+- The objective of `DPGPLVM` and `SVIDPGPLVM` stays finite if an assignment probability is exactly zero. Before, a
+  difference of 746 or more between two assignment logits made the objective NaN, because the entropy computed
+  `0 · log 0`. The term is now zero, and its gradient is finite.
 
 ## [0.1.0a0] - 2026-12-15
 

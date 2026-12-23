@@ -45,6 +45,20 @@ def test_multinomial_entropy_matches_scipy(rng: np.random.Generator) -> None:
     np.testing.assert_allclose(multinomial_entropy(t(probs)).numpy(), stats.entropy(probs, axis=-1))
 
 
+def test_multinomial_entropy_of_a_zero_probability(rng: np.random.Generator) -> None:
+    """A class with a probability of zero does not change the entropy or the gradient of the other classes."""
+    logits = t(rng.standard_normal((4, 3))).requires_grad_(True)
+    entropy = multinomial_entropy(torch.softmax(logits, dim=-1))
+    (expected,) = torch.autograd.grad(entropy.sum(), logits)
+    more_logits = torch.cat([logits.detach(), t(np.full((4, 1), -800.0))], dim=-1).requires_grad_(True)
+    probs = torch.softmax(more_logits, dim=-1)
+    assert torch.all(probs[:, 3] == 0.0)
+    more_entropy = multinomial_entropy(probs)
+    (gradient,) = torch.autograd.grad(more_entropy.sum(), more_logits)
+    torch.testing.assert_close(more_entropy, entropy, rtol=1e-14, atol=0.0)
+    torch.testing.assert_close(gradient, torch.cat([expected, torch.zeros_like(expected[:, :1])], dim=-1))
+
+
 @pytest.mark.parametrize(("mean", "var"), [(None, None), (0.3, 2.0)])
 def test_log_normal_log_pdf_matches_scipy(rng: np.random.Generator, mean: float | None, var: float | None) -> None:
     x = np.exp(rng.standard_normal(10))
