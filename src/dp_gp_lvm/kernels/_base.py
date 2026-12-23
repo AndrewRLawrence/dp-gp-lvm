@@ -125,6 +125,18 @@ def _add_jitter(k: torch.Tensor) -> torch.Tensor:
     return k + JITTER * batch_eye(k.shape[1], k.shape[0], k)
 
 
+def _centred(input_0: torch.Tensor, input_1: torch.Tensor | None) -> tuple[torch.Tensor, torch.Tensor | None]:
+    """Subtract the mean of ``input_0`` from ``input_0`` and ``input_1``, for a stationary kernel.
+
+    A stationary kernel uses only the differences between the inputs, so a common offset does not change it. But the
+    expanded form ``|x|² + |z|² - 2 x·z`` of a squared distance subtracts large numbers if the inputs are far from
+    zero, for example Unix times. Its rounding error can then be larger than the distance. The mean is a constant for
+    the gradient, because the derivative of the kernel with respect to a common offset is zero.
+    """
+    centre = input_0.detach().mean(dim=0)
+    return input_0 - centre, None if input_1 is None else input_1 - centre
+
+
 def _scaled_squared_distance(
     ard_weights: torch.Tensor, input_0: torch.Tensor, input_1: torch.Tensor | None
 ) -> torch.Tensor:
@@ -133,9 +145,11 @@ def _scaled_squared_distance(
     If ``input_1`` is not given, the function uses ``input_0`` and computes each distance from the differences of the
     inputs. The result is then symmetric, and the distance between equal points is zero. The expanded form
     ``|x|² + |z|² - 2 x·z`` is faster, but its rounding error is large in the square root of a small distance. That
-    error can make the Cholesky factorisation of a covariance matrix fail.
+    error can make the Cholesky factorisation of a covariance matrix fail. With ``input_1``, the function uses the
+    expanded form. For both cases, it first subtracts a common centre from the inputs.
     """
     gamma = ard_weights.unsqueeze(1)
+    input_0, input_1 = _centred(input_0, input_1)
     if input_1 is None:
         scaled = torch.sqrt(gamma) * input_0
         return torch.cdist(scaled, scaled, compute_mode="donot_use_mm_for_euclid_dist") ** 2

@@ -8,7 +8,7 @@ from typing import override
 import torch
 
 from dp_gp_lvm._numerics import JITTER, transpose
-from dp_gp_lvm.kernels._base import ElementaryKernel, _add_jitter
+from dp_gp_lvm.kernels._base import ElementaryKernel, _add_jitter, _centred
 
 
 @dataclass(frozen=True, eq=False)
@@ -37,6 +37,7 @@ class ARDRBFKernel(ElementaryKernel):
     def covariance_matrix(
         self, input_0: torch.Tensor, input_1: torch.Tensor | None = None, *, include_jitter: bool = False
     ) -> torch.Tensor:
+        input_0, input_1 = _centred(input_0, input_1)
         sqrt_gamma = torch.sqrt(self.ard_weights.unsqueeze(1))
         x_gamma = sqrt_gamma * input_0.unsqueeze(0)
         z_gamma = x_gamma if input_1 is None else sqrt_gamma * input_1.unsqueeze(0)
