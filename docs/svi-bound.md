@@ -267,7 +267,7 @@ With 1 to 3 fixed samples, the trained model is not useful with other samples. T
 values. For 2 or more samples, the lowest value of each range is from the data with 30 observed dimensions.
 
 Fixed samples are the default because L-BFGS then works. On the two-function synthetic data of the paper, the
-DP-GP-LVM with fixed samples gets an objective of 1718 in 1500 steps, and the collapsed model gets 1547. With new
+DP-GP-LVM with fixed samples gets an objective of 1640 in 1500 steps, and the collapsed model gets 1547. With new
 samples and Adam, the objective is 3020 after 1500 steps. The two SVI values are from `evaluate()`, as in the
 changelog. Thus, the fit to the fixed samples has no effect on this comparison.
 
@@ -275,7 +275,7 @@ changelog. Thus, the fit to the fixed samples has no effect on this comparison.
 
 `q(U)` has `D M (M + 3) / 2` parameters, and an optimiser that uses only gradients needs many steps to fit them.
 With fixed samples, the best `q(U)` for given values of all other parameters is available without gradient steps.
-`fit` can use it in the L-BFGS steps, with the option `inducing="after-adam"`.
+`fit` uses it in the L-BFGS steps by default (`inducing="after-adam"`).
 
 The model has the whitened variables `v_d = L⁻¹ u_d` with `q(v_d) = N(m_d, S_d)`. Let `p` be one of the `P = N S`
 sample points `x_p`, and let
@@ -331,10 +331,11 @@ compare different hyperparameters for one observed dimension. The moves of `refi
 
 `fit` has three ways to train `q(U)`, with the option `inducing`:
 
-- `"gradient"`: the optimiser changes `q(U)` as it changes each other parameter. This is the default.
 - `"after-adam"`: the Adam steps change `q(U)` as they change each other parameter. Then `fit` sets `q(U)` to its
   optimum before each evaluation of the objective in the L-BFGS steps, and one more time at the end. L-BFGS changes
-  only the other parameters.
+  only the other parameters. This is the default if the conditions below are true.
+- `"gradient"`: the optimiser changes `q(U)` as it changes each other parameter. This is the default in all other
+  cases.
 - `"optimal"`: `fit` sets `q(U)` to its optimum before each evaluation, from the first step.
 
 The gradient of the other parameters is correct without a derivative through the optimum: at the optimum, the
@@ -356,11 +357,17 @@ These are the conditions of the two options with the optimum:
 - `"after-adam"` needs the optimiser `"adam-lbfgs"`.
 - For a likelihood that is not Gaussian, the Newton steps make one evaluation of the objective 2 to 4 times as
   expensive (measured: 2 times for counts, 3.4 times for binary values).
-- The two options also set a `q(U)` that is frozen (`requires_grad` is `False`).
+- If you select one of the two options, `fit` also sets a `q(U)` that is frozen (`requires_grad` is `False`). The
+  default does not: with a frozen `q(U)`, it is `"gradient"`. It is also `"gradient"` if no parameter other than
+  `q(U)` tracks gradients, because L-BFGS then has nothing to change.
 
 ### Results of a test at equal cost
 
-A test compared the options for the `SVIDPGPLVM` on data and seeds that had no part in the development.
+Two tests compared the options. The first test had one kernel and one model size, and it did not change the default.
+The second, larger test is in the [next section](#results-of-a-larger-test-and-the-default). It made `"after-adam"`
+the default.
+
+The first test compared the options for the `SVIDPGPLVM` on data and seeds that had no part in the development.
 [training-methods.md](training-methods.md#the-test-at-equal-cost) gives its rules. Each method was a sequence of
 restarts that got the same CPU time: 6 times the time of one run of 1500 steps with `"gradient"`. The restarts of
 `"after-adam"` and `"optimal"` had 1500 steps. The baselines were restarts with `"gradient"` and 1500, 3000, or 4500
@@ -405,9 +412,88 @@ dimensions, 35 inducing points, 15 DP components). These are the mean `evaluate(
   together, so it also does not show which of the two has the effect.
 
 The rule for the default was written before the test: `"after-adam"` becomes the default only if it passes the
-primary test and is not worse than the better baseline in the mean of the second family. It passes the primary test,
-and it is worse in the second family. Thus, `"gradient"` stays the default, and `"after-adam"` is an option. For a
-model as in the primary test, `"after-adam"` is the better selection.
+primary test and is not worse than the better baseline in the mean of the second family. It passed the primary test,
+and it was worse in the second family. Thus, `"gradient"` stayed the default until the larger test.
+
+### Results of a larger test, and the default
+
+A second test decided the default. The data sets, the tests, and the rule were written before the first run. The test
+had 80 new data sets in 10 families, with new seeds: 72 synthetic data sets (80 to 120 rows, 2 to 4 true groups) and 8
+real data sets. The small model had 5 latent dimensions, 25 inducing points, and 8 DP components. The large model had
+10 latent dimensions, 35 inducing points, and 15 DP components. Each model had 8 fixed samples.
+
+For each data set and each method, the test ran single restarts with the same seeds: 2525 restarts in total, without a
+failure. The methods were `"gradient"` with 1500, 3000, and 4500 steps, and `"after-adam"` and `"optimal"` with 1500
+steps. The value of a method is the expected lowest `evaluate()` value of a sequence of restarts with a CPU time of 6
+runs of 1500 steps with `"gradient"`. Each difference is in nats for each observed value, and a negative value is
+better. On 6 data sets, all methods found the same optimum (values within 1 nat). These data sets are not in the
+results. With them, the conclusions are the same.
+
+| Test | Mean difference for each observed value | 95% interval | Data sets with a lower objective | Mean difference of the objective |
+|---|---:|---|---:|---:|
+| Equal CPU time: `"after-adam"` against the best of the three `"gradient"` methods | -0.0216 | -0.0290 to -0.0145 | 57 of 74 | -76 |
+| Equal CPU time: `"optimal"` against the best of the three `"gradient"` methods | -0.0209 | -0.0294 to -0.0128 | 55 of 74 | -71 |
+| One run: `"after-adam"` against `"gradient"`, the same seed and 1500 steps | -0.0435 | -0.0532 to -0.0349 | 72 of 74 | -157 |
+| One run: `"optimal"` against `"gradient"`, the same seed and 1500 steps | -0.0403 | -0.0522 to -0.0297 | 59 of 74 | -141 |
+| Equal CPU time: `"after-adam"` against `"optimal"` | -0.0007 | -0.0098 to 0.0088 | 40 of 74 | -4 |
+
+An option passes a test if the mean is below zero, the interval does not include zero, and the option is lower on at
+least two thirds of the data sets. The two options pass the test at equal CPU time and the test of one run. The test
+does not show a difference between the two options. For this case, the rule selected `"after-adam"`, because it was
+better than `"optimal"` in the first test and because its Adam steps are those of the default before. With half of the
+CPU time, the results are the same: -0.0243 (65 of 76 data sets) for `"after-adam"` and -0.0206 (58 of 76) for
+`"optimal"`.
+
+This table gives the families. The first two columns of differences are for `"after-adam"`: at equal CPU time against
+the best of the three `"gradient"` methods, and for one run against `"gradient"` with 1500 steps. The ratio is the CPU
+time of one run of `"after-adam"` divided by that of `"gradient"` (median). The last column is `"after-adam"` minus
+`"optimal"` at equal CPU time. The intervals are 95% t intervals.
+
+| Family (`SVIDPGPLVM` if not stated) | Data sets | Equal CPU time | One run | Ratio | `"after-adam"` minus `"optimal"` |
+|---|---:|---|---:|---:|---|
+| RBF, large model | 8 | -0.049 (-0.081 to -0.017) | -0.047 | 1.04 | -0.003 (-0.016 to 0.011) |
+| Rational quadratic, small model | 6 | -0.042 (-0.088 to 0.003) | -0.081 | 1.19 | -0.016 (-0.064 to 0.032) |
+| Rational quadratic, large model | 10 | -0.016 (-0.042 to 0.010) | -0.035 | 1.14 | 0.019 (-0.029 to 0.068) |
+| Matérn 5/2, Matérn 3/2, RBF + linear | 8 | -0.024 (-0.060 to 0.012) | -0.036 | 1.12 | -0.017 (-0.051 to 0.017) |
+| Counts (Poisson likelihood) | 8 | -0.020 (-0.042 to 0.001) | -0.073 | 1.48 | 0.002 (-0.011 to 0.015) |
+| Binary values (Bernoulli likelihood) | 4 | 0.002 (-0.003 to 0.006) | 0.000 | 1.41 | -0.003 (-0.012 to 0.006) |
+| 20% missing values | 6 | -0.026 (-0.049 to -0.003) | -0.076 | 1.14 | 0.005 (-0.028 to 0.038) |
+| `SVIBayesianGPLVM` | 8 | -0.008 (-0.021 to 0.005) | -0.006 | 0.40 | -0.007 (-0.021 to 0.007) |
+| `SVIMRD` | 8 | -0.016 (-0.043 to 0.012) | -0.043 | 0.92 | -0.002 (-0.067 to 0.064) |
+| Real data | 8 | -0.014 (-0.026 to -0.001) | -0.036 | 1.14 | 0.006 (-0.011 to 0.023) |
+
+- `"after-adam"` is better in the mean in 9 of the 10 families. In no family is it worse by the rule of the test (a t
+  interval completely above zero and a mean of more than 0.005). Thus, the default has no exception for a kernel, a
+  likelihood, a model size, or a model class.
+- For binary values, the options give the same objective as gradient steps, and one run needs 1.4 times the CPU time.
+  There, `inducing="gradient"` is a good selection. Only 4 data sets of this family gave a result, and most
+  runs did not find the true groups. Thus, the test finds only a large difference. A larger binary data set (300 rows
+  and 40 observed dimensions, 3 seeds) gave the same result: 600 steps with `"after-adam"` and 1800 steps with `"gradient"`
+  need about the same CPU time, and the mean objective is 6711 for each of them.
+- For the `SVIBayesianGPLVM`, the gain is the time: L-BFGS converges in 0.4 times the CPU time.
+- No family shows which of the two options is better. The largest means are 0.019 in favour of `"optimal"` for the
+  rational quadratic kernel with the large model, and 0.017 in favour of `"after-adam"` for the other kernels. The two
+  intervals include zero.
+- `"after-adam"` is the more reliable one of the two for one run. It was lower than `"gradient"` with the same seed in
+  404 of 480 runs, and `"optimal"` in 342 of 480.
+- The groups are better with the two options. This was not a part of the rule. The adjusted Rand index of the selected
+  model on the 50 synthetic data sets of the `SVIDPGPLVM` is 0.40 for each of the `"gradient"` methods, 0.48 for
+  `"after-adam"`, and 0.55 for `"optimal"`. The difference between the last two is 0.067 (95% interval 0.016 to
+  0.122). In the first test, `"after-adam"` had the higher index. Thus, try the two options if the groups are the
+  result that you need.
+- `"gradient"` needs more steps than 1500: the best number of steps was 4500 on 34 of the 80 data sets, 3000 on 26,
+  and 1500 on 20.
+
+The limits of the test:
+
+- A family has 4 to 10 data sets with a result, so "not worse" is not a proof of "equal".
+- The synthetic data sets came from one generator, and the real data sets are small.
+- The score is the objective. The test did not measure predictions.
+- The Student-t, Laplace, beta, and mixed likelihoods had no part in the test. By the rule, they get the default
+  because no likelihood of the test was worse. A small check after the test had 2 synthetic data sets and 3 seeds for
+  each of them. In one run of 1500 steps with the same seed, `"after-adam"` was lower than `"gradient"` in 23 of 24
+  runs, and 1 higher in the other run. It needed 0.9 to 2.8 times the CPU time. Thus, the check does not show a gain
+  at equal CPU time for these likelihoods.
 
 ## Prediction
 

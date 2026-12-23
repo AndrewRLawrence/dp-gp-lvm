@@ -25,7 +25,8 @@ were better than plain restarts with the same CPU time:
 | `DPGPLVM` | Restarts with 600 steps, then `refine` on the best model. | A lower objective on 12 of 14 data sets, and better groups. |
 | `DPGPLVM` | The same, and each second restart from `cluster_start`. | A lower objective on 11 of 14 data sets. The test does not show clearly that `cluster_start` adds something. |
 | `DPGPLVM` | The same with 1500 steps, on small data sets with two groups and a zero or a linear mean in the mapping. | A lower objective on 35 of 40 data sets with a linear mean and on 29 of 40 with a zero mean, and better groups. There, `cluster_start` gave a gain in the mean. |
-| `SVIDPGPLVM` | Restarts with `inducing="after-adam"`. | A lower objective on 18 of 18 data sets with the RBF kernel. A small test with the rational quadratic kernel and a larger model did not confirm this. Thus, `"gradient"` stays the default. |
+| All SVI models with fixed samples | Restarts with `inducing="after-adam"`. This is the default of `fit`. | A lower objective than gradient steps on 57 of 74 data sets with different kernels, likelihoods, and model sizes. In one run with the same seed: on 72 of 74. |
+| All SVI models with fixed samples | Restarts with `inducing="optimal"`. | A lower objective than gradient steps on 55 of 74 data sets. The test does not show a difference to `"after-adam"`. |
 | `SVIDPGPLVM` | For each restart: `fit` with `inducing="after-adam"`, then `refine`. | A lower objective on 13 of 15 data sets with the RBF kernel, and better groups on the synthetic data sets. No gain on the 3 real data sets with the full time. |
 
 `cluster_start` is for the `DPGPLVM` only. For an `SVIDPGPLVM`, `refine` needs the Gaussian likelihood and fixed
@@ -62,15 +63,17 @@ known objective (4 seeds for each value, 1500 steps):
 - The default runs of the collapsed model have converged: more steps change nothing. All seeds start at the same
   principal components, so restarts explore q(X) badly.
 - For the SVI model with gradient steps for q(U), 1500 steps are not sufficient: more steps make the gap much smaller.
-  `fit(..., inducing="after-adam")` sets q(U) to its optimum in the L-BFGS steps.
+  These diagnostic runs used gradient steps, which were the default then. The present default,
+  `inducing="after-adam"`, sets q(U) to its optimum in the L-BFGS steps.
   [svi-bound.md](svi-bound.md#the-optimum-of-qu-during-training) gives the method.
 
 ## The test at equal cost
 
 A study compared training methods with plain restarts (`fit_restarts`) at equal cost. These were its rules:
 
-- Each method gets the same CPU time on a problem: 6 times the time of one default run of 1500 steps. All work of a
-  method counts, also the selection of a model and moves that the method does not keep.
+- Each method gets the same CPU time on a problem: 6 times the time of one default run of 1500 steps. In this
+  document, a default run of an SVI model has gradient steps for q(U), which were the default at the time of the tests.
+  All work of a method counts, also the selection of a model and moves that the method does not keep.
 - The baselines are plain restarts with a fixed number of steps. The comparison uses the better baseline of each
   problem.
 - The methods were selected on development problems. Then a rule was written, and the selected methods ran on new
@@ -131,6 +134,11 @@ from 0.21 for plain restarts with 1500 steps to 0.67.
 
 ## Results for the `SVIDPGPLVM`
 
+Two tests compared the ways to train q(U). The second test had more data sets, kernels, likelihoods, and model sizes,
+and it decided the default of `fit`.
+
+### The first test
+
 The method of the test was `fit_restarts(..., iterations=1500, inducing="after-adam")`. The baselines were plain
 restarts with gradient steps for q(U) and 1500, 3000, or 4500 steps. The data sets were all 18, with 3 repetitions.
 The score is `evaluate()`.
@@ -146,9 +154,37 @@ The score is `evaluate()`.
   was 111 lower than gradient steps with 1500 steps, but 50 higher than the better baseline, which was gradient steps
   with 4500 steps on 3 of the 4 data sets. The intervals include zero.
 - The rule for the default of `fit` was written before the test: `"after-adam"` becomes the default only if it is also
-  not worse in the second family. Thus, `"gradient"` stays the default, and `"after-adam"` is an option.
+  not worse in the second family. Thus, `"gradient"` stayed the default until the second test.
 
 [svi-bound.md](svi-bound.md#results-of-a-test-at-equal-cost) gives all results of this test.
+
+### The second test: the default of `fit`
+
+The test had 80 new data sets: 64 for the `SVIDPGPLVM`, 8 for the `SVIBayesianGPLVM`, and 8 for the `SVIMRD`. They had
+the RBF, rational quadratic, Matérn, and RBF + linear kernels, a small and a large model, real values, counts, binary
+values, missing values, and 8 real data sets. The data sets and the rule were written before the test. On 6 data sets,
+all methods found the same optimum. The table has the other 74. The method and the score are those of the first test,
+but each value is the expected result of a sequence of restarts from a pool of single restarts (2525 restarts).
+
+| Comparison | Mean difference for each observed value | 95% interval | Data sets with a lower objective | Mean difference of the objective |
+|---|---:|---|---:|---:|
+| `"after-adam"` against the better baseline, equal CPU time | -0.0216 | -0.0290 to -0.0145 | 57 of 74 | -76 |
+| `"optimal"` against the better baseline, equal CPU time | -0.0209 | -0.0294 to -0.0128 | 55 of 74 | -71 |
+| `"after-adam"` against gradient steps, one run with the same seed and 1500 steps | -0.0435 | -0.0532 to -0.0349 | 72 of 74 | -157 |
+| `"optimal"` against gradient steps, one run with the same seed and 1500 steps | -0.0403 | -0.0522 to -0.0297 | 59 of 74 | -141 |
+| `"after-adam"` against `"optimal"`, equal CPU time | -0.0007 | -0.0098 to 0.0088 | 40 of 74 | -4 |
+
+- The two options pass the rule, and the test does not show which one is better. For this case, the rule selected
+  `"after-adam"` as the default. No kernel, likelihood, model size, or model class was worse by the rule, so the
+  default has no exception for them. For mini-batches, new samples in each step, an Adam optimiser, or a frozen q(U),
+  the default stays `"gradient"`.
+- One run with `"after-adam"` needs 1.12 times the CPU time of a run with gradient steps (median). For counts and
+  binary values, it needs 1.4 to 1.5 times the time, and for the `SVIBayesianGPLVM`, 0.4 times.
+- For binary values, there was no gain. There, `inducing="gradient"` gives the same objective in less time.
+- The two options gave better groups on the 50 synthetic data sets of the `SVIDPGPLVM`: the adjusted Rand index is
+  0.40 with gradient steps, 0.48 with `"after-adam"`, and 0.55 with `"optimal"`. The rule did not use the groups.
+
+[svi-bound.md](svi-bound.md#results-of-a-larger-test-and-the-default) gives the results of each family.
 
 ## Results for the moves of the `SVIDPGPLVM`
 
