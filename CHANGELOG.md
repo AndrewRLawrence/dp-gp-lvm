@@ -417,6 +417,10 @@ These changes are compatible:
 
 ### Fixed
 
+- The documentation of `DPGPLVM` and `SVIDPGPLVM` no longer calls each value of `elbo()` a lower bound. With the expected
+  hyperparameters (`expectation="plug_in"`, the default of `DPGPLVM`, and always for `SVIDPGPLVM`), the value can be
+  above the log evidence. In a small example with an exact log evidence of −13.7, it was −7.0. With
+  `expectation="mixture"`, it was −14.1, which is a lower bound. The computed values do not change.
 - `standardise` in `experiments/_common.py` finds a constant column with a tolerance. Before, it compared the standard
   deviation with zero. The mean of equal values can have a rounding error, so the standard deviation was not always
   exactly zero, and the function then divided the rounding error by itself. The column became 1 or −1.
