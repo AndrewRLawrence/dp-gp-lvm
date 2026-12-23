@@ -126,9 +126,9 @@ def _is_wide(y: torch.Tensor) -> bool:
 def _data_factor(y: torch.Tensor) -> _DataFactor:
     """Return an ``N x N`` factor of the data ``(N, D)`` if ``D`` is much more than ``N``. If not, return the data.
 
-    The factor is ``R = U Λ^½``, with the eigendecomposition ``Y Yᵀ = U Λ Uᵀ``. An evaluation of a bound then costs
-    ``O(M N²)`` in place of ``O(D M N)``. The decomposition can cost more than one evaluation, so use this function
-    only for data that many evaluations use.
+    Damianou et al. (2016), section 3.4, describe this method. The factor is ``R = U Λ^½``, with the eigendecomposition
+    ``Y Yᵀ = U Λ Uᵀ``. An evaluation of a bound then costs ``O(M N²)`` in place of ``O(D M N)``. The decomposition can
+    cost more than one evaluation, so use this function only for data that many evaluations use.
 
     The error of ``R Rᵀ`` is a small multiple of the rounding error of ``Y Yᵀ``, also if ``Y`` has a low rank. The bound
     multiplies this error by ``β² Cᵀ C``, which is not more than ``β I``. Thus, the error of the bound is a small

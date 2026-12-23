@@ -208,10 +208,10 @@ which adds a linear part to the mapping from the latent space to the data. Use t
 
 ### Other kernels and other data types
 
-The lower bound of the paper has a closed form only for the RBF kernel and Gaussian noise. The SVI models do not
-have these two conditions. They keep the distribution of the inducing variables as parameters, and they use samples
-of the latent points. [docs/svi-bound.md][svi-bound] gives the lower bound and its relation to the bound of
-the paper.
+The lower bound of the paper needs Gaussian noise and a kernel with closed-form psi statistics. The package has these
+statistics for the RBF kernel. The SVI models do not have these two conditions. They keep the distribution of the
+inducing variables as parameters, and they use samples of the latent points. [docs/svi-bound.md][svi-bound] gives the
+lower bound and its relation to the bound of the paper.
 
 `SVIDPGPLVM`, `SVIBayesianGPLVM`, and `SVIMRD` take the arguments of `DPGPLVM`, `BayesianGPLVM`, and `MRD`. They also
 take a kernel family and a likelihood:
@@ -347,7 +347,7 @@ hyperparameters. Each command shows its options with `--help`.
 
 | Command | Result | Data |
 |---|---|---|
-| `uv run python -m experiments.synthetic --variant two-func` | Paper Fig. 3 | Generated |
+| `uv run python -m experiments.synthetic --variant two-func` | Paper Fig. 3, with 30 observed dimensions in place of 20 | Generated |
 | `uv run python -m experiments.synthetic --variant four-func` | Supplemental Fig. 6 | Generated |
 | `uv run python -m experiments.synthetic --missing` | Missing data on synthetic data | Generated |
 | `uv run python -m experiments.cmu_swapped_legs` | Supplemental Fig. 2 | `data/cmu_mocap` |

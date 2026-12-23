@@ -2,8 +2,8 @@
 
 The objective of each model is not convex. Different initial values can stop in different local optima. For example,
 some seeds of the paper Fig. 3 experiment put all observed dimensions in one DP group. Restarts with different seeds
-make this problem less likely. The final objective selects the restart. It is the negative variational lower bound,
-so a lower objective means a better fit to the training data.
+make this problem less likely. The final objective selects the restart. A lower objective means a better fit to the
+training data.
 """
 
 from __future__ import annotations

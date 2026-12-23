@@ -384,11 +384,11 @@ class DPGPLVM(LatentVariableModel):
         Notes
         -----
         The variational bound contains the expected bound ``Σ_t φ_dt F_d(θ_t)`` of each observed dimension. The option
-        ``"plug_in"`` replaces it with ``F_d(Σ_t φ_dt θ_t)``. The two values are equal if each dimension has all its
-        probability in one group. In other cases, either value can be larger, because ``F_d`` is not a convex or a
-        concave function of the hyperparameters. Thus, do not compare the ``"plug_in"`` value with the lower bound of
-        a different model. To get a lower bound for a trained model, load its ``state_dict`` into a model with
-        ``expectation="mixture"``.
+        ``"plug_in"`` replaces it with ``F_d(Σ_t φ_dt θ_t)``, as paper eq. 17 does. The two values are equal if each
+        dimension has all its probability in one group. In other cases, either value can be larger, because ``F_d`` is
+        not a convex or a concave function of the hyperparameters. Thus, do not compare the ``"plug_in"`` value with
+        the lower bound of a different model. To get a lower bound for a trained model, load its ``state_dict`` into a
+        model with ``expectation="mixture"``.
         """
         return -self.objective()
 
