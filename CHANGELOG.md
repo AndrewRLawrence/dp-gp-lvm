@@ -411,8 +411,9 @@ These changes are compatible:
 
   With 100 observations, the time is almost the same. For a very large number of observed dimensions,
   `BayesianGPLVM` and `MRD` are slower than before. With 100 observations, the time increases from 4.9 ms to 5.4 ms for
-  20,000 observed dimensions, and from 13 ms to 21 ms for 100,000. `DPGPLVM` with `expectation="mixture"` does not
-  change.
+  20,000 observed dimensions, and from 13 ms to 21 ms for 100,000.
+  [docs/future-work.md](docs/future-work.md#data-with-very-many-observed-dimensions) has an idea that removes this
+  cost. `DPGPLVM` with `expectation="mixture"` does not change.
 
 ### Fixed
 
