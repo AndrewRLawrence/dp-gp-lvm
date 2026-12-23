@@ -371,6 +371,15 @@ class BernoulliLikelihood(Likelihood):
         """Return the logit of the mean of each observed dimension."""
         return _logit(np.clip(np.nanmean(y, axis=0), 0.05, 0.95))
 
+    @override
+    def _expected_log_prob(
+        self, y: torch.Tensor, f_mean: torch.Tensor, f_variance: torch.Tensor, hyperparameters: Hyperparameters
+    ) -> torch.Tensor:
+        """Return ``y f_mean - E[softplus(f)]``. Only the second term needs the quadrature."""
+        del hyperparameters
+        f, weights = self._points(f_mean, f_variance)
+        return y * f_mean - functional.softplus(f) @ weights
+
 
 class PoissonLikelihood(Likelihood):
     r"""Count data with a log link: :math:`y \sim \mathrm{Poisson}(e^{f})`.

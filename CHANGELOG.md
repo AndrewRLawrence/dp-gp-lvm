@@ -367,7 +367,8 @@ This file records the notable changes of each version. The format follows
   - `MixedLikelihood`: a different likelihood for each group of observed dimensions.
   - Each likelihood gives the expected log density, the predictive mean and variance, and the log predictive
     density for a Gaussian `q(f)`. The default is a Gauss-Hermite quadrature with 20 points. The Gaussian, Laplace,
-    and Poisson likelihoods have closed forms.
+    and Poisson likelihoods have closed forms. In the expected log density of the Bernoulli likelihood, only the
+    softplus term uses the quadrature.
   - A `NaN` in the observed data is a missing value. Its term is zero.
 - `gauss_hermite` in `dp_gp_lvm._numerics`: the nodes and the weights of the Gauss-Hermite quadrature.
 - `hyperprior_log_likelihood()` for `BayesianGPLVM` and `MRD`: the log density of the kernel hyperparameters and
