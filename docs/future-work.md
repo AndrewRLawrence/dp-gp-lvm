@@ -167,7 +167,8 @@ dimensions, for example 100 observations and 100,000 dimensions.
 
 The idea is to compute a matrix `R` with `R Rᵀ = Y Yᵀ` one time, before the training. `R` has the shape `N x N`, and an
 eigendecomposition of `Y Yᵀ` gives it. Then `‖C R‖²` is equal to `‖C Y‖²`, and each evaluation costs `O(M N²)`. This
-cost does not change with `D`. The table gives the time of one objective evaluation and its gradient for a
+cost does not change with `D`. Damianou et al. (2016), section 3.4, describe this method. They used it for video data
+with each pixel as an observed dimension. The table gives the time of one objective evaluation and its gradient for a
 `BayesianGPLVM` with 25 inducing points, on 4 CPU threads:
 
 | `N` | `D` | Earlier version | This version | With `R` |
@@ -193,6 +194,8 @@ Questions to answer first:
 ## References
 
 - A. C. Damianou and N. D. Lawrence. [Deep Gaussian processes](https://arxiv.org/abs/1211.0358). AISTATS, 2013.
+- A. C. Damianou, M. K. Titsias, and N. D. Lawrence. Variational inference for latent variables and uncertain
+  inputs in Gaussian processes. JMLR 17, 2016.
 - D. Duvenaud. [The kernel cookbook](https://www.cs.toronto.edu/~duvenaud/cookbook/): advice on covariance functions.
   2014.
 - D. Duvenaud, J. R. Lloyd, R. Grosse, J. B. Tenenbaum, and Z. Ghahramani.

@@ -421,6 +421,10 @@ These changes are compatible:
   hyperparameters (`expectation="plug_in"`, the default of `DPGPLVM`, and always for `SVIDPGPLVM`), the value can be
   above the log evidence. In a small example with an exact log evidence of −13.7, it was −7.0. With
   `expectation="mixture"`, it was −14.1, which is a lower bound. The computed values do not change.
+- The documentation corrects two statements about the papers. `experiments.synthetic --variant two-func` has 30 observed
+  dimensions, but paper Fig. 3 has 20. The linear kernel has psi statistics in closed form too, not only the RBF kernel.
+  A new section of [docs/legacy-quirks.md](docs/legacy-quirks.md) lists the differences between the code and the text of
+  the DP-GP-LVM paper. The equation numbers of the DP-GP-LVM, Bayesian GP-LVM, and MRD papers were correct.
 - `standardise` in `experiments/_common.py` finds a constant column with a tolerance. Before, it compared the standard
   deviation with zero. The mean of equal values can have a rounding error, so the standard deviation was not always
   exactly zero, and the function then divided the rounding error by itself. The column became 1 or −1.
