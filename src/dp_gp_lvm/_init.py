@@ -17,8 +17,12 @@ def leading_eigenvectors(y: np.ndarray, count: int) -> np.ndarray:
     If ``D`` is less than ``N``, the function decomposes the ``D x D`` matrix ``y.T @ y``, which is faster. The product
     of ``y`` and an eigenvector ``v`` of this matrix has the direction of an eigenvector of ``y @ y.T``. If the
     eigenvalue of ``v`` is near zero, ``y @ v`` is mostly a rounding error. Thus, if the eigenvalue ``K`` is not more
-    than :data:`RANK_TOLERANCE` times the largest one, the function decomposes the ``N x N`` matrix. This occurs if the
-    data have fewer than ``K`` independent columns, for example because of equal or nearly equal columns.
+    than :data:`RANK_TOLERANCE` times the largest one, the function decomposes the ``N x N`` matrix.
+
+    This condition is a check of the numerical rank of ``y``: the rank must be ``K`` or more. A full rank is not
+    necessary. The rank is less than ``K`` if ``y`` has fewer than ``K`` independent columns. Columns that are equal or
+    nearly equal, and columns that are linear combinations of other columns, are not independent. The last eigenvectors
+    are then orthonormal, but they contain almost no information about ``y``.
 
     The function gives the same bits in each call. With MKL, the last bits of a LAPACK result depend on the memory
     alignment of the work array. ``numpy.linalg.eigh``, ``numpy.linalg.svd``, and ``torch.linalg.svd`` do not align this

@@ -85,6 +85,23 @@ def test_leading_eigenvectors_are_orthonormal_for_equal_columns(difference: floa
     np.testing.assert_allclose(np.abs(np.sum(vectors[:, :2] * left[:, :2], axis=0)), 1.0)
 
 
+@pytest.mark.parametrize("rank", [2, 5])
+def test_leading_eigenvectors_are_orthonormal_for_linear_combinations(rank: int, rng: np.random.Generator) -> None:
+    """Each column is a linear combination of ``rank`` columns, and no two columns are equal.
+
+    With a rank of 2, the third vector has no information about the data. With a rank of 5, the data do not have full
+    rank, but three vectors exist.
+    """
+    y = rng.standard_normal((20, rank)) @ rng.standard_normal((rank, 7))
+    assert np.linalg.matrix_rank(y) == rank
+    vectors = leading_eigenvectors(y, 3)
+    left, _, _ = np.linalg.svd(y, full_matrices=False)
+    known = min(rank, 3)
+    np.testing.assert_allclose(vectors.T @ vectors, np.eye(3), atol=1e-12)
+    np.testing.assert_allclose(np.abs(np.sum(vectors[:, :known] * left[:, :known], axis=0)), 1.0)
+    np.testing.assert_allclose(y.T @ vectors[:, known:], 0.0, atol=1e-12)
+
+
 @pytest.mark.parametrize(("shape", "q"), [((5,), 1), ((5, 4), 4), ((5, 4), 0)])
 def test_pca_rejects_invalid_inputs(shape: tuple[int, ...], q: int) -> None:
     with pytest.raises(ValueError, match="dimension"):
