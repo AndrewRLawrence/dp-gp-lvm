@@ -409,11 +409,31 @@ These changes are compatible:
   | `MRD`, 2 views  | 498 ms      | 177 ms   | 0.38 GB       | 0.25 GB    |
   | `DPGPLVM`       | 814 ms      | 332 ms   | 2.1 GB        | 0.62 GB    |
 
-  With 100 observations, the time is almost the same. For a very large number of observed dimensions,
-  `BayesianGPLVM` and `MRD` are slower than before. With 100 observations, the time increases from 4.9 ms to 5.4 ms for
-  20,000 observed dimensions, and from 13 ms to 21 ms for 100,000.
-  [docs/future-work.md](docs/future-work.md#data-with-very-many-observed-dimensions) has an idea that removes this
-  cost. `DPGPLVM` with `expectation="mixture"` does not change.
+  With 100 observations, the time is almost the same. `DPGPLVM` with `expectation="mixture"` does not change.
+- `BayesianGPLVM` and `MRD` are faster for data with many more observed dimensions than observations. The bound uses the
+  data `Y` only through `Y Yᵀ`. Thus, if `D` is more than `2 N`, the model computes an `N x N` matrix `R` with
+  `R Rᵀ = Y Yᵀ` one time, and each evaluation uses `R` in place of `Y`. The cost of an evaluation then does not change
+  with `D`. The results change only by rounding errors. For `D` of `2 N` or less, the code does not use `R`. This table
+  gives the time of one objective evaluation and its gradient on 4 CPU threads. The last column is the time to compute
+  `R`:
+
+  | Model                             | `N` | `D`     | Time before | Time now | Time for `R` |
+  | --------------------------------- | --- | ------- | ----------- | -------- | ------------ |
+  | `BayesianGPLVM`                   | 100 | 1000    | 7.6 ms      | 6.8 ms   | 1.1 ms       |
+  | `BayesianGPLVM`                   | 300 | 3000    | 27 ms       | 21 ms    | 13 ms        |
+  | `BayesianGPLVM`                   | 100 | 20,000  | 9.6 ms      | 6.1 ms   | 3.8 ms       |
+  | `BayesianGPLVM`                   | 300 | 30,000  | 73 ms       | 17 ms    | 51 ms        |
+  | `BayesianGPLVM`                   | 100 | 100,000 | 26 ms       | 6.5 ms   | 15 ms        |
+  | `MRD`, 2 views of 20,000 columns  | 100 | 40,000  | 21 ms       | 14 ms    | 3.8 ms each  |
+
+  - Each wide view of an `MRD` has its own `R`. `predict_new_latent_variables` and `predict_missing_data` compute one
+    `R` for each part of the data that they use. With 100 observations and 20,000 observed dimensions, 100 steps of
+    `predict_new_latent_variables` were approximately 2.5 times faster. `new_data_bound` and `missing_data_bound` use
+    the test data directly, because `R` has a benefit only for many evaluations with the same data.
+  - The model computes `R` again if the training data change, for example after `load_state_dict`. `R` is not in the
+    state dict, so old state dicts load as before.
+  - The predictions of the data use `Y`, not `R`. `DPGPLVM` does not use `R`, because each observed dimension has its
+    own kernel.
 
 ### Fixed
 

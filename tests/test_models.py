@@ -15,7 +15,7 @@ from dp_gp_lvm import DPGPLVM, MRD, ARDRBFKernel, BayesianGPLVM, fit
 from dp_gp_lvm._numerics import positive
 from dp_gp_lvm.distributions import log_normal_log_pdf
 from dp_gp_lvm.dp_gp_lvm import Expectation
-from dp_gp_lvm.gplvm import _view_state
+from dp_gp_lvm.gplvm import _data_factor, _view_state
 
 N, D, M, Q, T = 20, 6, 5, 3, 4
 
@@ -53,7 +53,7 @@ class TestBayesianGPLVM:
         var = torch.full((N, Q), 1e-12, dtype=torch.float64)
         gamma, alpha, beta = np.array([[0.8, 0.5, 1.2]]), np.array([[1.3]]), np.array([[20.0]])
         kernel = ARDRBFKernel(*(torch.as_tensor(v, dtype=torch.float64) for v in (gamma, alpha)))
-        f_hat = _view_state(kernel, torch.as_tensor(beta), mean, mean, var, torch.as_tensor(y)).f_hat
+        f_hat = _view_state(kernel, torch.as_tensor(beta), mean, mean, var, _data_factor(torch.as_tensor(y))).f_hat
         expected = oracles.gp_log_marginal_likelihood(y, mean.numpy(), gamma[0], 1.3, 20.0)
         np.testing.assert_allclose(float(f_hat), expected, rtol=1e-6)
 
@@ -62,7 +62,7 @@ class TestBayesianGPLVM:
         var = torch.full((N, Q), 1e-12, dtype=torch.float64)
         kernel = ARDRBFKernel(*(torch.ones(1, k, dtype=torch.float64) for k in (Q, 1)))
         beta = torch.ones(1, 1, dtype=torch.float64)
-        f_hat = _view_state(kernel, beta, mean[:M], mean, var, torch.as_tensor(y)).f_hat
+        f_hat = _view_state(kernel, beta, mean[:M], mean, var, _data_factor(torch.as_tensor(y))).f_hat
         exact = oracles.gp_log_marginal_likelihood(y, mean.numpy(), np.ones(Q), 1.0, 1.0)
         assert float(f_hat) < exact
 
