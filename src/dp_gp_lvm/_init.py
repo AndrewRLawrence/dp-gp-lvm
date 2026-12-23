@@ -6,7 +6,8 @@ import numpy as np
 import torch
 from torch.nn import functional
 
-#: The ``D x D`` matrix gives accurate vectors only if each eigenvalue is more than this fraction of the largest one.
+#: :func:`leading_eigenvectors` uses the ``D x D`` matrix only if the eigenvalue of each vector that it returns is more
+#: than this fraction of the largest eigenvalue. For the singular values of the data, this is a fraction of 1e-5.
 RANK_TOLERANCE = 1.0e-10
 
 
@@ -14,9 +15,10 @@ def leading_eigenvectors(y: np.ndarray, count: int) -> np.ndarray:
     """Return the leading eigenvectors of ``y @ y.T``. They are also the leading left singular vectors of ``y``.
 
     If ``D`` is less than ``N``, the function decomposes the ``D x D`` matrix ``y.T @ y``, which is faster. The product
-    of ``y`` and an eigenvector ``v`` of this matrix has the direction of an eigenvector of ``y @ y.T``. For an
-    eigenvalue near zero, for example because of equal columns, ``y @ v`` has no clear direction. The function then
-    decomposes the ``N x N`` matrix.
+    of ``y`` and an eigenvector ``v`` of this matrix has the direction of an eigenvector of ``y @ y.T``. If the
+    eigenvalue of ``v`` is near zero, ``y @ v`` is mostly a rounding error. Thus, if the eigenvalue ``K`` is not more
+    than :data:`RANK_TOLERANCE` times the largest one, the function decomposes the ``N x N`` matrix. This occurs if the
+    data have fewer than ``K`` independent columns, for example because of equal or nearly equal columns.
 
     The function gives the same bits in each call. With MKL, the last bits of a LAPACK result depend on the memory
     alignment of the work array. ``numpy.linalg.eigh``, ``numpy.linalg.svd``, and ``torch.linalg.svd`` do not align this

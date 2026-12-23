@@ -75,9 +75,10 @@ def test_leading_eigenvectors_are_the_left_singular_vectors(shape: tuple[int, in
     np.testing.assert_allclose(np.abs(np.sum(vectors * left[:, :3], axis=0)), 1.0)
 
 
-def test_leading_eigenvectors_are_orthonormal_for_equal_columns(rng: np.random.Generator) -> None:
-    """The data have two different columns, so the third eigenvalue of the smaller matrix is zero."""
-    y = np.repeat(rng.standard_normal((10, 2)), 2, axis=1)
+@pytest.mark.parametrize("difference", [0.0, 1.0e-6])
+def test_leading_eigenvectors_are_orthonormal_for_equal_columns(difference: float, rng: np.random.Generator) -> None:
+    """The data have two different columns and a copy of each, so the third eigenvalue is zero or nearly zero."""
+    y = np.repeat(rng.standard_normal((10, 2)), 2, axis=1) + difference * rng.standard_normal((10, 4))
     vectors = leading_eigenvectors(y, 3)
     left, _, _ = np.linalg.svd(y, full_matrices=False)
     np.testing.assert_allclose(vectors.T @ vectors, np.eye(3), atol=1e-12)
