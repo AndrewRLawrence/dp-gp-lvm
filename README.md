@@ -15,7 +15,7 @@
 DP-GP-LVM is a Bayesian non-parametric latent variable model. It finds which observed dimensions share structure.
 Gaussian process (GP) priors map a latent space to the observed data. A Dirichlet process (DP) prior puts the
 observed dimensions into groups. All dimensions in a group share one functional prior. The model learns the groups,
-the latent space, and the hyperparameters with one variational lower bound.
+the latent space, and the hyperparameters with one variational objective.
 
 This repository contains the PyTorch implementation of the
 [ICML 2019 paper](https://proceedings.mlr.press/v97/lawrence19a.html) and of related thesis work.
@@ -208,10 +208,10 @@ which adds a linear part to the mapping from the latent space to the data. Use t
 
 ### Other kernels and other data types
 
-The lower bound of the paper has a closed form only for the RBF kernel and Gaussian noise. The SVI models do not
-have these two conditions. They keep the distribution of the inducing variables as parameters, and they use samples
-of the latent points. [docs/svi-bound.md][svi-bound] gives the lower bound and its relation to the bound of
-the paper.
+The lower bound of the paper needs Gaussian noise and a kernel with closed-form psi statistics. The package has these
+statistics for the RBF kernel. The SVI models do not have these two conditions. They keep the distribution of the
+inducing variables as parameters, and they use samples of the latent points. [docs/svi-bound.md][svi-bound] gives the
+lower bound and its relation to the bound of the paper.
 
 `SVIDPGPLVM`, `SVIBayesianGPLVM`, and `SVIMRD` take the arguments of `DPGPLVM`, `BayesianGPLVM`, and `MRD`. They also
 take a kernel family and a likelihood:
@@ -347,7 +347,7 @@ hyperparameters. Each command shows its options with `--help`.
 
 | Command | Result | Data |
 |---|---|---|
-| `uv run python -m experiments.synthetic --variant two-func` | Paper Fig. 3 | Generated |
+| `uv run python -m experiments.synthetic --variant two-func` | Paper Fig. 3, with 30 observed dimensions in place of 20 | Generated |
 | `uv run python -m experiments.synthetic --variant four-func` | Supplemental Fig. 6 | Generated |
 | `uv run python -m experiments.synthetic --missing` | Missing data on synthetic data | Generated |
 | `uv run python -m experiments.cmu_swapped_legs` | Supplemental Fig. 2 | `data/cmu_mocap` |
@@ -445,6 +445,12 @@ in this repository. `data/README.md` gives the source and the licence of each da
   of kernels: `D` for `SVIDPGPLVM`, 1 for `SVIBayesianGPLVM`, and 1 for each view of `SVIMRD`. `S` is `num_samples`
   and `n` is the number of rows, or `batch_size`. If the memory is not sufficient, use a smaller `num_samples` or a
   `batch_size`.
+- The value of `elbo()` for `SVIDPGPLVM`, and for `DPGPLVM` with its default `expectation="plug_in"`, is not always a
+  lower bound of the log evidence. These models use the expected hyperparameters of each observed dimension. This is
+  exact only if each dimension has all its probability in one group. After 500 steps on 4 synthetic data sets, 6 to 11
+  of the 16 dimensions had less than 0.99 in one group. The value for `DPGPLVM` was then 78 to 150 higher than the best
+  lower bound that we found. Thus, do not compare it with the value of a different model, for example `BayesianGPLVM`.
+  To get a lower bound for a trained `DPGPLVM`, load its `state_dict` into a model with `expectation="mixture"`.
 - For the exact expectation over q(X), the lower bound of an SVI model is never above the lower bound of the
   collapsed model with the same parameters. A sample estimate can be above it. After training with fixed samples, it
   usually is, because the optimiser fits the samples. For the RBF kernel and Gaussian noise, the two bounds agree if

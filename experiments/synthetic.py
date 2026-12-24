@@ -59,7 +59,8 @@ class Variant:
 VARIANTS = {
     # One GP for all dimensions (legacy synthetic_data_test.py).
     "single": Variant(20, 1, Defaults(1500, 0.05, 10, 25, 8, 750), (((1.0, 2.0, 0.0, 0.0, 0.0), 100.0),)),
-    # Two GPs: X0 and X1, and X0 and X2 (legacy synthetic_data_2func_missing_data_test.py, paper Fig. 3).
+    # Two GPs: X0 and X1, and X0 and X2 (legacy synthetic_data_2func_missing_data_test.py). Paper Fig. 3 has the same
+    # two groups, with 20 observed dimensions.
     "two-func": Variant(
         30,
         1,

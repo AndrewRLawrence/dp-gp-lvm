@@ -59,6 +59,9 @@ def gamma_entropy(shape: torch.Tensor, rate: torch.Tensor) -> torch.Tensor:
 def multinomial_entropy(probs: torch.Tensor) -> torch.Tensor:
     """Return the entropy of a categorical distribution.
 
+    A probability of zero adds zero to the entropy, because ``p log p`` goes to zero with ``p``. The gradient of this
+    term is also zero. For a softmax, this is the limit of the gradient with respect to the logits.
+
     Parameters
     ----------
     probs : torch.Tensor
@@ -69,7 +72,7 @@ def multinomial_entropy(probs: torch.Tensor) -> torch.Tensor:
     torch.Tensor
         The entropy of each row. The last dimension is removed.
     """
-    return -(probs * torch.log(probs)).sum(dim=-1)
+    return -(probs * torch.log(torch.where(probs > 0.0, probs, 1.0))).sum(dim=-1)
 
 
 def log_normal_log_pdf(

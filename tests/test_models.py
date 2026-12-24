@@ -11,9 +11,10 @@ import torch
 from helpers import copy_, kernel_columns, matching_dp_gp_lvm, randomise
 from synthetic import smooth_data
 
-from dp_gp_lvm import DPGPLVM, MRD, ARDRBFKernel, BayesianGPLVM
+from dp_gp_lvm import DPGPLVM, MRD, ARDRBFKernel, BayesianGPLVM, fit
 from dp_gp_lvm._numerics import positive
 from dp_gp_lvm.distributions import log_normal_log_pdf
+from dp_gp_lvm.dp_gp_lvm import Expectation
 from dp_gp_lvm.gplvm import _view_state
 
 N, D, M, Q, T = 20, 6, 5, 3, 4
@@ -170,6 +171,48 @@ class TestDPGPLVM:
         for model in (plug_in, mixture):
             copy_(model.dp.phi_logits, hard)
         torch.testing.assert_close(mixture.free_energy(), plug_in.free_energy(), rtol=1e-10, atol=1e-8)
+
+    @pytest.mark.parametrize("expectation", ["plug_in", "mixture"])
+    def test_objective_is_finite_for_an_assignment_probability_of_zero(
+        self, y: np.ndarray, expectation: Expectation
+    ) -> None:
+        """A difference of 746 or more between two logits gives a probability of zero in float64."""
+        model = DPGPLVM(y, Q, M, T, expectation=expectation, seed=0)
+        values = []
+        for gap in (700.0, 800.0):
+            logits = torch.zeros((D, T), dtype=torch.float64)
+            logits[:, 1:] = -gap
+            copy_(model.dp.phi_logits, logits)
+            model.zero_grad()
+            objective = model.objective()
+            objective.backward()
+            values.append(objective.detach())
+            assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
+        assert torch.all(model.assignments[:, 1:] == 0.0)
+        torch.testing.assert_close(values[1], values[0], rtol=1e-14, atol=0.0)
+
+    @pytest.mark.parametrize("expectation", ["mixture", "plug_in"])
+    def test_only_the_mixture_is_always_a_lower_bound(self, expectation: Expectation) -> None:
+        """A small model with an exact log evidence: two observations, two observed dimensions, and two components.
+
+        The components differ only in the noise precision, 0.01 and 100. The plug-in value uses a precision between the
+        two values. No component has this precision, so the value can be above the evidence.
+        """
+        y = np.array([[1.0, -1.0], [-1.0, 1.0]])
+        variance, precisions = 0.1, (0.01, 100.0)
+        model = DPGPLVM(y, 1, 1, 2, expectation=expectation, seed=0)
+        for raw, values in (
+            (model.gamma_atoms_raw, [1.0, 1.0]),
+            (model.sig_var_atoms_raw, [variance, variance]),
+            (model.beta_atoms_raw, precisions),
+        ):
+            copy_(raw, torch.log(torch.expm1(torch.tensor(values, dtype=torch.float64))).unsqueeze(-1))
+            raw.requires_grad_(False)
+        copy_(model.dp.phi_logits, torch.tensor([[2.0, -2.0], [2.0, -2.0]], dtype=torch.float64))
+        fit(model, 300)
+        bound = (model.elbo() - model.hyperprior_log_likelihood()).item()
+        evidence = oracles.two_by_two_log_evidence(y, 1.0, variance, precisions)
+        assert bound < evidence if expectation == "mixture" else bound > evidence + 1.0
 
     def test_plug_in_kernel_uses_expected_hyperparameters(self, y: np.ndarray) -> None:
         model = DPGPLVM(y, Q, M, T, seed=0)

@@ -346,8 +346,8 @@ Lower is better. Each objective column uses one definition of the DP terms for b
 
 ## The effect on the published results
 
-- The DP-GP-LVM rows of [P] Table 1 come from the legacy code, with items 1, 2, 5, and 7. The BGP-LVM and MRD rows
-  include items 2 and 5. The PoseTrack data is not in this repository, so this work cannot run Table 1 again.
+- The DP-GP-LVM rows of [P] Table 1 come from the legacy code, with items 1, 2, 5, and 7. The BGP-LVM and fi-MRD
+  rows include items 2 and 5. The PoseTrack data is not in this repository, so this work cannot run Table 1 again.
 - On the available data, the legacy code makes DP-GP-LVM look worse, not better, than the other models. With all
   fixes, DP-GP-LVM is better on four-func and on Frey faces prediction, and equal on two-func and Frey faces split.
 - The structure results (the ARD weights and the assignments, for example Fig. 3) come from training only. Items 1, 2,
@@ -355,3 +355,29 @@ Lower is better. Each objective column uses one definition of the DP terms for b
   `cmu_swapped_legs`, it does not change the groups.
 - A test log-likelihood from the legacy code (for example `oivae_cmu --mode test-loglikelihood`) is not valid: item 7
   dominates it.
+
+## Other notes on the text of [P]
+
+The legacy code and this package do the same in each of these points, except for the optimiser.
+
+- **The expected GP bound.** Eq. (17) gives the expected value of the GP bound over `q(Z)`. It uses the free energy at
+  the expected hyperparameters of eqs. (22) and (23). This is exact if each observed dimension has all its probability
+  in one group. In other cases, it is an approximation and can be above the log evidence. The legacy code and `DPGPLVM`
+  with `expectation="plug_in"` compute eq. (17). [The Dirichlet process](svi-bound.md#the-dirichlet-process) describes
+  the effect.
+- **The first values and the optimiser.** Section 3.2 of [P] gives different values:
+
+  | Quantity | Text of [P] | Legacy code and this package |
+  |---|---|---|
+  | Variances of `q(X)` for DP-GP-LVM | 0.5 | 1 |
+  | Kernel hyperparameters and noise precisions | Samples from the log-normal prior | 1 |
+  | Parameters of the stick lengths | Samples from a standard log-normal distribution | The softplus of standard normal samples |
+  | Optimiser | Gradient descent with momentum | Adam. This package adds L-BFGS steps after Adam. |
+
+- **The data of Fig. 3.** The figure has 20 observed dimensions and `T = 20`. The legacy code has no script for
+  this data. `experiments.synthetic --variant two-func` has the same two groups, with 30 observed dimensions and
+  `T = 15`, as in the legacy script for missing data.
+- **Supplemental eq. (40).** The equation gives `log Ψ2` with the sum over the observations inside the logarithm. By
+  eq. (39), `Ψ2` is the sum of the terms of the observations. The code uses eq. (39).
+- **Supplemental eq. (45).** The sum has `T` terms. But `q(V)` has `T − 1` factors in eq. (20) of [P]. The code uses
+  `T − 1` terms.

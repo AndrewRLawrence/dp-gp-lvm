@@ -417,6 +417,14 @@ These changes are compatible:
 
 ### Fixed
 
+- The documentation of `DPGPLVM` and `SVIDPGPLVM` no longer calls each value of `elbo()` a lower bound. With the expected
+  hyperparameters (`expectation="plug_in"`, the default of `DPGPLVM`, and always for `SVIDPGPLVM`), the value can be
+  above the log evidence. In a small example with an exact log evidence of −13.7, it was −7.0. With
+  `expectation="mixture"`, it was −14.1, which is a lower bound. The computed values do not change.
+- The documentation corrects two statements about the papers. `experiments.synthetic --variant two-func` has 30 observed
+  dimensions, but paper Fig. 3 has 20. The linear kernel has psi statistics in closed form too, not only the RBF kernel.
+  A new section of [docs/legacy-quirks.md](docs/legacy-quirks.md) lists the differences between the code and the text of
+  the DP-GP-LVM paper. The equation numbers of the DP-GP-LVM, Bayesian GP-LVM, and MRD papers were correct.
 - `standardise` in `experiments/_common.py` finds a constant column with a tolerance. Before, it compared the standard
   deviation with zero. The mean of equal values can have a rounding error, so the standard deviation was not always
   exactly zero, and the function then divided the rounding error by itself. The column became 1 or −1.
@@ -429,6 +437,15 @@ These changes are compatible:
   The new latent dimension can have the opposite sign. The sign does not change the objective.
 - The PCA start is faster for data with fewer observed dimensions than observations. It decomposes a `D x D` matrix in
   place of an `N x N` matrix. For 5000 observations and 30 dimensions, the time decreased from 7 s to 1 ms.
+- The objective of `DPGPLVM` and `SVIDPGPLVM` stays finite if an assignment probability is exactly zero. Before, a
+  difference of 746 or more between two assignment logits made the objective NaN, because the entropy computed
+  `0 · log 0`. The term is now zero, and its gradient is finite.
+- `ARDRBFKernel`, the Matérn kernels, and `ARDRationalQuadraticKernel` are accurate for inputs far from zero, for example
+  for a `GPPrior` with Unix times in seconds. They now subtract a common centre from the inputs before they compute the
+  covariance matrix. Before, with 20 times that were one minute apart, the errors were up to 0.03 for a variance of 1.
+  The covariance matrix of the RBF kernel had this error and a negative eigenvalue, and all these kernels had it in the
+  covariance between the training times and new times. For inputs near zero, for example the latent points, the results
+  change only by rounding errors.
 
 ## [0.1.0a0] - 2026-12-15
 
