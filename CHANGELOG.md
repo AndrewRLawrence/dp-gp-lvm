@@ -419,12 +419,86 @@ These changes are compatible:
 - `fit_restarts` uses the `evaluate()` method of a model for the final objective, if the model has this method.
 - `"adam-lbfgs"` makes each gradient contiguous before the L-BFGS step. `torch.optim.LBFGS` cannot read a gradient
   that passed through a transpose.
+- `BayesianGPLVM`, `MRD`, and `DPGPLVM` compute the lower bound without an `N x N` matrix. The data term
+  `tr(Cᵀ C Y Yᵀ)` of the bound is equal to `‖C Y‖²`, so the results change only by rounding errors. This table gives the
+  time and the added peak memory of one objective evaluation and its gradient on the CPU, for 2000 observations and 30
+  observed dimensions:
+
+  | Model           | Time before | Time now | Memory before | Memory now |
+  | --------------- | ----------- | -------- | ------------- | ---------- |
+  | `BayesianGPLVM` | 228 ms      | 85 ms    | 0.22 GB       | 0.13 GB    |
+  | `MRD`, 2 views  | 498 ms      | 177 ms   | 0.38 GB       | 0.25 GB    |
+  | `DPGPLVM`       | 814 ms      | 332 ms   | 2.1 GB        | 0.62 GB    |
+
+  With 100 observations, the time is almost the same. `DPGPLVM` with `expectation="mixture"` does not change.
+- `BayesianGPLVM` and `MRD` are faster for data with many more observed dimensions than observations. The bound uses the
+  data `Y` only through `Y Yᵀ`. Thus, if `D` is more than `4 N`, the model computes an `N x N` matrix `R` with
+  `R Rᵀ = Y Yᵀ` one time, and each evaluation uses `R` in place of `Y`, as in Damianou et al. (2016), section 3.4. The
+  cost of an evaluation then does not change with `D`. The results change only by rounding errors. For `D` of `4 N` or
+  less, the code does not use `R`. This table gives the time of one objective evaluation and its gradient on 4 CPU
+  threads. The last column is the time to compute `R`:
+
+  | Model                             | `N` | `D`     | Time before | Time now | Time for `R` |
+  | --------------------------------- | --- | ------- | ----------- | -------- | ------------ |
+  | `BayesianGPLVM`                   | 100 | 1000    | 7.6 ms      | 6.8 ms   | 1.1 ms       |
+  | `BayesianGPLVM`                   | 300 | 3000    | 27 ms       | 21 ms    | 13 ms        |
+  | `BayesianGPLVM`                   | 100 | 20,000  | 9.6 ms      | 6.1 ms   | 3.8 ms       |
+  | `BayesianGPLVM`                   | 300 | 30,000  | 73 ms       | 17 ms    | 51 ms        |
+  | `BayesianGPLVM`                   | 100 | 100,000 | 26 ms       | 6.5 ms   | 15 ms        |
+  | `MRD`, 2 views of 20,000 columns  | 100 | 40,000  | 21 ms       | 14 ms    | 3.8 ms each  |
+
+  - The time to compute `R` is approximately the time to construct the model. For `D` near `4 N`, it was equal to the
+    gain of 15 to 63 evaluations. For a smaller `D`, the gain was too small. A prediction with few iterations can thus
+    be slower: with 2000 observations, 8005 observed dimensions, and 10 iterations, `predict_new_latent_variables` took
+    1.8 s in place of 1.6 s.
+  - Each wide view of an `MRD` has its own `R`. `predict_new_latent_variables` and `predict_missing_data` compute one
+    `R` for each part of the data that they use. With 100 observations and 20,000 observed dimensions, 100 steps of
+    `predict_new_latent_variables` were approximately 2.5 times faster. `new_data_bound` and `missing_data_bound` use
+    the test data directly, because `R` has a benefit only for many evaluations with the same data.
+  - The model computes `R` again if the training data change, for example after `load_state_dict` or an operation in
+    place on `y_train`. It cannot find a change through a second tensor or array that shares the memory, for example
+    `y_train.data` or `y_train.numpy()`. Thus, do not change the data in this way.
+  - `R` is not in the state dict, so old state dicts load as before. An old model that `torch.save(model)` saved as a
+    complete object does not work with this version. Load its state dict into a new model.
+  - The model uses `Y`, not `R`, if you compile it with `torch.compile`, and for a derivative with respect to the data,
+    for example with `torch.func`. The results are correct, but the time increases with `D` as before.
+  - The predictions of the data use `Y`, not `R`. `DPGPLVM` does not use `R`, because each observed dimension has its
+    own kernel.
 
 ### Fixed
 
+- The documentation of `DPGPLVM` and `SVIDPGPLVM` no longer calls each value of `elbo()` a lower bound. With the expected
+  hyperparameters (`expectation="plug_in"`, the default of `DPGPLVM`, and always for `SVIDPGPLVM`), the value can be
+  above the log evidence. In a small example with an exact log evidence of −13.7, it was −7.0. With
+  `expectation="mixture"`, it was −14.1, which is a lower bound. The computed values do not change.
+- The documentation corrects two statements about the papers. `experiments.synthetic --variant two-func` has 30 observed
+  dimensions, but paper Fig. 3 has 20. The linear kernel has psi statistics in closed form too, not only the RBF kernel.
+  A new section of [docs/legacy-quirks.md](docs/legacy-quirks.md) lists the differences between the code and the text of
+  the DP-GP-LVM paper. The equation numbers of the DP-GP-LVM, Bayesian GP-LVM, and MRD papers were correct.
 - `standardise` in `experiments/_common.py` finds a constant column with a tolerance. Before, it compared the standard
   deviation with zero. The mean of equal values can have a rounding error, so the standard deviation was not always
   exactly zero, and the function then divided the rounding error by itself. The column became 1 or −1.
+- Two models with the same data and the same seed have exactly the same initial values if numpy uses MKL, for example
+  from conda-forge. Before, the last bits of the PCA values could change from model to model. The objective after the
+  training then also changed, by 2e-12 to 6e-12 in the tests. The cause is the memory alignment of a work array of
+  `numpy.linalg.eigh`. The PCA now uses `torch.linalg.eigh`, which aligns this array. The PCA values change only by
+  rounding errors.
+- The `"reset"` move of `refine` had the same problem with `numpy.linalg.svd`. It now uses the same function as the PCA.
+  The new latent dimension can have the opposite sign. The sign does not change the objective.
+- The PCA start is faster for data with fewer observed dimensions than observations. It decomposes a `D x D` matrix in
+  place of an `N x N` matrix. For 5000 observations and 30 dimensions, the time decreased from 7 s to 1 ms.
+- The objective of `DPGPLVM` and `SVIDPGPLVM` stays finite if an assignment probability is exactly zero. Before, a
+  difference of 746 or more between two assignment logits made the objective NaN, because the entropy computed
+  `0 · log 0`. The term is now zero, and its gradient is finite.
+- A model copies its training data. Before, a model on the CPU shared the memory of a float64 tensor that you gave as
+  the training data. A later change of this tensor in place then also changed the data of the model, but not its initial
+  values. A numpy array did not have this problem.
+- `ARDRBFKernel`, the Matérn kernels, and `ARDRationalQuadraticKernel` are accurate for inputs far from zero, for example
+  for a `GPPrior` with Unix times in seconds. They now subtract a common centre from the inputs before they compute the
+  covariance matrix. Before, with 20 times that were one minute apart, the errors were up to 0.03 for a variance of 1.
+  The covariance matrix of the RBF kernel had this error and a negative eigenvalue, and all these kernels had it in the
+  covariance between the training times and new times. For inputs near zero, for example the latent points, the results
+  change only by rounding errors.
 
 ## [0.1.0a0] - 2026-12-15
 

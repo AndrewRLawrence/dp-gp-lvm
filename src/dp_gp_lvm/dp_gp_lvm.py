@@ -1,7 +1,7 @@
 """The DP-GP-LVM model of Lawrence, Ek, and Campbell (ICML 2019).
 
 A Dirichlet process prior over the kernel hyperparameters groups the observed dimensions. Each group shares one
-functional prior. The model learns the groups, the latent space, and the hyperparameters with one lower bound.
+functional prior. The model learns the groups, the latent space, and the hyperparameters with one objective.
 """
 
 from __future__ import annotations
@@ -88,19 +88,19 @@ def _free_energy(
     """Return the free energy ``Σ_d F̂_d`` (paper eq. 18). Column ``d`` of ``y`` uses kernel ``d`` of the batch.
 
     The rows of ``y`` are the latent points of the statistics. :func:`collapsed_factors` gives ``whitened``, ``l_a``,
-    and ``c``.
+    and ``c``. The data terms are ``y_dᵀ y_d = ‖y_d‖²`` and ``y_dᵀ C_dᵀ C_d y_d = ‖C_d y_d‖²``. Thus, the function makes
+    no ``N x N`` matrix.
     """
     num_samples, num_dims = y.shape
     log_det_l_a = torch.log(torch.diagonal(l_a, dim1=-2, dim2=-1)).sum()
-    c_t_c = transpose(c) @ c
-    y_beta_d1n = (y.T * beta).unsqueeze(1)
+    y_dn1 = y.T.unsqueeze(-1)
     trace_whitened = torch.diagonal(whitened, dim1=-2, dim2=-1).sum(dim=-1, keepdim=True)
     return (
         0.5 * num_samples * (torch.log(beta).sum() - num_dims * _LOG_2PI)
         - log_det_l_a
         + 0.5 * (beta * (trace_whitened - psi_0)).sum()
-        - 0.5 * (beta * torch.diagonal(y.T @ y).unsqueeze(-1)).sum()
-        + 0.5 * ((y_beta_d1n @ c_t_c) @ transpose(y_beta_d1n)).sum()
+        - 0.5 * (beta * (y_dn1**2).sum(dim=1)).sum()
+        + 0.5 * (beta**2 * ((c @ y_dn1) ** 2).sum(dim=1)).sum()
     )
 
 
@@ -149,9 +149,10 @@ class DPGPLVM(LatentVariableModel):
         How the GP bound uses q(Z).
 
         - ``"plug_in"`` uses the expected hyperparameters of each dimension (paper eqs. 22 and 23).
-          The paper experiments use this option.
-        - ``"mixture"`` uses the expected bound ``Σ_t φ_dt F_d(θ_t)``. It is faster when ``T < D``.
-          Prediction is not available for this option.
+          The paper experiments use this option. The value of :meth:`elbo` is always a lower bound only if each
+          dimension has all its probability in one group.
+        - ``"mixture"`` uses the expected bound ``Σ_t φ_dt F_d(θ_t)``. It is always a lower bound. It is faster when
+          ``T < D``. Prediction is not available for this option.
     latent_prior : LatentPrior, optional
         The prior on the latent space. The default is the standard normal prior. Use a
         :class:`~dp_gp_lvm.GPPrior` for sequence data.
@@ -370,18 +371,30 @@ class DPGPLVM(LatentVariableModel):
         return self._state().f_hat
 
     def elbo(self) -> torch.Tensor:
-        """Return the full lower bound ``E[L_GP] + L_DP + log p(Θ, β)`` (paper eq. 14).
+        """Return the full variational objective ``E[L_GP] + L_DP + log p(Θ, β)`` (paper eq. 14).
+
+        With ``expectation="mixture"``, this is a lower bound of ``log p(Y, Θ, β)``. With ``expectation="plug_in"``,
+        it is an approximation, which can be above ``log p(Y, Θ, β)``.
 
         Returns
         -------
         torch.Tensor
-            The lower bound as a scalar.
+            The value as a scalar.
+
+        Notes
+        -----
+        The variational bound contains the expected bound ``Σ_t φ_dt F_d(θ_t)`` of each observed dimension. The option
+        ``"plug_in"`` replaces it with ``F_d(Σ_t φ_dt θ_t)``, as paper eq. 17 does. The two values are equal if each
+        dimension has all its probability in one group. In other cases, either value can be larger, because ``F_d`` is
+        not a convex or a concave function of the hyperparameters. Thus, do not compare the ``"plug_in"`` value with
+        the lower bound of a different model. To get a lower bound for a trained model, load its ``state_dict`` into a
+        model with ``expectation="mixture"``.
         """
         return -self.objective()
 
     @override
     def objective(self) -> torch.Tensor:
-        """Return the negative lower bound, which training minimises.
+        """Return the negative of :meth:`elbo`, which training minimises.
 
         Returns
         -------

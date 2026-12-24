@@ -9,11 +9,12 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import override
+from typing import Self, override
 
 import numpy as np
 import torch
 from torch import nn
+from torch.autograd import forward_ad
 
 from dp_gp_lvm._base import DEFAULT_INDUCING_POINTS, DEFAULT_LATENT_DIMS, LatentVariableModel, check_positive_int
 from dp_gp_lvm._bound import (
@@ -61,6 +62,11 @@ from dp_gp_lvm.prediction import (
 #: The initial value of every kernel hyperparameter.
 INITIAL_HYPERPARAMETER = 1.0
 
+#: A bound uses an ``N x N`` factor of the data if ``D`` is more than this number times ``N``. For ``D = 2 N``, the
+#: factor did not make an evaluation measurably faster. For ``D = 4 N`` and ``N`` from 100 to 2000, the time to compute
+#: it was equal to the gain of 15 to 63 evaluations.
+WIDE_DATA_RATIO = 4
+
 _LOG_2PI = math.log(2.0 * math.pi)
 
 
@@ -92,24 +98,121 @@ def _kernel_parameters(num_latent_dims: int, dtype: torch.dtype, device: torch.d
     )
 
 
-def _free_energy(
-    beta: torch.Tensor, l_a: torch.Tensor, whitened: torch.Tensor, psi_0: torch.Tensor, c: torch.Tensor, y: torch.Tensor
-) -> torch.Tensor:
-    """Return the free energy ``F̂`` of the columns of ``y``. All columns share one kernel with batch size one.
+@dataclass(frozen=True)
+class _DataFactor:
+    """What the lower bound uses of some data ``Y``, with the shape ``(N, D)``: the matrix ``Y Yᵀ`` and ``D``.
 
-    The rows of ``y`` are the latent points of the statistics. :func:`collapsed_factors` gives ``whitened``, ``l_a``,
-    and ``c``.
+    ``values`` is a matrix ``R`` with ``R Rᵀ = Y Yᵀ``. It is ``Y``, or a smaller matrix from :func:`_data_factor`.
+    ``num_dims`` is the number of observed dimensions ``D``, not the number of columns of ``R``.
+    """
+
+    values: torch.Tensor
+    num_dims: int
+
+
+def _full_factor(y: torch.Tensor) -> _DataFactor:
+    """Return the data ``(N, D)`` as their own factor. Use it for data that only one evaluation of a bound uses."""
+    return _DataFactor(y, y.shape[1])
+
+
+def _is_wide(y: torch.Tensor) -> bool:
+    """Return true if :func:`_data_factor` computes a smaller matrix for the data ``(N, D)``.
+
+    The function returns false for these data, because the smaller matrix would give an incorrect result:
+
+    - Data that can need a derivative. The smaller matrix has no gradient with respect to the data, and the forward-mode
+      derivative of ``eigh`` is not finite for equal eigenvalues. In ``torch.func.vmap``, a tensor does not show that it
+      needs a gradient. Thus, the function returns false for each tensor that a ``torch.func`` transform wraps.
+    - All data in ``torch.compile``. The compiled code would contain the smaller matrix as a constant, also after a
+      change of the data.
+    - An inference tensor. It has no version, so :class:`_DataFactorCache` cannot find a change of its values.
     """
     num_samples, num_dims = y.shape
+    if num_dims <= WIDE_DATA_RATIO * num_samples or torch.compiler.is_compiling():
+        return False
+    if y.requires_grad or y.is_inference() or torch._C._functorch.is_functorch_wrapped_tensor(y):
+        return False
+    return forward_ad.unpack_dual(y).tangent is None
+
+
+def _data_factor(y: torch.Tensor) -> _DataFactor:
+    """Return an ``N x N`` factor of the data ``(N, D)`` if ``D`` is much more than ``N``. If not, return the data.
+
+    Damianou et al. (2016), section 3.4, describe this method. The factor is ``R = U Λ^½``, with the eigendecomposition
+    ``Y Yᵀ = U Λ Uᵀ``. An evaluation of a bound then costs ``O(M N²)`` in place of ``O(D M N)``. The decomposition costs
+    ``O(N³)``, which can be more than one evaluation. Thus, use this function only for data that many evaluations use.
+
+    The error of ``R Rᵀ`` is a small multiple of the rounding error of ``Y Yᵀ``, also if ``Y`` has a low rank. The bound
+    multiplies this error by ``β² Cᵀ C``, which is not more than ``β I``. Thus, the error that the factor adds to the
+    bound is a small multiple of the rounding error of the term ``β ‖Y‖²``.
+
+    ``torch.linalg.eigh`` gives the same bits in each call. See :func:`~dp_gp_lvm._init.leading_eigenvectors`.
+    """
+    if not _is_wide(y):
+        return _full_factor(y)
+    # Autograd cannot use a tensor that is made in the inference mode, and the first evaluation can be in that mode.
+    with torch.inference_mode(mode=False), torch.no_grad():
+        values = y.to(dtype=torch.float64, device="cpu")
+        eigenvalues, eigenvectors = torch.linalg.eigh(values @ values.T)
+        # A rounding error can make an eigenvalue of zero negative.
+        factor = eigenvectors * eigenvalues.clamp_min(0.0).sqrt()
+        return _DataFactor(factor.to(dtype=y.dtype, device=y.device), y.shape[1])
+
+
+class _DataFactorCache:
+    """The factor of one training matrix. It computes the factor again if the matrix changes.
+
+    ``load_state_dict`` changes the values of a buffer in place, or replaces the tensor or its memory. The cache thus
+    compares the tensor, its memory, and its version. Each operation in place increments the version. Only a change of
+    the values through a second tensor or array that shares the memory but not the version is not visible. Examples are
+    ``Tensor.data``, ``Tensor.numpy()``, and DLPack.
+    """
+
+    def __init__(self) -> None:
+        self._entry: tuple[torch.Tensor, torch.Tensor, int, _DataFactor] | None = None
+
+    def __call__(self, y: torch.Tensor) -> _DataFactor:
+        """Return the factor of the data, with the shape ``(N, D)``."""
+        if not _is_wide(y):
+            return _full_factor(y)
+        if self._entry is not None:
+            tensor, memory, version, factor = self._entry
+            if tensor is y and memory.is_set_to(y) and version == y._version:
+                return factor
+        factor = _data_factor(y)
+        # The detached tensor keeps the memory of the data. Thus, other data cannot get the same address.
+        self._entry = (y, y.detach(), y._version, factor)
+        return factor
+
+    def __reduce__(self) -> tuple[type[Self], tuple[()]]:
+        """Return an empty cache for a copy or a pickle, because the version of a copied tensor can be any number."""
+        return type(self), ()
+
+
+def _free_energy(
+    beta: torch.Tensor,
+    l_a: torch.Tensor,
+    whitened: torch.Tensor,
+    psi_0: torch.Tensor,
+    c: torch.Tensor,
+    data: _DataFactor,
+) -> torch.Tensor:
+    """Return the free energy ``F̂`` of the columns of some data ``Y``. All columns share one kernel of batch size one.
+
+    The rows of ``Y`` are the latent points of the statistics. :func:`collapsed_factors` gives ``whitened``, ``l_a``,
+    and ``c``. The data terms are ``tr(Y Yᵀ) = ‖R‖²`` and ``tr(Cᵀ C Y Yᵀ) = ‖C R‖²``, with the Frobenius norm and the
+    factor ``R`` of the data. Thus, the function makes no ``N x N`` matrix if ``D`` is less than ``N``.
+    """
+    y, num_dims = data.values, data.num_dims
+    num_samples = y.shape[0]
     log_det_l_a = torch.log(torch.diagonal(l_a, dim1=-2, dim2=-1)).sum()
-    c_t_c = (transpose(c) @ c).squeeze(0)
-    yy_t = y @ y.T
+    y_squared = torch.tensordot(y, y)  # The sum of all y², without a temporary tensor that is as large as y.
     return (
         0.5 * num_samples * num_dims * (torch.log(beta).sum() - _LOG_2PI)
         - num_dims * log_det_l_a
         + 0.5 * num_dims * (beta * (batch_trace(whitened) - psi_0)).sum()
-        + 0.5 * (beta**2 * torch.trace(c_t_c @ yy_t)).sum()
-        - 0.5 * (beta * torch.trace(yy_t)).sum()
+        + 0.5 * (beta**2 * ((c @ y) ** 2).sum()).sum()
+        - 0.5 * (beta * y_squared).sum()
     )
 
 
@@ -119,11 +222,11 @@ def _view_state(
     x_u: torch.Tensor,
     mean: torch.Tensor,
     var: torch.Tensor,
-    y: torch.Tensor,
+    data: _DataFactor,
 ) -> _ViewState:
     """Return the training quantities and the free energy ``F̂`` of one kernel with batch size one.
 
-    ``beta`` is the noise precision, with the shape ``(1, 1)``.
+    ``beta`` is the noise precision, with the shape ``(1, 1)``. ``data`` is the factor of the training data.
     """
     beta_b11 = beta.unsqueeze(-1)
     psi_0 = kernel.psi_0(x_u, mean, var)
@@ -131,7 +234,7 @@ def _view_state(
     psi_2 = kernel.psi_2(x_u, mean, var)
     l_uu = inducing_cholesky(kernel, x_u)
     whitened, l_a, c = collapsed_factors(beta_b11, l_uu, psi_1, psi_2)
-    f_hat = _free_energy(beta, l_a, whitened, psi_0, c, y)
+    f_hat = _free_energy(beta, l_a, whitened, psi_0, c, data)
     return _ViewState(kernel, beta, beta_b11, psi_0, psi_1, psi_2, l_uu, whitened, l_a, c, f_hat)
 
 
@@ -140,20 +243,20 @@ def _augmented_free_energy(
     x_u: torch.Tensor,
     test_mean: torch.Tensor,
     test_variance: torch.Tensor,
-    y_train: torch.Tensor,
-    y_test: torch.Tensor,
+    data: _DataFactor,
 ) -> torch.Tensor:
     """Return the free energy ``F̂`` of the training data augmented with the test data, for one kernel.
 
     The bound has the same form as the training bound (Damianou et al. 2016, section 4.1). The statistics of the
-    augmented data are the sums of the training statistics and the test statistics.
+    augmented data are the sums of the training statistics and the test statistics. ``data`` is the factor of the
+    ``N + N*`` rows of the augmented data.
     """
     kernel = state.kernel
     psi_0 = state.psi_0 + kernel.psi_0(x_u, test_mean, test_variance)
     psi_1 = torch.cat([state.psi_1, kernel.psi_1(x_u, test_mean, test_variance)], dim=1)
     psi_2 = state.psi_2 + kernel.psi_2(x_u, test_mean, test_variance)
     whitened, l_a, c = collapsed_factors(state.beta_b11, state.l_uu, psi_1, psi_2)
-    return _free_energy(state.beta, l_a, whitened, psi_0, c, torch.cat([y_train, y_test]))
+    return _free_energy(state.beta, l_a, whitened, psi_0, c, data)
 
 
 def _view_weights(
@@ -232,6 +335,12 @@ class BayesianGPLVM(LatentVariableModel):
         The floating point type of the parameters.
     device : torch.device or str, optional
         The device of the parameters.
+
+    Notes
+    -----
+    If ``D`` is more than ``4 N``, the model computes an ``N x N`` matrix from ``y_train`` one time and uses it in each
+    evaluation of the bound. The model computes this matrix again after ``load_state_dict`` or an operation in place on
+    ``y_train``. It cannot find a change through ``y_train.data`` or ``y_train.numpy()``.
     """
 
     #: The initial variance of each entry of q(X).
@@ -273,6 +382,7 @@ class BayesianGPLVM(LatentVariableModel):
             device=device,
         )
         self.register_buffer("y_train", self._tensor(y_np))
+        self._training_factor = _DataFactorCache()
         self.kernel_raw = _kernel_parameters(num_latent_dims, dtype, device)
         self.mean_function_family = mean_function
         self.mean_raw = raw_mean_parameters(mean_function, num_latent_dims, 1, dtype, device)
@@ -314,7 +424,7 @@ class BayesianGPLVM(LatentVariableModel):
         """Return the training quantities. A coupled ``latents`` gives the training marginals of q(X, X*)."""
         mean, variance = self._training_marginals(latents)
         kernel = with_mean(self.kernel, self.mean_function)
-        return _view_state(kernel, self.noise_precision, self.x_u, mean, variance, self.y_train)
+        return _view_state(kernel, self.noise_precision, self.x_u, mean, variance, self._training_factor(self.y_train))
 
     def mean_weights(self) -> tuple[torch.Tensor, torch.Tensor]:
         """Return the posterior means and variances of the weights of the mean function, each with the shape ``(D, K)``.
@@ -380,23 +490,26 @@ class BayesianGPLVM(LatentVariableModel):
         NewDataBound
             The joint lower bound and the approximate test log-likelihood.
         """
-        y = self._tensor(y_test)
-        state, latents, lower_bound = self._new_bound(y, test_mean, test_variance, test_inputs, test_sequence_ids)
+        data = _full_factor(torch.cat([self.y_train, self._tensor(y_test)]))
+        state, latents, lower_bound = self._new_bound(data, test_mean, test_variance, test_inputs, test_sequence_ids)
         training = self._state() if latents.coupled else state
         return NewDataBound(lower_bound, lower_bound - (training.f_hat - self.kl_divergence()))
 
     def _new_bound(
         self,
-        y: torch.Tensor,
+        data: _DataFactor,
         test_mean: torch.Tensor,
         test_variance: torch.Tensor,
         test_inputs: ArrayInput | None = None,
         test_sequence_ids: ArrayInput | None = None,
     ) -> tuple[_ViewState, JointLatents, torch.Tensor]:
-        """Return the state, q(X, X*), and the lower bound of the training data augmented with the test data."""
+        """Return the state, q(X, X*), and the lower bound of the training data augmented with the test data.
+
+        ``data`` is the factor of the augmented data, with ``N + N*`` rows.
+        """
         latents = self._joint_latents(test_mean, test_variance, test_inputs, test_sequence_ids)
         state = self._state(latents)
-        f_hat_joint = _augmented_free_energy(state, self.x_u, latents.test_mean, latents.test_variance, self.y_train, y)
+        f_hat_joint = _augmented_free_energy(state, self.x_u, latents.test_mean, latents.test_variance, data)
         return state, latents, f_hat_joint - latents.kl
 
     def missing_data_bound(
@@ -427,15 +540,31 @@ class BayesianGPLVM(LatentVariableModel):
             The joint lower bound and the predictive distribution of the other ``D - Do`` dimensions.
         """
         y = self._tensor(y_observed)
-        state, latents, lower_bound = self._missing_bound(y, test_mean, test_variance, test_inputs, test_sequence_ids)
+        observed, unobserved = (_full_factor(part) for part in self._missing_data(y))
+        state, latents, lower_bound = self._missing_bound(
+            observed, unobserved, test_mean, test_variance, test_inputs, test_sequence_ids
+        )
         mean, covariance = _predict_view(
             state, self.x_u, latents.test_mean, latents.test_variance, self.y_train[:, y.shape[1] :]
         )
         return MissingDataBound(lower_bound, mean, covariance)
 
+    def _missing_data(self, y: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return the two parts of the data for partly observed test data ``y``, with the shape ``(N*, Do)``.
+
+        The parts are the augmented data of the observed dimensions, with the shape ``(N + N*, Do)``, and the training
+        data of the other dimensions, with the shape ``(N, D - Do)``.
+        """
+        num_observed = y.shape[1]
+        if not 0 < num_observed < self.y_train.shape[1]:
+            msg = "The number of observed test dimensions must be less than the number of training dimensions."
+            raise ValueError(msg)
+        return torch.cat([self.y_train[:, :num_observed], y]), self.y_train[:, num_observed:]
+
     def _missing_bound(
         self,
-        y: torch.Tensor,
+        observed: _DataFactor,
+        unobserved: _DataFactor,
         test_mean: torch.Tensor,
         test_variance: torch.Tensor,
         test_inputs: ArrayInput | None = None,
@@ -444,18 +573,14 @@ class BayesianGPLVM(LatentVariableModel):
         """Return the training state, q(X, X*), and the lower bound for partly observed test data.
 
         The observed dimensions use one bound on the augmented data. The unobserved dimensions use their training
-        term (Damianou et al. 2016, eq. 52).
+        term (Damianou et al. 2016, eq. 52). ``observed`` and ``unobserved`` are the factors of the two parts of the
+        data from :meth:`_missing_data`.
         """
-        num_observed = y.shape[1]
-        if not 0 < num_observed < self.y_train.shape[1]:
-            msg = "The number of observed test dimensions must be less than the number of training dimensions."
-            raise ValueError(msg)
         latents = self._joint_latents(test_mean, test_variance, test_inputs, test_sequence_ids)
         state = self._state(latents)
-        y_observed, y_unobserved = self.y_train[:, :num_observed], self.y_train[:, num_observed:]
         f_hat_joint = _augmented_free_energy(
-            state, self.x_u, latents.test_mean, latents.test_variance, y_observed, y
-        ) + _free_energy(state.beta, state.l_a, state.whitened, state.psi_0, state.c, y_unobserved)
+            state, self.x_u, latents.test_mean, latents.test_variance, observed
+        ) + _free_energy(state.beta, state.l_a, state.whitened, state.psi_0, state.c, unobserved)
         return state, latents, f_hat_joint - latents.kl
 
     def predict_new_latent_variables(
@@ -492,9 +617,10 @@ class BayesianGPLVM(LatentVariableModel):
             The optimised q(X*) and the lower bound terms.
         """
         y = self._tensor(y_test)
+        data = _data_factor(torch.cat([self.y_train, y]))
         inputs = {"test_inputs": test_inputs, "test_sequence_ids": test_sequence_ids}
         latents, history = self.fit_test_latents(
-            lambda m, v: self._new_bound(y, m, v, **inputs)[2],
+            lambda m, v: self._new_bound(data, m, v, **inputs)[2],
             self.y_train,
             y,
             iterations=iterations,
@@ -542,10 +668,11 @@ class BayesianGPLVM(LatentVariableModel):
             The optimised q(X*) and the predictive distribution of the unobserved dimensions.
         """
         y = self._tensor(y_observed)
+        observed, unobserved = (_data_factor(part) for part in self._missing_data(y))
         inputs = {"test_inputs": test_inputs, "test_sequence_ids": test_sequence_ids}
         reference = self.y_train[:, : y.shape[1]]
         latents, history = self.fit_test_latents(
-            lambda m, v: self._missing_bound(y, m, v, **inputs)[2],
+            lambda m, v: self._missing_bound(observed, unobserved, m, v, **inputs)[2],
             reference,
             y,
             iterations=iterations,
@@ -608,6 +735,12 @@ class MRD(LatentVariableModel):
         The floating point type of the parameters.
     device : torch.device or str, optional
         The device of the parameters.
+
+    Notes
+    -----
+    If ``Dv`` is more than ``4 N``, the model computes an ``N x N`` matrix from view ``v`` one time and uses it in each
+    evaluation of the bound. The model computes this matrix again after ``load_state_dict`` or an operation in place on
+    the view. It cannot find a change through ``Tensor.data`` or ``Tensor.numpy()``.
     """
 
     #: The initial variance of each entry of q(X).
@@ -656,6 +789,7 @@ class MRD(LatentVariableModel):
         self.view_dims = [v.shape[1] for v in views]
         for index, view in enumerate(views):
             self.register_buffer(f"view_train_{index}", self._tensor(view))
+        self._training_factors = [_DataFactorCache() for _ in views]
         self.kernels_raw = nn.ModuleList([_kernel_parameters(num_latent_dims, dtype, device) for _ in views])
         self.mean_function_family = mean_function
         means_raw = [raw_mean_parameters(mean_function, num_latent_dims, 1, dtype, device) for _ in views]
@@ -715,9 +849,10 @@ class MRD(LatentVariableModel):
         """Return the training quantities of each view. A coupled ``latents`` gives the training marginals."""
         mean, var = self._training_marginals(latents)
         kernels = [with_mean(k, m) for k, m in zip(self.kernels, self.mean_functions, strict=True)]
+        factors = [factor(y) for factor, y in zip(self._training_factors, self.views_train, strict=True)]
         return [
-            _view_state(kernel, beta, x_u, mean, var, y)
-            for kernel, beta, x_u, y in zip(kernels, self.noise_precision, self.x_us, self.views_train, strict=True)
+            _view_state(kernel, beta, x_u, mean, var, data)
+            for kernel, beta, x_u, data in zip(kernels, self.noise_precision, self.x_us, factors, strict=True)
         ]
 
     def mean_weights(self) -> list[tuple[torch.Tensor, torch.Tensor]]:
@@ -781,9 +916,13 @@ class MRD(LatentVariableModel):
             raise ValueError(msg)
         return views
 
+    def _augmented_views(self, views: list[torch.Tensor]) -> list[torch.Tensor]:
+        """Return the training data augmented with the test data, ``(N + N*, Dv)``, of each view with test data."""
+        return [torch.cat([y_train, y]) for y_train, y in zip(self.views_train, views, strict=False)]
+
     def _test_bound(
         self,
-        views: list[torch.Tensor],
+        augmented: list[_DataFactor],
         test_mean: torch.Tensor,
         test_variance: torch.Tensor,
         test_inputs: ArrayInput | None = None,
@@ -792,15 +931,13 @@ class MRD(LatentVariableModel):
         """Return the states, q(X, X*), and the lower bound of the training views augmented with the test views.
 
         Each test view augments its training view. A view without test data uses its training term (Damianou et al.
-        2016, eq. 52).
+        2016, eq. 52). ``augmented`` has the factor of the augmented data of each view with test data.
         """
         latents = self._joint_latents(test_mean, test_variance, test_inputs, test_sequence_ids)
         states = self._states(latents)
         terms = [state.f_hat for state in states]
-        for v, y in enumerate(views):
-            terms[v] = _augmented_free_energy(
-                states[v], self.x_us[v], latents.test_mean, latents.test_variance, self.views_train[v], y
-            )
+        for v, data in enumerate(augmented):
+            terms[v] = _augmented_free_energy(states[v], self.x_us[v], latents.test_mean, latents.test_variance, data)
         return states, latents, torch.stack(terms).sum() - latents.kl
 
     def new_data_bound(
@@ -831,7 +968,10 @@ class MRD(LatentVariableModel):
             The joint lower bound and the approximate test log-likelihood.
         """
         views = self._check_views(views_test, partial=False)
-        states, latents, lower_bound = self._test_bound(views, test_mean, test_variance, test_inputs, test_sequence_ids)
+        augmented = [_full_factor(y) for y in self._augmented_views(views)]
+        states, latents, lower_bound = self._test_bound(
+            augmented, test_mean, test_variance, test_inputs, test_sequence_ids
+        )
         training = self._states() if latents.coupled else states
         training_bound = torch.stack([s.f_hat for s in training]).sum() - self.kl_divergence()
         return NewDataBound(lower_bound, lower_bound - training_bound)
@@ -864,7 +1004,10 @@ class MRD(LatentVariableModel):
             The joint lower bound and the predictive distribution of each unobserved view.
         """
         views = self._check_views(views_observed, partial=True)
-        states, latents, lower_bound = self._test_bound(views, test_mean, test_variance, test_inputs, test_sequence_ids)
+        augmented = [_full_factor(y) for y in self._augmented_views(views)]
+        states, latents, lower_bound = self._test_bound(
+            augmented, test_mean, test_variance, test_inputs, test_sequence_ids
+        )
         means, covariances = [], []
         for v in range(len(views), self.number_of_views):
             mean, covariance = _predict_view(
@@ -908,10 +1051,11 @@ class MRD(LatentVariableModel):
             The optimised q(X*) and the lower bound.
         """
         views = self._check_views(views_test, partial=False)
+        augmented = [_data_factor(y) for y in self._augmented_views(views)]
         inputs = {"test_inputs": test_inputs, "test_sequence_ids": test_sequence_ids}
         reference = torch.hstack(self.views_train)
         latents, history = self.fit_test_latents(
-            lambda m, v: self._test_bound(views, m, v, **inputs)[2],
+            lambda m, v: self._test_bound(augmented, m, v, **inputs)[2],
             reference,
             torch.hstack(views),
             iterations=iterations,
@@ -959,10 +1103,11 @@ class MRD(LatentVariableModel):
             The optimised q(X*) and the predictive distribution of each unobserved view.
         """
         views = self._check_views(views_observed, partial=True)
+        augmented = [_data_factor(y) for y in self._augmented_views(views)]
         inputs = {"test_inputs": test_inputs, "test_sequence_ids": test_sequence_ids}
         reference = torch.hstack(self.views_train[: len(views)])
         latents, history = self.fit_test_latents(
-            lambda m, v: self._test_bound(views, m, v, **inputs)[2],
+            lambda m, v: self._test_bound(augmented, m, v, **inputs)[2],
             reference,
             torch.hstack(views),
             iterations=iterations,

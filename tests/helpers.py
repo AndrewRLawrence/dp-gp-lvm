@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import deque
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 import numpy as np
@@ -43,6 +45,18 @@ def randomise(model: torch.nn.Module, rng: np.random.Generator, scale: float = 0
     with torch.no_grad():
         for parameter in model.parameters():
             parameter.add_(torch.as_tensor(scale * rng.standard_normal(parameter.shape), dtype=parameter.dtype))
+
+
+def heap_changes(rng: np.random.Generator, count: int) -> Iterator[None]:
+    """Yield ``count`` times. Before each time, make and free arrays to change the memory alignment of the next arrays.
+
+    Use it to test that a function gives the same bits in each call. numpy with MKL, for example from conda-forge, shows
+    the problem. The numpy wheels of PyPI use OpenBLAS and do not show it.
+    """
+    arrays: deque[np.ndarray] = deque(maxlen=50)
+    for _ in range(count):
+        arrays.extend(np.ones(size, dtype=np.uint8) for size in rng.integers(1, 6000, size=3))
+        yield
 
 
 def copy_mean(target: torch.nn.ParameterDict | None, source: torch.nn.ParameterDict | None) -> None:

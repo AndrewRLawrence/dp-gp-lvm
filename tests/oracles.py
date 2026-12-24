@@ -7,6 +7,7 @@ supplemental material, not the stable formulation of the package. Most of them a
 from __future__ import annotations
 
 import numpy as np
+from scipy.integrate import quad
 from scipy.special import digamma, gammaln
 
 JITTER = 1.0e-8
@@ -284,3 +285,27 @@ def mean_statistics(basis, x_mean, x_var, x_u, gamma, alpha):
         gaussian_expectation(lambda x: np.outer(basis(x[None])[0], basis(x[None])[0]), m, v) for m, v in points
     )
     return expected, product, sum(gaussian_expectation(kernel_times_basis, m, v) for m, v in points)
+
+
+def two_by_two_log_evidence(y, gamma, alpha, betas):
+    """The exact log p(Y | atoms) of a DP-GP-LVM with N = 2, D = 2, Q = 1, T = 2, and the prior Gamma(1, 1) on the DP.
+
+    The two components have the same RBF kernel and the noise precisions ``betas``. A sum over the two latent points
+    on a grid gives the integral over X. The grid is dense in comparison with the length scale, so the error is small.
+    """
+    x = np.linspace(-7.0, 7.0, 281)
+    weights = np.exp(-0.5 * x**2) / np.sum(np.exp(-0.5 * x**2))
+    k_12 = alpha * np.exp(-0.5 * gamma * (x[:, None] - x[None, :]) ** 2)
+
+    def density(d, t):
+        k_11 = alpha + 1.0 / betas[t]
+        det = k_11**2 - k_12**2
+        quadratic = (k_11 * (y[0, d] ** 2 + y[1, d] ** 2) - 2.0 * k_12 * y[0, d] * y[1, d]) / det
+        return np.exp(-0.5 * quadratic) / (2.0 * np.pi * np.sqrt(det))
+
+    # The first two moments of the first stick, v ~ Beta(1, a), with the integral over a ~ Gamma(1, 1).
+    first = quad(lambda a: np.exp(-a) / (1.0 + a), 0.0, np.inf)[0]
+    second = quad(lambda a: 2.0 * np.exp(-a) / ((1.0 + a) * (2.0 + a)), 0.0, np.inf)[0]
+    prior = np.array([[second, first - second], [first - second, 1.0 - 2.0 * first + second]])
+    likelihood = sum(prior[s, t] * density(0, s) * density(1, t) for s in range(2) for t in range(2))
+    return np.log(weights @ likelihood @ weights)

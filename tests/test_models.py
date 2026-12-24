@@ -8,13 +8,14 @@ import numpy as np
 import oracles
 import pytest
 import torch
-from helpers import copy_, matching_dp_gp_lvm, randomise
+from helpers import copy_, kernel_columns, matching_dp_gp_lvm, randomise
 from synthetic import smooth_data
 
-from dp_gp_lvm import DPGPLVM, MRD, ARDRBFKernel, BayesianGPLVM
+from dp_gp_lvm import DPGPLVM, MRD, ARDRBFKernel, BayesianGPLVM, fit
 from dp_gp_lvm._numerics import positive
 from dp_gp_lvm.distributions import log_normal_log_pdf
-from dp_gp_lvm.gplvm import _view_state
+from dp_gp_lvm.dp_gp_lvm import Expectation
+from dp_gp_lvm.gplvm import _data_factor, _view_state
 
 N, D, M, Q, T = 20, 6, 5, 3, 4
 
@@ -52,7 +53,7 @@ class TestBayesianGPLVM:
         var = torch.full((N, Q), 1e-12, dtype=torch.float64)
         gamma, alpha, beta = np.array([[0.8, 0.5, 1.2]]), np.array([[1.3]]), np.array([[20.0]])
         kernel = ARDRBFKernel(*(torch.as_tensor(v, dtype=torch.float64) for v in (gamma, alpha)))
-        f_hat = _view_state(kernel, torch.as_tensor(beta), mean, mean, var, torch.as_tensor(y)).f_hat
+        f_hat = _view_state(kernel, torch.as_tensor(beta), mean, mean, var, _data_factor(torch.as_tensor(y))).f_hat
         expected = oracles.gp_log_marginal_likelihood(y, mean.numpy(), gamma[0], 1.3, 20.0)
         np.testing.assert_allclose(float(f_hat), expected, rtol=1e-6)
 
@@ -61,7 +62,7 @@ class TestBayesianGPLVM:
         var = torch.full((N, Q), 1e-12, dtype=torch.float64)
         kernel = ARDRBFKernel(*(torch.ones(1, k, dtype=torch.float64) for k in (Q, 1)))
         beta = torch.ones(1, 1, dtype=torch.float64)
-        f_hat = _view_state(kernel, beta, mean[:M], mean, var, torch.as_tensor(y)).f_hat
+        f_hat = _view_state(kernel, beta, mean[:M], mean, var, _data_factor(torch.as_tensor(y))).f_hat
         exact = oracles.gp_log_marginal_likelihood(y, mean.numpy(), np.ones(Q), 1.0, 1.0)
         assert float(f_hat) < exact
 
@@ -136,6 +137,18 @@ class TestMRD:
 
 
 class TestDPGPLVM:
+    @pytest.mark.parametrize("num_dims", [D, 2 * N])
+    def test_free_energy_matches_oracle(self, num_dims: int, rng: np.random.Generator) -> None:
+        """Paper eq. 18: each observed dimension has its own kernel and its own noise precision."""
+        y = smooth_data(rng, N, num_dims)
+        model = DPGPLVM(y, Q, M, T, seed=0)
+        randomise(model, rng)
+        latents = model.latent_mean.detach().numpy(), model.latent_variance.detach().numpy()
+        expected = sum(
+            oracles.free_energy(y[:, d : d + 1], *latents, *values) for d, values in enumerate(kernel_columns(model))
+        )
+        np.testing.assert_allclose(model.free_energy().detach().item(), expected, rtol=1e-9)
+
     @pytest.mark.parametrize("expectation", ["plug_in", "mixture"])
     def test_one_component_equals_bayesian_gplvm(
         self, y: np.ndarray, rng: np.random.Generator, expectation: str
@@ -158,6 +171,48 @@ class TestDPGPLVM:
         for model in (plug_in, mixture):
             copy_(model.dp.phi_logits, hard)
         torch.testing.assert_close(mixture.free_energy(), plug_in.free_energy(), rtol=1e-10, atol=1e-8)
+
+    @pytest.mark.parametrize("expectation", ["plug_in", "mixture"])
+    def test_objective_is_finite_for_an_assignment_probability_of_zero(
+        self, y: np.ndarray, expectation: Expectation
+    ) -> None:
+        """A difference of 746 or more between two logits gives a probability of zero in float64."""
+        model = DPGPLVM(y, Q, M, T, expectation=expectation, seed=0)
+        values = []
+        for gap in (700.0, 800.0):
+            logits = torch.zeros((D, T), dtype=torch.float64)
+            logits[:, 1:] = -gap
+            copy_(model.dp.phi_logits, logits)
+            model.zero_grad()
+            objective = model.objective()
+            objective.backward()
+            values.append(objective.detach())
+            assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
+        assert torch.all(model.assignments[:, 1:] == 0.0)
+        torch.testing.assert_close(values[1], values[0], rtol=1e-14, atol=0.0)
+
+    @pytest.mark.parametrize("expectation", ["mixture", "plug_in"])
+    def test_only_the_mixture_is_always_a_lower_bound(self, expectation: Expectation) -> None:
+        """A small model with an exact log evidence: two observations, two observed dimensions, and two components.
+
+        The components differ only in the noise precision, 0.01 and 100. The plug-in value uses a precision between the
+        two values. No component has this precision, so the value can be above the evidence.
+        """
+        y = np.array([[1.0, -1.0], [-1.0, 1.0]])
+        variance, precisions = 0.1, (0.01, 100.0)
+        model = DPGPLVM(y, 1, 1, 2, expectation=expectation, seed=0)
+        for raw, values in (
+            (model.gamma_atoms_raw, [1.0, 1.0]),
+            (model.sig_var_atoms_raw, [variance, variance]),
+            (model.beta_atoms_raw, precisions),
+        ):
+            copy_(raw, torch.log(torch.expm1(torch.tensor(values, dtype=torch.float64))).unsqueeze(-1))
+            raw.requires_grad_(False)
+        copy_(model.dp.phi_logits, torch.tensor([[2.0, -2.0], [2.0, -2.0]], dtype=torch.float64))
+        fit(model, 300)
+        bound = (model.elbo() - model.hyperprior_log_likelihood()).item()
+        evidence = oracles.two_by_two_log_evidence(y, 1.0, variance, precisions)
+        assert bound < evidence if expectation == "mixture" else bound > evidence + 1.0
 
     def test_plug_in_kernel_uses_expected_hyperparameters(self, y: np.ndarray) -> None:
         model = DPGPLVM(y, Q, M, T, seed=0)
@@ -217,3 +272,26 @@ class TestDPGPLVM:
         arguments: dict[str, Any] = {"num_latent_dims": Q, "num_inducing_points": M, "truncation_level": T, **kwargs}
         with pytest.raises(ValueError, match=match):
             DPGPLVM(y, **arguments)
+
+
+@pytest.mark.parametrize("name", ["bgplvm", "mrd", "dp_gp_lvm", "dp_gp_lvm_mixture"])
+def test_objective_does_not_save_a_tensor_for_each_pair_of_observations(name: str, rng: np.random.Generator) -> None:
+    """Autograd must not keep an (N, N) tensor. With these sizes, all other tensors are smaller than (N, N)."""
+    n, d, m, q = 60, 3, 2, 1
+    y = smooth_data(rng, n, d)
+    models = {
+        "bgplvm": lambda: BayesianGPLVM(y, q, m, seed=0),
+        "mrd": lambda: MRD([y[:, :2], y[:, 2:]], q, m, seed=0),
+        "dp_gp_lvm": lambda: DPGPLVM(y, q, m, 2, seed=0),
+        "dp_gp_lvm_mixture": lambda: DPGPLVM(y, q, m, 2, expectation="mixture", seed=0),
+    }
+    model, sizes = models[name](), []
+
+    def pack(tensor: torch.Tensor) -> torch.Tensor:
+        sizes.append(tensor.numel())
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(pack, lambda tensor: tensor):
+        model.objective()
+    assert sizes
+    assert max(sizes) < n * n

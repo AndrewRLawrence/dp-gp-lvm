@@ -22,9 +22,10 @@ inducing points, and `T` DP components.
 
 ## Why a second bound
 
-The collapsed bound of the paper (eq. 18) has a closed form only for one combination:
+The collapsed bound of the paper (eq. 18) has a closed form only with these two conditions:
 
-- The kernel has psi statistics (eq. 19). The package has them for the ARD RBF kernel.
+- The kernel has psi statistics (eq. 19) in closed form. Damianou et al. (2016), appendix B, give them for the RBF
+  kernel and the linear kernel. The package has them for the ARD RBF kernel.
 - The likelihood is Gaussian. Only then does the optimal `q(U)` have a closed form.
 
 The SVI bound removes the two conditions. It keeps `q(U)` as parameters, and it estimates the expectation over
@@ -138,6 +139,13 @@ the likelihood. Each observed dimension uses the expected hyperparameters of its
 ```text
 θ̄_d = Σ_t φ_dt θ_t,      η̄_d = Σ_t φ_dt η_t.
 ```
+
+These expected hyperparameters are an approximation. The variational bound contains the expected value of the
+likelihood and KL terms over the components, `Σ_t φ_dt L_d(θ_t, η_t)`. The model uses `L_d(θ̄_d, η̄_d)`. The two values
+are equal if each observed dimension has all its probability in one group. In other cases, the value of `elbo()` can
+be above the log evidence, so it is not always a lower bound. The paper has this approximation too: eq. 17 uses the
+expected hyperparameters in place of the expected value. `DPGPLVM` with its default `expectation="plug_in"` computes
+eq. 17. `DPGPLVM` with `expectation="mixture"` uses the expected value, which is always a lower bound.
 
 The base distribution is the standard log-normal distribution of the paper (eq. 9) for each hyperparameter.
 
@@ -266,10 +274,10 @@ minus the lower bound with 256 other samples, in nats for each observed value. E
 With 1 to 3 fixed samples, the trained model is not useful with other samples. The model gives a warning for these
 values. For 2 or more samples, the lowest value of each range is from the data with 30 observed dimensions.
 
-Fixed samples are the default because L-BFGS then works. On the two-function synthetic data of the paper, the
-DP-GP-LVM with fixed samples gets an objective of 1640 in 1500 steps, and the collapsed model gets 1547. With new
-samples and Adam, the objective is 3020 after 1500 steps. The two SVI values are from `evaluate()`, as in the
-changelog. Thus, the fit to the fixed samples has no effect on this comparison.
+Fixed samples are the default because L-BFGS then works. On the two-function synthetic data, the DP-GP-LVM with
+fixed samples gets an objective of 1640 in 1500 steps, and the collapsed model gets 1547. With new samples and Adam,
+the objective is 3020 after 1500 steps. The two SVI values are from `evaluate()`, as in the changelog. Thus, the fit
+to the fixed samples has no effect on this comparison.
 
 ## The optimum of q(U) during training
 

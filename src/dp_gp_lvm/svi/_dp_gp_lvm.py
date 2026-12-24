@@ -33,6 +33,10 @@ class SVIDPGPLVM(SingleViewSVIModel):
     dimensions, as in :class:`~dp_gp_lvm.DPGPLVM`. Each observed dimension uses the expected hyperparameters of its
     group assignments (paper eqs. 22 and 23). The model works with each kernel family and each likelihood.
 
+    As for :class:`~dp_gp_lvm.DPGPLVM` with ``expectation="plug_in"``, the expected hyperparameters are an
+    approximation. The value of ``elbo()`` is an estimate of a lower bound only if each observed dimension has all its
+    probability in one group.
+
     Parameters
     ----------
     y_train : array_like

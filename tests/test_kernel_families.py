@@ -124,6 +124,29 @@ def test_zero_ard_weight_removes_the_input_dimension(
     )
 
 
+@pytest.mark.parametrize(
+    "family", [ARDRBFKernel, ARDMatern12Kernel, ARDMatern32Kernel, ARDMatern52Kernel, ARDRationalQuadraticKernel]
+)
+def test_a_common_offset_does_not_change_a_stationary_kernel(family: type[ElementaryKernel]) -> None:
+    """The inputs are 20 times, one minute apart. The offset is a Unix time in seconds, so it is much larger."""
+    values = {
+        name: torch.ones((1, *shape), dtype=torch.float64) for name, shape in family.hyperparameter_shapes(1).items()
+    }
+    values["ard_weights"] = torch.full((1, 1), 1e-4, dtype=torch.float64)
+    kernel = family.build(values)
+    times = 60.0 * torch.arange(20, dtype=torch.float64).unsqueeze(-1)
+
+    def results(offset: float) -> list[torch.Tensor]:
+        x, z = (times + offset).requires_grad_(True), (times[:7] + offset + 30.0).requires_grad_(True)
+        square, cross = kernel.covariance_matrix(x), kernel.covariance_matrix(x, z)
+        weights = torch.cos(torch.arange(20, dtype=torch.float64))
+        loss = (weights @ square[0] @ weights**2) + (weights @ cross[0]).sum()
+        return [square.detach(), cross.detach(), *torch.autograd.grad(loss, (x, z))]
+
+    for moved, expected in zip(results(1.7e9), results(0.0), strict=True):
+        torch.testing.assert_close(moved, expected, rtol=0.0, atol=1e-12)
+
+
 @pytest.mark.parametrize(("family", "name", "extra"), FAMILIES, ids=IDS)
 def test_covariance_passes_gradcheck(
     family: type[ElementaryKernel], name: str, extra: str | None, rng: np.random.Generator

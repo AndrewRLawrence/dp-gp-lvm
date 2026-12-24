@@ -8,7 +8,7 @@ from collections.abc import Callable
 import numpy as np
 import pytest
 import torch
-from helpers import copy_, randomise
+from helpers import copy_, heap_changes, randomise
 from scipy.cluster.hierarchy import fcluster, linkage
 from synthetic import standardise
 
@@ -371,6 +371,20 @@ class TestMoves:
         torch.testing.assert_close(
             positive(trained.x_covar_raw.detach()[:, 1]), torch.full((N,), 0.3, dtype=torch.float64)
         )
+
+    def test_reset_gives_the_same_bits_in_each_call(self, rng: np.random.Generator) -> None:
+        """The move uses all dimensions here. For a small group, the SVD of MKL does not show the problem."""
+        num_dims = 40
+        model = DPGPLVM(standardise(rng.standard_normal((80, num_dims))), Q, M, T, seed=0)
+        with torch.no_grad():
+            _set_groups(model, np.zeros(num_dims, dtype=np.int64))
+        before = state_of(model)
+        assert _propose(model, "reset", np.random.default_rng(1))
+        after = state_of(model)
+        for _ in heap_changes(rng, 100):
+            model.load_state_dict(before)
+            assert _propose(model, "reset", np.random.default_rng(1))
+            assert_same_state(model, after)
 
     @pytest.mark.parametrize("name", ["rotate", "reset"])
     def test_latent_moves_need_the_standard_normal_prior(self, name: MoveName, y: np.ndarray) -> None:

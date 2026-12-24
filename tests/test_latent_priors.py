@@ -312,6 +312,18 @@ class TestGPPrior:
         assert raw.grad is not None
         assert bool(torch.isfinite(raw.grad).all())
 
+    @pytest.mark.parametrize("kernel", [ARDRBFKernel, ARDMatern32Kernel])
+    def test_unix_times_give_the_same_prior_as_times_from_zero(
+        self, kernel: type[ARDRBFKernel | ARDMatern32Kernel], free: tuple[torch.Tensor, torch.Tensor]
+    ) -> None:
+        """The points are one minute apart. A Unix time in seconds is much larger than the length scale of 100 s."""
+        seconds, new_seconds = 60.0 * np.arange(N), 60.0 * np.arange(N) + 30.0
+        first, second = (GPPrior(seconds + start, kernel, initial={"ard_weights": 1e-4}) for start in (0.0, 1.7e9))
+        torch.testing.assert_close(second.kl(*free), first.kl(*free), rtol=1e-12, atol=0.0)
+        expected, moved = first.predict(*free, new_seconds), second.predict(*free, new_seconds + 1.7e9)
+        for value, reference in zip(moved, expected, strict=True):
+            torch.testing.assert_close(value, reference, rtol=0.0, atol=1e-12)
+
     def test_initial_values_are_a_gp_regression(self, times: np.ndarray, rng: np.random.Generator) -> None:
         prior = GPPrior(times, ARDMatern32Kernel)
         targets = t(rng.standard_normal((N, Q)))
@@ -943,7 +955,7 @@ def test_prediction_with_a_gp_prior_fits_the_training_points_too(name: str, y: n
     only_test = TestLatents(torch.zeros(N_TEST, Q, dtype=torch.float64))
     with frozen(model):
         optimise_test_latents(
-            lambda m, v: model._missing_bound(t(y_test), m, v, test_times)[2],
+            lambda m, v: model.missing_data_bound(y_test, m, v, test_inputs=test_times).lower_bound,
             only_test,
             iterations=200,
             learning_rate=0.05,
