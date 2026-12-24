@@ -80,7 +80,7 @@ class LatentVariableModel(nn.Module):
         self._rng = rng
         self._dtype = dtype
         self._device = device
-        self.x_init = pca_latent_init(y_train, num_latent_dims)
+        self.x_init = pca_latent_init(y_train, num_latent_dims, warn=True)
         num_samples = y_train.shape[0]
         self.latent_prior = StandardNormalPrior() if latent_prior is None else latent_prior
         self.latent_prior.check_num_points(num_samples)

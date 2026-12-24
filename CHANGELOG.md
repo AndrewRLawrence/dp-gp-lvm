@@ -398,6 +398,10 @@ This file records the notable changes of each version. The format follows
 - `gauss_hermite` in `dp_gp_lvm._numerics`: the nodes and the weights of the Gauss-Hermite quadrature.
 - `hyperprior_log_likelihood()` for `BayesianGPLVM` and `MRD`: the log density of the kernel hyperparameters and
   of the noise precision. `DPGPLVM` had this method before.
+- Each model gives a `UserWarning` if the number of latent dimensions is more than the number of independent columns of
+  the data. The PCA start then has no information for the other latent dimensions, and the training can stop at a worse
+  optimum. The check uses the eigenvalues of the PCA start, so it has almost no cost. Columns that are nearly equal are
+  not independent, but `numpy.linalg.matrix_rank` can count them. The training does not change.
 
 ### Changed
 

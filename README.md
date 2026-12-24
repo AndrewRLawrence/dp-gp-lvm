@@ -426,8 +426,9 @@ in this repository. `data/README.md` gives the source and the licence of each da
 - Use the CPU or a CUDA GPU. Apple MPS does not support float64.
 - The initial latent means are the first `Q` principal components of the data. The data must thus have a minimum of `Q`
   independent columns. Equal columns, and columns that are linear combinations of other columns, are not independent.
-  With fewer independent columns, there is no error, but the last latent dimensions start at values that contain almost
-  no information about the data. `numpy.linalg.matrix_rank` gives the number of independent columns.
+  With fewer independent columns, the last latent dimensions start at values that contain almost no information about
+  the data. The model then gives a `UserWarning` with the number of independent columns. Ignore it if you expect a
+  nonlinear structure that needs more latent dimensions.
 - The Psi-2 statistic uses memory in proportion to `B x N x M²`. `B` is the size of the kernel batch. For DP-GP-LVM,
   `B` is `D`, or `T` with `expectation="mixture"`. For the Bayesian GP-LVM and for each view of MRD, `B` is 1.
   The legacy settings of the largest experiments need less than 1 GB.
