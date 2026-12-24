@@ -222,6 +222,11 @@ PR #6 has one commit for each of these steps, in this order.
   needs 12 to 22 GB of memory.
 - **The current `main`.** After PR #4 and PR #5, the experiment commands give exactly the same values as these
   measurements, with the default `--restarts 1`. A 30-step check shows this. So the measurements need no rerun.
+- **The synthetic data.** These measurements use the data of the legacy code, which it draws with
+  `RandomState.multivariate_normal`. Later versions of `experiments.synthetic` use a Cholesky factor, so the
+  `synthetic` commands now train on different samples from the same distribution. They do not give the values of the
+  synthetic rows. A different CPU type could also change the legacy data, because its draw uses an SVD. The other
+  commands do not change.
 
 ### Settings
 

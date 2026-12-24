@@ -275,9 +275,10 @@ With 1 to 3 fixed samples, the trained model is not useful with other samples. T
 values. For 2 or more samples, the lowest value of each range is from the data with 30 observed dimensions.
 
 Fixed samples are the default because L-BFGS then works. On the two-function synthetic data, the DP-GP-LVM with
-fixed samples gets an objective of 1640 in 1500 steps, and the collapsed model gets 1547. With new samples and Adam,
-the objective is 3020 after 1500 steps. The two SVI values are from `evaluate()`, as in the changelog. Thus, the fit
-to the fixed samples has no effect on this comparison.
+fixed samples gets an objective of 1617 in 1500 steps. With new samples and Adam, the objective is 3632 after 1500
+steps. The two values are from `evaluate()`, as in the changelog. Thus, the fit to the fixed samples has no effect on
+this comparison. The collapsed model gets 3585, because its three restarts stop in local optima. With the parameters
+of the SVI model, its objective is 1607.
 
 ## The optimum of q(U) during training
 

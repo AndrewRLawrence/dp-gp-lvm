@@ -136,23 +136,27 @@ This file records the notable changes of each version. The format follows
 
   | Model | Options | Best objective | DP groups of the best restart |
   |---|---|---|---|
-  | DP-GP-LVM | Collapsed | 1546.5 | The two true groups |
-  | DP-GP-LVM | `--inference svi` | 1640.5 | The two true groups |
-  | DP-GP-LVM | `--inference svi --kernel rational-quadratic` | 1666.9 | The two true groups |
-  | DP-GP-LVM | `--inference svi --kernel matern52` | 2085.2 | The two true groups |
-  | DP-GP-LVM | `--inference svi --samples 16` | 1517.6 | One group |
-  | DP-GP-LVM | `--inference svi --sampling fresh` | 3020.4 | 29 of the 30 dimensions are correct |
-  | DP-GP-LVM | `--inference svi --sampling fresh --iterations 6000` | 2939.1 | 29 of the 30 dimensions are correct |
-  | DP-GP-LVM | `--inference svi --sampling fresh --kernel matern52` | 3831.0 | One group |
-  | Bayesian GP-LVM | Collapsed | 3018.5 | - |
-  | Bayesian GP-LVM | `--inference svi` | 3096.9 | - |
-  | Bayesian GP-LVM | `--inference svi --sampling fresh` | 3000.2 | - |
+  | DP-GP-LVM | Collapsed | 3585.0 | One group with 29 of the 30 dimensions |
+  | DP-GP-LVM | `--inference svi` | 1617.4 | One group |
+  | DP-GP-LVM | `--inference svi --kernel rational-quadratic` | 1909.9 | The two true groups |
+  | DP-GP-LVM | `--inference svi --kernel matern52` | 2113.0 | The two true groups |
+  | DP-GP-LVM | `--inference svi --samples 16` | 1572.6 | One group |
+  | DP-GP-LVM | `--inference svi --sampling fresh` | 3631.6 | One group with 29 of the 30 dimensions |
+  | DP-GP-LVM | `--inference svi --sampling fresh --iterations 6000` | 3588.2 | 29 of the 30 dimensions are correct |
+  | DP-GP-LVM | `--inference svi --sampling fresh --kernel matern52` | 4352.5 | One group |
+  | Bayesian GP-LVM | Collapsed | 3423.9 | - |
+  | Bayesian GP-LVM | `--inference svi` | 3123.9 | - |
+  | Bayesian GP-LVM | `--inference svi --sampling fresh` | 3519.5 | - |
 
-  - With fixed samples and `"adam-lbfgs"`, the SVI model is near the collapsed model, and it finds the two groups
-    with each of the three kernels. Thus, fixed samples are the default.
-  - With new samples and Adam, the objective is far from the objective with fixed samples, also after 6000 steps.
+  - With fixed samples and `"adam-lbfgs"`, the objective is much lower than with new samples and Adam, also after 6000
+    steps. Thus, fixed samples are the default.
   - The result depends on the seed for each model. For the collapsed DP-GP-LVM, the objectives of the three
-    restarts are 3635.6, 3610.5, and 1546.5. For the SVI model, they are 1640.5, 2184.3, and 2139.1.
+    restarts are 3603.6, 3585.0, and 3641.2. For the SVI model, they are 1866.9, 1720.8, and 1617.4.
+  - The three collapsed restarts stop in local optima. With the parameters of the best SVI model, the collapsed
+    objective is 1607.4.
+  - Three restarts are not sufficient to find the groups. With the seeds 0 to 9, 2 collapsed runs and 5 SVI runs find
+    the true groups (an adjusted Rand index of more than 0.85). The best of the 10 collapsed runs finds them, with an
+    objective of 3366.8. The best of the 10 SVI runs is the run with one group in the table.
 - These are the results of `experiments.cmu_dynamics` (CMU subject 7, sequence 1, each fourth frame: 63 training
   frames and 56 joint angles). The models predict 8 frames in a gap and the 8 last frames from their times only.
   The values are the root mean squared errors of the standardised joint angles.
@@ -305,16 +309,16 @@ This file records the notable changes of each version. The format follows
     Laplace, beta, and mixed likelihoods. In a small check of these, one run with `"after-adam"` was lower than with
     `"gradient"` in 23 of 24 runs, with 0.9 to 2.8 times the CPU time.
   - An example, not a test: the DP-GP-LVM of `experiments.synthetic --variant two-func --restarts 3 --model-seed 0`
-    with two values of `--inducing`. Each value is the best `evaluate()` value of the 3 restarts. The groups of the
-    best restart are the same for the two values: the two true groups in the first three rows, and one group in the
-    last row.
+    with two values of `--inducing`. Each value is the best `evaluate()` value of the 3 restarts. With `gradient`, the
+    best restart has 29 of the 30 dimensions in the correct group in the first three rows, and one group in the last
+    row. With `after-adam`, it has the two true groups in the second and third rows, and one group in the other rows.
 
     | Model options | `gradient` | `after-adam` (the default) |
     |---|---|---|
-    | `--inference svi` | 1718.3 | 1640.5 |
-    | `--inference svi --kernel rational-quadratic` | 2038.4 | 1666.9 |
-    | `--inference svi --kernel matern52` | 2151.2 | 2085.2 |
-    | `--inference svi --samples 16` | 1793.2 | 1517.6 |
+    | `--inference svi` | 2050.7 | 1617.4 |
+    | `--inference svi --kernel rational-quadratic` | 2847.2 | 1909.9 |
+    | `--inference svi --kernel matern52` | 2344.3 | 2113.0 |
+    | `--inference svi --samples 16` | 1826.9 | 1572.6 |
 
   - [docs/svi-bound.md](docs/svi-bound.md) gives the equations and all results.
 - `refine` also takes a trained `SVIDPGPLVM` that has the Gaussian likelihood and fixed samples. For a different
@@ -475,6 +479,16 @@ These changes are compatible:
   dimensions, but paper Fig. 3 has 20. The linear kernel has psi statistics in closed form too, not only the RBF kernel.
   A new section of [docs/legacy-quirks.md](docs/legacy-quirks.md) lists the differences between the code and the text of
   the DP-GP-LVM paper. The equation numbers of the DP-GP-LVM, Bayesian GP-LVM, and MRD papers were correct.
+- `experiments.synthetic` gives the same data on each computer, except for rounding errors of about 1e-12. Before, it
+  used `RandomState.multivariate_normal`, which uses an SVD. The noise makes many eigenvalues of the covariance matrix
+  almost equal, so a rounding error changed the samples. The data then depended on the CPU, on the libraries, and on
+  the rounding of the kernel. The differences were up to 0.5 for `two-func` and 2.4 for `four-func`, in units of the
+  standard deviation. The data now come from a Cholesky factor.
+  - The samples are different from before, but their distribution is the same. Thus, the results of all commands of
+    `experiments.synthetic` change. An experiment does not train again if its result file exists. Use `--force` to
+    replace the old results.
+  - The table of the two-function data in this file has new values. The values for version 0.1.0a0 below and in
+    [docs/legacy-quirks.md](docs/legacy-quirks.md) are for the old data.
 - `standardise` in `experiments/_common.py` finds a constant column with a tolerance. Before, it compared the standard
   deviation with zero. The mean of equal values can have a rounding error, so the standard deviation was not always
   exactly zero, and the function then divided the rounding error by itself. The column became 1 or −1.

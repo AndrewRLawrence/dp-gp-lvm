@@ -82,6 +82,12 @@ FOUR_FUNCTION_ARD = (
 def make_data(variant: Variant, num_samples: int = 100, observation: str = "gaussian") -> tuple[np.ndarray, np.ndarray]:
     """Sample standardised data from the GP functions of a variant, with the legacy random stream.
 
+    The samples are ``L z``, with standard normal values ``z`` and the Cholesky factor ``L`` of the covariance matrix.
+    Thus, each computer gives the same data, except for rounding errors of about 1e-12. The legacy code used
+    ``RandomState.multivariate_normal``, which uses an SVD. The noise makes many eigenvalues of the covariance matrix
+    almost equal, so their singular vectors change completely with a rounding error. The noise of the samples then
+    depends on the CPU and on the version of the libraries.
+
     With ``observation="poisson"``, the data are counts with the log rate ``COUNT_LOG_RATE + y``. With
     ``observation="bernoulli"``, the data are binary values with the logit ``BINARY_SLOPE * y``. ``y`` is the
     standardised data.
@@ -102,9 +108,10 @@ def make_data(variant: Variant, num_samples: int = 100, observation: str = "gaus
     for index, (ard, beta) in enumerate(functions):
         kernel = ARDRBFKernel(torch.tensor([ard], dtype=torch.float64), torch.ones(1, 1, dtype=torch.float64))
         eye = torch.eye(num_samples, dtype=torch.float64)
-        # The noise comes before the jitter, as in the legacy code. The order sets the rounding of the samples.
         covariance = kernel.covariance_matrix(torch.as_tensor(x))[0] + eye / beta + JITTER * eye
-        columns.append(rng.multivariate_normal(np.zeros(num_samples), covariance.numpy(), size=dims_per_function).T)
+        # ``multivariate_normal`` draws the same values in the same order.
+        z = rng.standard_normal((dims_per_function, num_samples)).T
+        columns.append(np.linalg.cholesky(covariance.numpy()) @ z)
         truth.extend([index] * dims_per_function)
     (y,) = standardise(np.hstack(columns))
     if observation == "poisson":
