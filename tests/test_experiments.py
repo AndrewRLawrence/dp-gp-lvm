@@ -279,11 +279,12 @@ def test_settings_tag_and_optimiser() -> None:
     assert run_settings("--mean-function", "linear").tag == "mean-linear"
     assert run_settings("--latent-prior", "time", "--time-mean", "constant").tag == "time-timemean-constant"
     assert run_settings("--time-mean", "linear").tag == ""
-    # A training of q(U) that is not the default has its own directory. It is an SVI setting.
+    # A training of q(U) that is not the default has its own directory. It is an SVI setting. `fit` selects the default.
+    assert run_settings(*SVI).inducing is None
     assert run_settings(*SVI, "--inducing", "optimal").tag == "svi-optimal-q-u"
-    assert run_settings(*SVI, "--inducing", "after-adam").tag == "svi-after-adam-q-u"
-    assert run_settings(*SVI, "--inducing", "gradient").tag == "svi"
-    assert run_settings("--inducing", "optimal").tag == ""
+    assert run_settings(*SVI, "--inducing", "gradient").tag == "svi-gradient-q-u"
+    assert run_settings(*SVI, "--inducing", "after-adam").tag == "svi"
+    assert run_settings("--inducing", "gradient").tag == ""
     # The sampling is an SVI setting. It does not change the directory of a collapsed run.
     assert run_settings("--sampling", "fresh").tag == ""
 

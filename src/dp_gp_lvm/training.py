@@ -14,10 +14,11 @@ from dp_gp_lvm.svi import SVIModel
 
 #: How :func:`fit` trains q(U) of an SVI model.
 #:
-#: - ``"gradient"``: the optimiser changes q(U) as it changes each other parameter. This is the default.
 #: - ``"after-adam"``: the Adam steps change q(U) as they change each other parameter. Then, each evaluation of the
 #:   objective in the L-BFGS steps first sets q(U) to its optimum for the present values of the other parameters, and
-#:   L-BFGS changes only the other parameters.
+#:   L-BFGS changes only the other parameters. This is the default for fixed samples and ``"adam-lbfgs"``.
+#: - ``"gradient"``: the optimiser changes q(U) as it changes each other parameter. This is the default in all other
+#:   cases.
 #: - ``"optimal"``: each evaluation of the objective first sets q(U) to its optimum, from the first step.
 type InducingName = Literal["optimal", "after-adam", "gradient"]
 
@@ -66,11 +67,10 @@ def fit(
     each other likelihood (:meth:`~dp_gp_lvm.svi.SVIModel.optimise_inducing_distribution`). An evaluation of the
     objective can use this q(U). The gradient of the other parameters stays correct, because the objective has a
     zero gradient with respect to q(U) there. With ``inducing="after-adam"``, the L-BFGS steps use it. The Adam
-    steps do not: they change q(U) by its gradient, so the first part of the training does not change. With
-    ``inducing="optimal"``, each evaluation uses it, from the first step. In a test at equal computation time with
-    the RBF kernel, ``"after-adam"`` gave a lower objective than gradient steps on each of 18 data sets. A small test
-    with the rational quadratic kernel and a larger model did not confirm this, so ``"after-adam"`` is not the
-    default. ``docs/svi-bound.md`` gives the results.
+    steps do not: they change q(U) by its gradient. This is the default for a model with fixed samples. With
+    ``inducing="optimal"``, each evaluation uses it, from the first step. In a test at equal computation time with 80
+    data sets, different kernels, likelihoods, and model sizes, the two options gave a lower objective than gradient
+    steps in the mean. The test did not show a difference between the two. ``docs/svi-bound.md`` gives the results.
 
     Parameters
     ----------
@@ -90,9 +90,11 @@ def fit(
         How to train q(U) of an SVI model. ``"gradient"`` lets the optimiser change q(U) as it changes each other
         parameter. ``"after-adam"`` does the same in the Adam steps. In the L-BFGS steps, it sets q(U) to its optimum
         before each evaluation of the objective, and L-BFGS changes only the other parameters. ``"optimal"`` sets
-        q(U) to its optimum before each evaluation, from the first step. The default is ``"gradient"``. The other
-        two values also set a q(U) that does not track gradients. For a likelihood that is not Gaussian, the Newton
-        steps make one evaluation 2 to 4 times as expensive.
+        q(U) to its optimum before each evaluation, from the first step. The default is ``"after-adam"`` if the model
+        has fixed samples, the optimiser is ``"adam-lbfgs"``, and q(U) and at least one other parameter track
+        gradients. If not, the default is ``"gradient"``. If you set ``"after-adam"`` or ``"optimal"``, the training
+        also changes a q(U) that does not track gradients. For a likelihood that is not Gaussian, the Newton steps
+        make one evaluation 2 to 4 times as expensive.
     callback : callable, optional
         A function that the loop calls after each step with the step index and the objective before the step.
 
@@ -139,7 +141,13 @@ def _inducing_name(
 ) -> InducingName:
     """Check the ``inducing`` option of :func:`fit`. If it is not set, return the default."""
     if inducing is None:
-        return "gradient"
+        if not isinstance(model, SVIModel) or stochastic or optimiser != "adam-lbfgs":
+            return "gradient"
+        held = (model.u_mean, model.u_tril_raw)
+        # The optimum would change a frozen q(U). L-BFGS needs a parameter that is not a parameter of q(U).
+        q_u_trains = all(parameter.requires_grad for parameter in held)
+        others_train = any(p.requires_grad for p in model.parameters() if all(p is not q for q in held))
+        return "after-adam" if q_u_trains and others_train else "gradient"
     if inducing not in get_args(InducingName.__value__):
         msg = f"The value of inducing must be 'optimal', 'after-adam', or 'gradient'. The value is {inducing!r}."
         raise ValueError(msg)

@@ -303,9 +303,44 @@ class TestFit:
 
     @pytest.mark.parametrize("kind", KINDS)
     @pytest.mark.parametrize("warm_up", [0, 5])
-    def test_default_is_the_gradient_option(self, kind: str, warm_up: int, y: np.ndarray) -> None:
-        histories = [fit(make(kind, y), 30, warm_up=warm_up, inducing=inducing) for inducing in (None, "gradient")]
+    @pytest.mark.parametrize("missing", [False, True])
+    def test_default_is_the_optimum_after_adam(
+        self, kind: str, warm_up: int, missing: bool, y: np.ndarray, rng: np.random.Generator
+    ) -> None:
+        if missing:
+            y = np.where(rng.random(y.shape) < 0.2, np.nan, y)
+        histories = [
+            fit(make(kind, y), 30, warm_up=warm_up, inducing=inducing) for inducing in (None, "after-adam", "gradient")
+        ]
         assert histories[0] == histories[1]
+        assert histories[0] != histories[2]
+
+    @pytest.mark.parametrize("optimiser", ["adam", "legacy"])
+    def test_default_without_l_bfgs_is_the_gradient_option(self, optimiser: OptimiserName, y: np.ndarray) -> None:
+        histories = [fit(make("dp", y), 10, optimiser=optimiser, inducing=inducing) for inducing in (None, "gradient")]
+        assert histories[0] == histories[1]
+
+    @pytest.mark.parametrize("name", ["u_mean", "u_tril_raw"])
+    def test_default_does_not_change_a_frozen_q_u(self, name: str, y: np.ndarray) -> None:
+        models = [make("bgplvm", y) for _ in range(2)]
+        for model in models:
+            randomise(model, np.random.default_rng(1))
+            model.get_parameter(name).requires_grad_(False)
+        before = models[0].get_parameter(name).clone()
+        histories = [
+            fit(model, 10, inducing=inducing) for model, inducing in zip(models, (None, "gradient"), strict=True)
+        ]
+        assert histories[0] == histories[1]
+        assert torch.equal(models[0].get_parameter(name), before)
+
+    def test_default_can_train_only_q_u(self, y: np.ndarray) -> None:
+        # After the Adam steps, L-BFGS would have no parameter to change. Thus, the default is the gradient option.
+        model = make("bgplvm", y)
+        for parameter in model.parameters():
+            parameter.requires_grad_(parameter is model.u_mean or parameter is model.u_tril_raw)
+        history = fit(model, 20)
+        assert len(history) > 4
+        assert history[-1] < history[0]
 
     @pytest.mark.parametrize(
         ("kind", "warm_up", "first"), [("bgplvm", 0, 6), ("mrd", 5, 6), ("dp", 0, 6), ("dp", 5, 10)]
@@ -382,7 +417,7 @@ class TestFit:
         for inducing in (None, "gradient", "after-adam", "optimal"):
             model = make("dp", data, likelihood=PoissonLikelihood())
             histories[inducing] = fit(model, 10, inducing=inducing)
-        assert histories[None] == histories["gradient"]
+        assert histories[None] == histories["after-adam"]
         # The Newton steps start with the first L-BFGS step, or with the first step.
         assert histories["after-adam"][:2] == histories["gradient"][:2]
         assert histories["after-adam"][2] < histories["gradient"][2]
@@ -392,6 +427,7 @@ class TestFit:
     def test_fresh_samples_use_gradient_steps(self, y: np.ndarray) -> None:
         model = make("bgplvm", y, sampling="fresh")
         history = fit(model, 5)
+        assert history == fit(make("bgplvm", y, sampling="fresh"), 5, inducing="gradient")
         assert len(history) == 5
         for inducing in ("optimal", "after-adam"):
             with pytest.raises(ValueError, match="fixed samples"):

@@ -79,7 +79,7 @@ expectation. It needs a `q(U)` for each pair of an observed dimension and a comp
 
 The objective is not convex, and a run frequently stops in a local optimum. The package has training methods that
 reach a lower objective than plain restarts with the same CPU time: `refine` for the `DPGPLVM` and the `SVIDPGPLVM`,
-`cluster_start` for the `DPGPLVM`, and `fit(..., inducing="after-adam")` for the `SVIDPGPLVM`.
+`cluster_start` for the `DPGPLVM`, and `fit(..., inducing="after-adam")` for the SVI models (the default).
 [training-methods.md](training-methods.md) gives the causes of the local optima, the methods, and the results of their
 tests. The tests and the development data sets in the list below are those of that document.
 
@@ -111,13 +111,15 @@ tests. The tests and the development data sets in the list below are those of th
   better clusters, for example the lower bound of each observed dimension with the hyperparameters of each other
   dimension. A first try of this measure in the move `"split"`, on 3 data sets with a linear mean in the mapping, was
   not better.
-- **The default training of q(U).** `inducing="after-adam"` was better than gradient steps on each of 18 data sets
-  with the RBF kernel. A test with 4 data sets, the rational quadratic kernel, and a larger model did not confirm
-  this. A larger test with more kernels and sizes can show if `"after-adam"` can become the default, and for which
-  models `"optimal"` is better. In the small test, `"optimal"` was the best method on 3 of 4 data sets.
-- **Newton steps for other likelihoods.** On the 4 data sets of counts, `"after-adam"` was 64 lower than the better
-  baseline at equal cost (4 of 4 data sets). Each evaluation is 2 to 4 times as expensive, so a rule for the number
-  of Newton steps can make this better.
+- **The two ways to use the optimum of q(U).** `inducing="after-adam"` (the default) and `"optimal"` gave the same
+  objective in the mean ([results](training-methods.md#the-second-test-the-default-of-fit)), but `"optimal"` had better
+  groups in that test. In the test before it, the order of the groups was the opposite. These parts stay open:
+  - A test with the groups as the score, which was not a part of the rule of the two tests.
+  - A method that starts one half of the restarts with each option. The two options stop in different local optima.
+  - The predictions on test data. The two tests measured only the objective.
+- **Newton steps for other likelihoods.** For counts and binary values, one run with the optimum of q(U) needs 1.4 to
+  1.7 times the CPU time of a run with gradient steps. A rule for the number of Newton steps can make this better. For
+  binary values, the optimum gave no lower objective.
 - **The objective and the true groups.** A lower objective does not always come with better groups. In the tests of
   the moves, the methods with a lower objective also had better groups in the mean. But on one data set with four
   groups, the `SVIDPGPLVM` with moves was 212 lower than the better baseline, and its adjusted Rand index was 0.79

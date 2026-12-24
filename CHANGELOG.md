@@ -137,22 +137,22 @@ This file records the notable changes of each version. The format follows
   | Model | Options | Best objective | DP groups of the best restart |
   |---|---|---|---|
   | DP-GP-LVM | Collapsed | 1546.5 | The two true groups |
-  | DP-GP-LVM | `--inference svi` | 1718.3 | The two true groups |
-  | DP-GP-LVM | `--inference svi --kernel rational-quadratic` | 2038.4 | The two true groups |
-  | DP-GP-LVM | `--inference svi --kernel matern52` | 2151.2 | The two true groups |
-  | DP-GP-LVM | `--inference svi --samples 16` | 1793.2 | One group |
+  | DP-GP-LVM | `--inference svi` | 1640.5 | The two true groups |
+  | DP-GP-LVM | `--inference svi --kernel rational-quadratic` | 1666.9 | The two true groups |
+  | DP-GP-LVM | `--inference svi --kernel matern52` | 2085.2 | The two true groups |
+  | DP-GP-LVM | `--inference svi --samples 16` | 1517.6 | One group |
   | DP-GP-LVM | `--inference svi --sampling fresh` | 3020.4 | 29 of the 30 dimensions are correct |
   | DP-GP-LVM | `--inference svi --sampling fresh --iterations 6000` | 2939.1 | 29 of the 30 dimensions are correct |
   | DP-GP-LVM | `--inference svi --sampling fresh --kernel matern52` | 3831.0 | One group |
   | Bayesian GP-LVM | Collapsed | 3018.5 | - |
-  | Bayesian GP-LVM | `--inference svi` | 3105.6 | - |
+  | Bayesian GP-LVM | `--inference svi` | 3096.9 | - |
   | Bayesian GP-LVM | `--inference svi --sampling fresh` | 3000.2 | - |
 
   - With fixed samples and `"adam-lbfgs"`, the SVI model is near the collapsed model, and it finds the two groups
     with each of the three kernels. Thus, fixed samples are the default.
   - With new samples and Adam, the objective is far from the objective with fixed samples, also after 6000 steps.
   - The result depends on the seed for each model. For the collapsed DP-GP-LVM, the objectives of the three
-    restarts are 3635.6, 3610.5, and 1546.5. For the SVI model, they are 1718.3, 2248.2, and 2230.8.
+    restarts are 3635.6, 3610.5, and 1546.5. For the SVI model, they are 1640.5, 2184.3, and 2139.1.
 - These are the results of `experiments.cmu_dynamics` (CMU subject 7, sequence 1, each fourth frame: 63 training
   frames and 56 joint angles). The models predict 8 frames in a gap and the 8 last frames from their times only.
   The values are the root mean squared errors of the standardised joint angles.
@@ -162,11 +162,11 @@ This file records the notable changes of each version. The format follows
   | DP-GP-LVM, `--time-kernel matern32` (default) | 0.527 | 0.886 |
   | DP-GP-LVM, `--time-kernel rbf` | 0.421 | 0.640 |
   | DP-GP-LVM, `--time-kernel rbf+periodic` | 0.395 | 0.645 |
-  | DP-GP-LVM, `--time-kernel rbf+periodic --inference svi --kernel matern52` | 0.413 | 0.580 |
+  | DP-GP-LVM, `--time-kernel rbf+periodic --inference svi --kernel matern52` | 0.406 | 0.565 |
   | Bayesian GP-LVM, `--time-kernel matern32` (default) | 0.513 | 0.985 |
   | Bayesian GP-LVM, `--time-kernel rbf` | 0.418 | 0.819 |
   | Bayesian GP-LVM, `--time-kernel rbf+periodic` | 0.400 | 0.613 |
-  | Bayesian GP-LVM, `--time-kernel rbf+periodic --inference svi --kernel matern52` | 0.395 | 0.603 |
+  | Bayesian GP-LVM, `--time-kernel rbf+periodic --inference svi --kernel matern52` | 0.402 | 0.603 |
   | Linear interpolation of the adjacent training frames | 0.787 | 1.110 |
   | Mean of the training data | 1.085 | 0.976 |
 
@@ -182,9 +182,9 @@ This file records the notable changes of each version. The format follows
   two special cases under one kernel, one likelihood, and one inference. `SVIDPGPLVM` with `truncation_level=1` and
   `SVIMRD` with one view give the bound of `SVIBayesianGPLVM`.
 - On the synthetic test data with two groups, `SVIDPGPLVM` with 3 restarts finds the two groups with the RBF kernel
-  and with the Matérn 5/2 kernel. It also finds them from counts (`PoissonLikelihood`) and from binary values
-  (`BernoulliLikelihood`) of the same latent functions. Data with less information needs more rows or more observed
-  dimensions to show its groups. These are the measured values for data that is not Gaussian:
+  and with the Matérn 5/2 kernel. It also finds them from counts (`PoissonLikelihood`) of the same latent functions.
+  From binary values (`BernoulliLikelihood`), some restarts find them. Data with less information needs more rows or
+  more observed dimensions to show its groups. These are the measured values for data that is not Gaussian:
   - A count or a binary value has less information than a real value with small noise. The data must be larger.
     The tests use 20 observed dimensions in each group, counts with a mean of approximately 30 and 120 points, and
     binary data with 300 points.
@@ -193,13 +193,18 @@ This file records the notable changes of each version. The format follows
   - With 20 observed dimensions in each group, 120 points, and counts with a mean of approximately 5 or binary
     values, the lower bounds of one group and of the two true groups differ by less than the difference between
     two restarts. The restart with the best lower bound then does not always have the true groups.
+  - With 20 observed dimensions in each group, 300 points, and binary values, the best of 6 restarts has one group. Its
+    objective is 6678, and the objective of the restart with the two true groups is 6706 (600 steps with the default
+    training of q(U)). With 600 steps of `inducing="gradient"`, the training does not converge, and the order is the
+    opposite: 6791 and 6750. With 1800 of these steps, the order is the same as with the default.
 - The argument `warm_up` of `fit` and `fit_restarts`, and the experiment option `--warm-up`: the number of steps at
   the start that do not change the Dirichlet process. These steps do not calculate the gradients of its parameters.
   The default is 0. Some seeds put all observed dimensions in one
   group early in the training. This is usually a local optimum, not the selection of a simpler model: for each of the
   24 default runs that stopped with one group, a different run with more groups had a lower objective. The table gives
-  the results of 72 runs of 1500 steps for each length, with the collapsed and the SVI models, two or four true groups,
-  and Gaussian data or counts. A run finds the true groups if its adjusted Rand index is more than 0.85:
+  the results of 72 runs of 1500 steps for each length, with the collapsed and the SVI models (with
+  `inducing="gradient"`), two or four true groups, and Gaussian data or counts. A run finds the true groups if its
+  adjusted Rand index is more than 0.85:
 
   | `warm_up` | Runs that find the true groups | Runs with one group |
   |---|---|---|
@@ -267,33 +272,49 @@ This file records the notable changes of each version. The format follows
   `optimise_inducing_distribution()` of the SVI models: the optimum of q(U) during training. For given values of all
   other parameters and fixed samples, the best q(U) has a closed form for the Gaussian likelihood, and Newton steps
   find it for each other likelihood. The optimum includes the weights of a mean function.
-  - `inducing="gradient"`: the optimiser changes q(U) as it changes each other parameter. This is the default, so the
-    results of the SVI models do not change.
   - `inducing="after-adam"`: the L-BFGS steps set q(U) to its optimum before each evaluation of the objective, and
-    L-BFGS changes only the other parameters.
-  - `inducing="optimal"`: the same, from the first step.
-  - A test compared restarts of the `SVIDPGPLVM` at equal CPU time, with the rules of the test of `refine`, on 18 new
-    data sets (12 synthetic Gaussian data sets, 4 synthetic data sets of counts, and 2 real data sets). The baselines
-    were restarts with `"gradient"` and 1500, 3000, or 4500 steps. Restarts with `"after-adam"` and 1500 steps were
-    lower than the better baseline on 18 of 18 data sets: 69 lower in the mean `evaluate()` value, with a 95% interval
-    of -0.033 to -0.018 for each observed value. Against `"gradient"` with 1500 steps, they were 190 lower.
-  - A second, small family had 4 data sets with the rational quadratic kernel and a larger model. There,
-    `"after-adam"` was 111 lower than `"gradient"` with 1500 steps, but 50 higher than the better baseline, and the
-    intervals include zero. The rule from before the test makes `"after-adam"` the default only if it is not worse in
-    this family. Thus, it is an option.
-  - An example, not a test: the DP-GP-LVM of `experiments.synthetic --variant two-func --restarts 3 --model-seed 0`
-    with the two values of `--inducing`. Each value is the best `evaluate()` value of the 3 restarts. The groups of
-    the best restart are the same for the two values: the two true groups in the first three rows, and one group in
-    the last row. The values are from runs with one thread (`OMP_NUM_THREADS=1`), and the table above is from runs
-    with the default number of threads. The number of threads changes the rounding. Thus, the `gradient` values
-    differ from the table above by not more than 5.
+    L-BFGS changes only the other parameters. This is the default for a model with fixed samples and the optimiser
+    `"adam-lbfgs"`.
+  - `inducing="gradient"`: the optimiser changes q(U) as it changes each other parameter. This is the default in all
+    other cases: mini-batches, new samples in each step, an Adam optimiser, a frozen q(U), or a training of q(U) only.
+  - `inducing="optimal"`: as `"after-adam"`, but from the first step.
+  - The new default changes the results of all SVI models with fixed samples. It is different from the development
+    builds before this change, and no release has the SVI models. To get the results of before, use
+    `inducing="gradient"` or `--inducing gradient`. An experiment does not train again if its result file exists. The
+    directories with `svi` in the name can have results of the old default. Use `--force` to replace them.
+  - Two tests compared the options at equal CPU time. The data sets had no part in the development, and the rules
+    were written before the tests. The first test had 18 data sets, the RBF kernel, and one model size. There,
+    `"after-adam"` was lower than the best of three numbers of steps with `"gradient"` on 18 of 18 data sets. On 4
+    data sets with the rational quadratic kernel and a larger model, it was not better, so the default did not change.
+  - The second test had 80 data sets with 5 kernel families, real values, counts, binary values, missing values, two
+    model sizes, and the three SVI models. On 6 data sets, all methods found the same optimum. These are the results
+    for the other 74. The first two rows are for the time of 6 runs of 1500 steps with `"gradient"`, against the best
+    of `"gradient"` with 1500, 3000, and 4500 steps. The next two rows are for one run with the same seed and 1500
+    steps.
 
-    | Model options | `gradient` (the default) | `after-adam` |
+    | Comparison | Data sets with a lower objective | Mean difference of the objective | 95% interval of the mean difference for each observed value |
+    |---|---|---|---|
+    | `"after-adam"` against `"gradient"`, equal CPU time | 57 of 74 | -76 | -0.0290 to -0.0145 |
+    | `"optimal"` against `"gradient"`, equal CPU time | 55 of 74 | -71 | -0.0294 to -0.0128 |
+    | `"after-adam"` against `"gradient"`, one run | 72 of 74 | -157 | -0.0532 to -0.0349 |
+    | `"optimal"` against `"gradient"`, one run | 59 of 74 | -141 | -0.0522 to -0.0297 |
+    | `"after-adam"` against `"optimal"`, equal CPU time | 40 of 74 | -4 | -0.0098 to 0.0088 |
+
+  - The rule selected `"after-adam"`. No kernel, likelihood, model size, or model class was worse by the rule. For
+    binary values, there was no gain, and one run needs 1.4 times the CPU time. The test did not have the Student-t,
+    Laplace, beta, and mixed likelihoods. In a small check of these, one run with `"after-adam"` was lower than with
+    `"gradient"` in 23 of 24 runs, with 0.9 to 2.8 times the CPU time.
+  - An example, not a test: the DP-GP-LVM of `experiments.synthetic --variant two-func --restarts 3 --model-seed 0`
+    with two values of `--inducing`. Each value is the best `evaluate()` value of the 3 restarts. The groups of the
+    best restart are the same for the two values: the two true groups in the first three rows, and one group in the
+    last row.
+
+    | Model options | `gradient` | `after-adam` (the default) |
     |---|---|---|
-    | `--inference svi` | 1719.7 | 1641.1 |
-    | `--inference svi --kernel rational-quadratic` | 2034.2 | 1670.2 |
-    | `--inference svi --kernel matern52` | 2150.1 | 2085.2 |
-    | `--inference svi --samples 16` | 1794.8 | 1517.5 |
+    | `--inference svi` | 1718.3 | 1640.5 |
+    | `--inference svi --kernel rational-quadratic` | 2038.4 | 1666.9 |
+    | `--inference svi --kernel matern52` | 2151.2 | 2085.2 |
+    | `--inference svi --samples 16` | 1793.2 | 1517.6 |
 
   - [docs/svi-bound.md](docs/svi-bound.md) gives the equations and all results.
 - `refine` also takes a trained `SVIDPGPLVM` that has the Gaussian likelihood and fixed samples. For a different

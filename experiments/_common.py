@@ -136,7 +136,7 @@ class Settings:
     samples: int = 8
     batch_size: int | None = None
     warm_up: int = 0
-    inducing: InducingName = "gradient"
+    inducing: InducingName | None = None
 
     @property
     def predict_optimiser(self) -> OptimiserName:
@@ -163,7 +163,8 @@ class Settings:
             parts += [f"timemean-{self.time_mean}"] if self.time_mean != "zero" else []
         parts += ["fresh"] if self.inference == "svi" and self.sampling == "fresh" else []
         parts += [f"warm{self.warm_up}"] if self.warm_up > 0 else []
-        parts += [f"{self.inducing}-q-u"] if self.inference == "svi" and self.inducing != "gradient" else []
+        if self.inference == "svi" and self.inducing not in (None, "after-adam"):
+            parts += [f"{self.inducing}-q-u"]
         return "-".join(parts)
 
     def model_seeds(self, default: int) -> list[int]:
@@ -261,11 +262,12 @@ def parser(description: str, defaults: Defaults, name: str) -> argparse.Argument
     p.add_argument(
         "--inducing",
         choices=["optimal", "after-adam", "gradient"],
-        default="gradient",
+        default=None,
         help=(
             "For SVI: 'gradient' lets the optimiser change q(U). 'after-adam' does the same in the Adam steps, and "
             "sets q(U) to its optimum before each evaluation of the objective in the L-BFGS steps. 'optimal' sets "
-            "q(U) to its optimum from the first step."
+            "q(U) to its optimum from the first step. If not set: 'after-adam' for fixed samples and the optimiser "
+            "'adam-lbfgs', and 'gradient' in all other cases."
         ),
     )
     p.add_argument("--output", type=Path, default=RESULTS_DIR / name, help="Directory for the results.")

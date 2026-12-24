@@ -205,8 +205,9 @@ uv run python -m experiments.cmu_dynamics --sequence 1 --frame-step 3 --horizon 
 ```
 
 The values are the root mean squared errors of the 16 last frames of the standardised data. Each value is the mean of
-the 12 walks. The collapsed models have three seeds for each walk, and the SVI model has one. The number in parentheses
-is the number of walks with a lower error than the zero mean.
+the 12 walks. The collapsed models have three seeds for each walk, and the SVI model has one. The SVI model trained with
+`inducing="gradient"`, which was the default then. The number in parentheses is the number of walks with a lower error
+than the zero mean.
 
 **Columns with a trend:**
 

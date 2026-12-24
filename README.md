@@ -262,16 +262,16 @@ Other properties of the SVI models:
 - The models keep the samples of the latent points (`sampling="fixed"`). The objective is then deterministic, so
   the default optimiser `"adam-lbfgs"` works. `num_samples` sets the number of samples. The optimiser fits these
   samples, so the last value of the training history is too good. Use `evaluate()` to report the objective.
-- By default, the optimiser changes the distribution of the inducing variables, q(U), in each step
-  (`inducing="gradient"`). This needs many steps. With `fit(..., inducing="after-adam")`, the L-BFGS steps set q(U) to
-  its optimum before each evaluation of the objective, and L-BFGS changes only the other parameters. The optimum has a
-  closed form for the Gaussian likelihood, and Newton steps find it for each other likelihood. In a test at equal
-  computation time with the RBF kernel, `"after-adam"` gave a lower objective than the default on each of 18 new data
-  sets. In a small test with the rational quadratic kernel and a larger model, it was not better than the default
-  with three times the steps. Thus, it is an option and not the default. `inducing="optimal"` uses the optimum from
-  the first step. [docs/svi-bound.md][svi-bound] gives the equations and the results.
+- With fixed samples, the L-BFGS steps of `fit` set the distribution of the inducing variables, q(U), to its optimum
+  before each evaluation of the objective. L-BFGS changes only the other parameters (`inducing="after-adam"`, the
+  default). The optimum has a closed form for the Gaussian likelihood, and Newton steps find it for each other
+  likelihood. With `inducing="gradient"`, the optimiser changes q(U) in each step, which needs many more steps. In a
+  test at equal CPU time, the default gave a lower objective than gradient steps on 57 of 74 new data sets, with
+  different kernels, likelihoods, and model sizes. In one run with the same seed, it was lower on 72 of 74. It had no
+  gain for binary values. `inducing="optimal"` uses the optimum from the first step, and the test does not show a
+  difference to the default. [docs/svi-bound.md][svi-bound] gives the equations and the results.
 - `sampling="fresh"` draws new samples in each step, and `batch_size=` uses a mini-batch of the rows. `fit` then
-  uses Adam. Use these settings for large data. Adam needs many more steps than L-BFGS.
+  uses Adam and gradient steps for q(U). Use these settings for large data. Adam needs many more steps than L-BFGS.
 - `fit_restarts` selects the restart with the lowest `evaluate()` value.
 - `predict_missing_data` takes the first `Do` columns of the test rows, as the other models. It also takes all `D`
   columns with `NaN` for each missing value. `predictive_log_density` gives a score for held-out values.
@@ -286,25 +286,25 @@ from dp_gp_lvm import refine
 results = []
 for seed in range(4):
     model = SVIDPGPLVM(y, num_latent_dims=10, num_inducing_points=25, truncation_level=8, seed=seed)
-    fit(model, iterations=1500, inducing="after-adam")
+    fit(model, iterations=1500)
     result = refine(model, iterations=1500, seed=seed)  # Changes the model. The objective is evaluate().
     results.append((result.objective, model))
 objective, model = min(results, key=lambda result: result[0])  # The model with the lowest objective.
 ```
 
-A test compared this procedure with plain restarts at equal CPU time: the time of 6 to 9 default runs for each
-method. The test had 15 data sets that had no part in the design of the method (12 synthetic, 3 real), and the model
+A test compared this procedure with plain restarts at equal CPU time: the time of 6 to 9 runs of 1500 steps with
+gradient steps for q(U) for each method. The test had 15 data sets that had no part in the design of the method (12 synthetic, 3 real), and the model
 had the RBF kernel. The procedure and the rule for a pass were written before the test:
 
 | Method | Lower objective than the better plain restarts | Mean difference of the objective | Adjusted Rand index of the groups |
 |---|---:|---:|---:|
 | Plain restarts with gradient steps for q(U), 1500 steps | - | - | 0.69 |
 | Plain restarts with gradient steps for q(U), 4500 steps | - | - | 0.65 |
-| Plain restarts with `inducing="after-adam"`, 1500 steps | - | - | 0.82 |
+| Plain restarts with the default training, 1500 steps | - | - | 0.82 |
 | The procedure above | 13 of 15 data sets | -54 | 0.88 |
 
 The gain is on the synthetic data sets: the procedure was better on each of the 12. On the 3 real data sets, it was
-not different from plain restarts with `inducing="after-adam"`: 29 lower, 16 higher, and 2 higher.
+not different from plain restarts with the default training: 29 lower, 16 higher, and 2 higher.
 [docs/training-methods.md][training-methods] gives the test and all results.
 
 A count or a binary value has less information than a real value. Thus, the SVI models need more data to find the
@@ -395,7 +395,7 @@ Each experiment also takes the options of the extensions:
 | `--mean-function` | `zero` (default), `constant`, `linear` | The mean function of the mapping from the latent space to the data. |
 | `--sampling`, `--samples`, `--batch-size` | - | The samples and the mini-batches of the SVI models. |
 | `--warm-up` | 0 (default) | The number of steps at the start that do not change the group assignments. |
-| `--inducing` | `optimal`, `after-adam`, `gradient` | For `--inference svi`: how the training changes q(U). `gradient` lets the optimiser change q(U). `after-adam` does the same in the Adam steps, and sets q(U) to its optimum before each evaluation of the objective in the L-BFGS steps. `optimal` uses the optimum from the first step. The default is `gradient`. |
+| `--inducing` | `optimal`, `after-adam`, `gradient` | For `--inference svi`: how the training changes q(U). `gradient` lets the optimiser change q(U). `after-adam` does the same in the Adam steps, and sets q(U) to its optimum before each evaluation of the objective in the L-BFGS steps. `optimal` uses the optimum from the first step. The default is `after-adam` for fixed samples and the optimiser `adam-lbfgs`, and `gradient` in all other cases. |
 
 A run with options that are not the defaults writes to a directory with the name of the options, for example
 `results/synthetic/svi-matern52/`. Thus, it does not replace the results of the paper settings. These commands are
