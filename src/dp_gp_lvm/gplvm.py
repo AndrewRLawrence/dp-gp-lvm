@@ -62,9 +62,10 @@ from dp_gp_lvm.prediction import (
 #: The initial value of every kernel hyperparameter.
 INITIAL_HYPERPARAMETER = 1.0
 
-#: A bound uses an ``N x N`` factor of the data if ``D`` is more than this number times ``N``. For a smaller ``D``, the
-#: factor did not make an evaluation measurably faster, so the time to compute it had no benefit.
-WIDE_DATA_RATIO = 2
+#: A bound uses an ``N x N`` factor of the data if ``D`` is more than this number times ``N``. For ``D = 2 N``, the
+#: factor did not make an evaluation measurably faster. For ``D = 4 N`` and ``N`` from 100 to 2000, the time to compute
+#: it was equal to the gain of 15 to 63 evaluations.
+WIDE_DATA_RATIO = 4
 
 _LOG_2PI = math.log(2.0 * math.pi)
 
@@ -138,13 +139,14 @@ def _data_factor(y: torch.Tensor) -> _DataFactor:
     """Return an ``N x N`` factor of the data ``(N, D)`` if ``D`` is much more than ``N``. If not, return the data.
 
     Damianou et al. (2016), section 3.4, describe this method. The factor is ``R = U Λ^½``, with the eigendecomposition
-    ``Y Yᵀ = U Λ Uᵀ``. An evaluation of a bound then costs ``O(M N²)`` in place of ``O(D M N)``. The decomposition can
-    cost more than one evaluation, so use this function only for data that many evaluations use.
+    ``Y Yᵀ = U Λ Uᵀ``. An evaluation of a bound then costs ``O(M N²)`` in place of ``O(D M N)``. The decomposition costs
+    ``O(N³)``, which can be more than one evaluation. Thus, use this function only for data that many evaluations use.
 
     The error of ``R Rᵀ`` is a small multiple of the rounding error of ``Y Yᵀ``, also if ``Y`` has a low rank. The bound
-    multiplies this error by ``β² Cᵀ C``, which is not more than ``β I``. Thus, the error of the bound is a small
-    multiple of the rounding error of its term ``β ‖Y‖²``. ``torch.linalg.eigh`` gives the same bits in each call. See
-    :func:`~dp_gp_lvm._init.leading_eigenvectors`.
+    multiplies this error by ``β² Cᵀ C``, which is not more than ``β I``. Thus, the error that the factor adds to the
+    bound is a small multiple of the rounding error of the term ``β ‖Y‖²``.
+
+    ``torch.linalg.eigh`` gives the same bits in each call. See :func:`~dp_gp_lvm._init.leading_eigenvectors`.
     """
     if not _is_wide(y):
         return _full_factor(y)
@@ -333,6 +335,12 @@ class BayesianGPLVM(LatentVariableModel):
         The floating point type of the parameters.
     device : torch.device or str, optional
         The device of the parameters.
+
+    Notes
+    -----
+    If ``D`` is more than ``4 N``, the model computes an ``N x N`` matrix from ``y_train`` one time and uses it in each
+    evaluation of the bound. The model computes this matrix again after ``load_state_dict`` or an operation in place on
+    ``y_train``. It cannot find a change through ``y_train.data`` or ``y_train.numpy()``.
     """
 
     #: The initial variance of each entry of q(X).
@@ -727,6 +735,12 @@ class MRD(LatentVariableModel):
         The floating point type of the parameters.
     device : torch.device or str, optional
         The device of the parameters.
+
+    Notes
+    -----
+    If ``Dv`` is more than ``4 N``, the model computes an ``N x N`` matrix from view ``v`` one time and uses it in each
+    evaluation of the bound. The model computes this matrix again after ``load_state_dict`` or an operation in place on
+    the view. It cannot find a change through ``Tensor.data`` or ``Tensor.numpy()``.
     """
 
     #: The initial variance of each entry of q(X).

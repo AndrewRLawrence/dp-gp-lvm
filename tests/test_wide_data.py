@@ -36,11 +36,11 @@ from dp_gp_lvm.gplvm import _data_factor
 from dp_gp_lvm.means import PsiMeanFunction
 
 N, N_TEST, M, Q = 12, 4, 4, 2
-WIDE = 75
+WIDE = 120
 
 #: The number of columns of the first view of the MRD. For the missing data, it is the number of observed columns. The
 #: two parts of the wide data are also wide.
-NUM_OBSERVED = {3: 1, 7: 3, N: 5, 20: 9, WIDE: 45}
+NUM_OBSERVED = {3: 1, 7: 3, N: 5, 20: 9, 4 * N: 20, WIDE: 70}
 
 VIEW_NAMES = ("view_train_0", "view_train_1")
 
@@ -331,7 +331,7 @@ def test_state_dict_does_not_contain_the_factor(rng: np.random.Generator) -> Non
 
 @pytest.mark.parametrize("name", ["bgplvm", "mrd"])
 def test_a_fit_computes_each_factor_one_time(name: str, rng: np.random.Generator, decompositions: list[int]) -> None:
-    """The parts have 45 and 30 columns. With the test data, only the first one is wide for its number of rows."""
+    """The parts have 70 and 50 columns. With the test data, only the first one is wide for its number of rows."""
     y = make_data(rng, WIDE)
     model = make_model(name, y[:N])
     decompositions.clear()  # The PCA start also uses a decomposition.
@@ -346,7 +346,7 @@ def test_a_fit_computes_each_factor_one_time(name: str, rng: np.random.Generator
     assert decompositions == ([N + N_TEST] if name == "mrd" else [N + N_TEST, N])
 
 
-@pytest.mark.parametrize("num_dims", [3, 7, N, 20])
+@pytest.mark.parametrize("num_dims", [3, 7, N, 4 * N])
 def test_data_that_are_not_wide_have_no_factor(
     num_dims: int, rng: np.random.Generator, decompositions: list[int]
 ) -> None:
