@@ -12,7 +12,6 @@ state of the package, the idea, and the questions to answer first.
 - [Better optima for the DP groups](#better-optima-for-the-dp-groups)
 - [Mean functions](#mean-functions)
 - [Long sequences](#long-sequences)
-- [Data with very many observed dimensions](#data-with-very-many-observed-dimensions)
 - [References](#references)
 
 ## What a new kernel needs
@@ -158,44 +157,9 @@ limit:
   [The GP prior on the latent space](svi-bound.md#the-gp-prior-on-the-latent-space) describes the relation between the
   time prior and Gauss-Markov processes.
 
-## Data with very many observed dimensions
-
-The data term of the collapsed bound is `‖C Y‖²`, with the `M x N` matrix `C` and the `N x D` data `Y`. For the
-`BayesianGPLVM` and for each view of the `MRD`, each evaluation costs `O(D M N)`. An earlier version computed
-`tr(Cᵀ C Y Yᵀ)`. That form is faster only for a small number of observations and a very large number of observed
-dimensions, for example 100 observations and 100,000 dimensions.
-
-The idea is to compute a matrix `R` with `R Rᵀ = Y Yᵀ` one time, before the training. `R` has the shape `N x N`, and an
-eigendecomposition of `Y Yᵀ` gives it. Then `‖C R‖²` is equal to `‖C Y‖²`, and each evaluation costs `O(M N²)`. This
-cost does not change with `D`. Damianou et al. (2016), section 3.4, describe this method. They used it for video data
-with each pixel as an observed dimension. The table gives the time of one objective evaluation and its gradient for a
-`BayesianGPLVM` with 25 inducing points, on 4 CPU threads:
-
-| `N` | `D` | Earlier version | This version | With `R` |
-|---|---|---|---|---|
-| 100 | 1000 | 3.3 ms | 3.2 ms | 3.1 ms |
-| 100 | 20,000 | 4.1 ms | 4.1 ms | 2.6 ms |
-| 100 | 100,000 | 10.4 ms | 16.8 ms | 2.7 ms |
-| 300 | 3000 | 7.8 ms | 5.0 ms | 4.3 ms |
-| 300 | 30,000 | 39.4 ms | 13.4 ms | 5.2 ms |
-
-In this test, the bound with `R` was equal to the bound with `Y`, except for rounding errors. The first computation of
-`R` was less than 0.2 seconds.
-
-Questions to answer first:
-
-- When does the model use `R`? It is an advantage only if `D` is larger than `N`.
-- What do the bounds for new data and for missing data use? They have other rows and columns of `Y`, so each one needs
-  its own matrix. The data do not change during the fit of q(X\*), so one computation for each fit is sufficient.
-- Does the `DPGPLVM` need this? It has one matrix `C` for each observed dimension, so `R` does not help there. With
-  `expectation="mixture"`, all dimensions share the `T` matrices of the components, but each dimension has its own
-  weights. That needs one matrix `R` for each component, and these change in each step.
-
 ## References
 
 - A. C. Damianou and N. D. Lawrence. [Deep Gaussian processes](https://arxiv.org/abs/1211.0358). AISTATS, 2013.
-- A. C. Damianou, M. K. Titsias, and N. D. Lawrence. Variational inference for latent variables and uncertain
-  inputs in Gaussian processes. JMLR 17, 2016.
 - D. Duvenaud. [The kernel cookbook](https://www.cs.toronto.edu/~duvenaud/cookbook/): advice on covariance functions.
   2014.
 - D. Duvenaud, J. R. Lloyd, R. Grosse, J. B. Tenenbaum, and Z. Ghahramani.

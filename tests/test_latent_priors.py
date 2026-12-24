@@ -955,7 +955,7 @@ def test_prediction_with_a_gp_prior_fits_the_training_points_too(name: str, y: n
     only_test = TestLatents(torch.zeros(N_TEST, Q, dtype=torch.float64))
     with frozen(model):
         optimise_test_latents(
-            lambda m, v: model._missing_bound(t(y_test), m, v, test_times)[2],
+            lambda m, v: model.missing_data_bound(y_test, m, v, test_inputs=test_times).lower_bound,
             only_test,
             iterations=200,
             learning_rate=0.05,
