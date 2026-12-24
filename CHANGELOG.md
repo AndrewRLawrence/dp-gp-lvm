@@ -402,6 +402,13 @@ This file records the notable changes of each version. The format follows
   the data. The PCA start then has no information for the other latent dimensions, and the training can stop at a worse
   optimum. The check uses the eigenvalues of the PCA start, so it has almost no cost. Columns that are nearly equal are
   not independent, but `numpy.linalg.matrix_rank` can count them. The training does not change.
+- `used_latent_dims` gives the latent dimensions that a trained model uses, the most relevant first. The length of the
+  result is their number. The function works for the six models, each kernel, and each prior on the latent space.
+  - A dimension is in the result if its largest ARD weight times the variance of its means is more than 0.1% of the
+    largest such product. The argument `threshold` changes this value.
+  - The data must also determine more than half of the variance of the dimension. The ARD weights are not sufficient: if
+    the data are noise, the hyperprior keeps all of them at the same value, but the model uses no dimension.
+  - With an `ARDPeriodicKernel`, a model can use many dimensions a little. The result does not have these dimensions.
 
 ### Changed
 
