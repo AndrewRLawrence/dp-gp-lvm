@@ -2,12 +2,22 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from pathlib import Path
+
 import numpy as np
 import pytest
 import torch
 from helpers import heap_changes
 
-from dp_gp_lvm._init import leading_eigenvectors, nearest_neighbour, nearest_observed_neighbour, pca_latent_init
+from dp_gp_lvm import DPGPLVM, MRD, SVIDPGPLVM, SVIMRD, BayesianGPLVM, SVIBayesianGPLVM
+from dp_gp_lvm._init import (
+    eigenvectors_and_rank,
+    leading_eigenvectors,
+    nearest_neighbour,
+    nearest_observed_neighbour,
+    pca_latent_init,
+)
 from dp_gp_lvm._numerics import as_numpy, as_tensor, column_scale, inverse_softplus, positive
 
 
@@ -108,6 +118,41 @@ def test_leading_eigenvectors_are_orthonormal_for_linear_combinations(rank: int,
     np.testing.assert_allclose(vectors.T @ vectors, np.eye(3), atol=1e-12)
     np.testing.assert_allclose(np.abs(np.sum(vectors[:, :known] * left[:, :known], axis=0)), 1.0)
     np.testing.assert_allclose(y.T @ vectors[:, known:], 0.0, atol=1e-12)
+
+
+@pytest.mark.parametrize("shape", [(20, 7), (7, 20)])
+@pytest.mark.parametrize("rank", [1, 3, 5])
+def test_rank_of_the_data(shape: tuple[int, int], rank: int, rng: np.random.Generator) -> None:
+    """Columns that are nearly equal are not independent. ``numpy.linalg.matrix_rank`` counts them."""
+    y = rng.standard_normal((shape[0], rank)) @ rng.standard_normal((rank, shape[1]))
+    assert eigenvectors_and_rank(y, 3)[1] == rank
+    y += 1.0e-8 * rng.standard_normal(shape)
+    assert np.linalg.matrix_rank(y) == 7
+    assert eigenvectors_and_rank(y, 3)[1] == rank
+    assert eigenvectors_and_rank(rng.standard_normal(shape), 3)[1] == 7
+
+
+@pytest.mark.parametrize(
+    "make_model",
+    [
+        lambda y, q: BayesianGPLVM(y, q, 5),
+        lambda y, q: DPGPLVM(y, q, 5, 3),
+        lambda y, q: MRD([y[:, :4], y[:, 4:]], q, 5),
+        lambda y, q: SVIBayesianGPLVM(y, q, 5),
+        lambda y, q: SVIDPGPLVM(y, q, 5, 3),
+        lambda y, q: SVIMRD([y[:, :4], y[:, 4:]], q, 5),
+    ],
+    ids=["BayesianGPLVM", "DPGPLVM", "MRD", "SVIBayesianGPLVM", "SVIDPGPLVM", "SVIMRD"],
+)
+def test_warning_for_more_latent_dimensions_than_independent_columns(
+    make_model: Callable[[np.ndarray, int], torch.nn.Module], rng: np.random.Generator
+) -> None:
+    y = rng.standard_normal((20, 3)) @ rng.standard_normal((3, 8))
+    with pytest.warns(UserWarning, match=r"independent columns of the data \(3\) .* latent dimensions \(4\)") as record:
+        make_model(y, 4)
+    # The warning shows the line that made the model, not a line of the package.
+    assert [Path(warning.filename) for warning in record] == [Path(__file__)]
+    make_model(y, 3)  # The test configuration changes each warning into an error.
 
 
 @pytest.mark.parametrize(("shape", "q"), [((5,), 1), ((5, 4), 4), ((5, 4), 0)])

@@ -84,6 +84,19 @@ groups = model.assignments.argmax(dim=-1)  # The DP group of each observed dimen
 ard_weights = model.ard_weights  # Shape (D, Q). A large weight means the dimension uses that latent dimension.
 ```
 
+`num_latent_dims` is a maximum. Training removes the latent dimensions that the model does not need: their ARD weights
+or the variances of their means become very small. `used_latent_dims` gives the other ones, the most relevant first:
+
+```python
+from dp_gp_lvm import used_latent_dims
+
+used = used_latent_dims(model)
+print(len(used))  # The number of latent dimensions that the model uses.
+x = model.latent_mean[:, used]  # Shape (N, len(used)). The means of these dimensions.
+```
+
+The result describes the model, not the data. A model in a local optimum can use too few or too many dimensions.
+
 To predict missing dimensions of new data, give the first `Do` dimensions. The model predicts the other dimensions:
 
 ```python
@@ -331,6 +344,7 @@ groups from such data. `CHANGELOG.md` gives the measured limits.
 | `fit_restarts` | Trains one model for each seed and keeps the model with the lowest final objective. | - |
 | `refine` | Tries large changes of a trained `DPGPLVM` or `SVIDPGPLVM`, and keeps a change only if the objective is lower. | - |
 | `cluster_start` | Gives a new `DPGPLVM` its first groups from clusters of the observed dimensions. | - |
+| `used_latent_dims` | Gives the latent dimensions that a trained model uses, the most relevant first. | - |
 
 Each model has these prediction methods:
 
@@ -426,8 +440,9 @@ in this repository. `data/README.md` gives the source and the licence of each da
 - Use the CPU or a CUDA GPU. Apple MPS does not support float64.
 - The initial latent means are the first `Q` principal components of the data. The data must thus have a minimum of `Q`
   independent columns. Equal columns, and columns that are linear combinations of other columns, are not independent.
-  With fewer independent columns, there is no error, but the last latent dimensions start at values that contain almost
-  no information about the data. `numpy.linalg.matrix_rank` gives the number of independent columns.
+  With fewer independent columns, the last latent dimensions start at values that contain almost no information about
+  the data. The model then gives a `UserWarning` with the number of independent columns. Ignore it if you expect a
+  nonlinear structure that needs more latent dimensions.
 - The Psi-2 statistic uses memory in proportion to `B x N x M²`. `B` is the size of the kernel batch. For DP-GP-LVM,
   `B` is `D`, or `T` with `expectation="mixture"`. For the Bayesian GP-LVM and for each view of MRD, `B` is 1.
   The legacy settings of the largest experiments need less than 1 GB.
