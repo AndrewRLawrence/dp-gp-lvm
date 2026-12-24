@@ -17,6 +17,7 @@ import pytest
 import torch
 from helpers import heap_changes, kernel_columns, randomise
 from synthetic import smooth_data, standardise
+from torch.autograd import forward_ad
 
 from dp_gp_lvm import (
     DPGPLVM,
@@ -350,6 +351,56 @@ def test_the_bounds_have_gradients_with_respect_to_wide_data(
         with torch.no_grad():
             difference = (function(values + 1e-5 * direction) - function(values - 1e-5 * direction)) / 2e-5
         torch.testing.assert_close((gradient * direction).sum(), difference, rtol=1e-6, atol=1e-6)
+
+
+def test_vmap_keeps_the_gradient_with_respect_to_wide_data(rng: np.random.Generator) -> None:
+    """In ``vmap``, a tensor does not show that it needs a gradient."""
+    model = make_model("bgplvm", make_data(rng, WIDE)[:N])
+    data = torch.stack([torch.tensor(make_data(rng, WIDE)[:N]) for _ in range(3)])
+
+    def elbo(y_train: torch.Tensor) -> torch.Tensor:
+        return torch.func.functional_call(model, {"y_train": y_train}, ())
+
+    actual = torch.func.grad(lambda batch: torch.func.vmap(elbo)(batch).sum())(data)
+    expected = torch.stack([torch.func.grad(elbo)(y_train) for y_train in data])
+    assert expected.abs().max() > 1e-3
+    torch.testing.assert_close(actual, expected, rtol=1e-9, atol=1e-12)
+
+
+@pytest.mark.filterwarnings("ignore::FutureWarning")  # PyTorch 2.15 gives a warning about its own code here.
+def test_forward_mode_derivative_with_respect_to_wide_data(rng: np.random.Generator) -> None:
+    """The derivative of ``eigh`` is not finite for equal eigenvalues, for example the zeros of data with a low rank."""
+    y = torch.tensor(make_data(rng, WIDE, rank=3)[:N])
+    direction = torch.tensor(rng.standard_normal(y.shape))
+    model = make_model("bgplvm", y.numpy())
+
+    def elbo(y_train: torch.Tensor) -> torch.Tensor:
+        return torch.func.functional_call(model, {"y_train": y_train}, ())
+
+    expected = (torch.func.grad(elbo)(y) * direction).sum()
+    actual = torch.func.jvp(elbo, (y,), (direction,))[1]
+    torch.testing.assert_close(actual, expected, rtol=1e-9, atol=1e-12)
+    with forward_ad.dual_level():
+        dual = elbo(forward_ad.make_dual(y, direction))
+        torch.testing.assert_close(forward_ad.unpack_dual(dual).tangent, expected, rtol=1e-9, atol=1e-12)
+
+
+@pytest.mark.filterwarnings("ignore")  # PyTorch gives warnings about its own code here.
+@pytest.mark.parametrize("name", ["bgplvm", "mrd"])
+def test_a_compiled_model_follows_a_change_of_the_data(name: str, rng: np.random.Generator) -> None:
+    """Compiled code does not look at the version of the buffer again, so it must not contain the factor."""
+    first, second = (make_data(rng, WIDE)[:N] for _ in range(2))
+    for evaluate_first in (False, True):
+        torch.compiler.reset()
+        model = make_model(name, first)
+        if evaluate_first:
+            model.objective()
+        compiled = torch.compile(model, backend="aot_eager")
+        torch.testing.assert_close(compiled(), model.objective(), rtol=1e-12, atol=0.0)
+        old_value = model.objective().detach()
+        load(model, second)
+        torch.testing.assert_close(compiled(), model.objective(), rtol=1e-12, atol=0.0)
+        assert abs(model.objective() - old_value) > 1e-3
 
 
 def test_the_factor_has_the_same_bits_in_each_call(rng: np.random.Generator) -> None:

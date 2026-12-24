@@ -14,6 +14,7 @@ from typing import Self, override
 import numpy as np
 import torch
 from torch import nn
+from torch.autograd import forward_ad
 
 from dp_gp_lvm._base import DEFAULT_INDUCING_POINTS, DEFAULT_LATENT_DIMS, LatentVariableModel, check_positive_int
 from dp_gp_lvm._bound import (
@@ -116,11 +117,21 @@ def _full_factor(y: torch.Tensor) -> _DataFactor:
 def _is_wide(y: torch.Tensor) -> bool:
     """Return true if :func:`_data_factor` computes a smaller matrix for the data ``(N, D)``.
 
-    The smaller matrix has no gradient with respect to the data. An inference tensor has no version, so
-    :class:`_DataFactorCache` cannot find a change of its values.
+    The function returns false for these data, because the smaller matrix would give an incorrect result:
+
+    - Data that can need a derivative. The smaller matrix has no gradient with respect to the data, and the forward-mode
+      derivative of ``eigh`` is not finite for equal eigenvalues. In ``torch.func.vmap``, a tensor does not show that it
+      needs a gradient. Thus, the function returns false for each tensor that a ``torch.func`` transform wraps.
+    - All data in ``torch.compile``. The compiled code would contain the smaller matrix as a constant, also after a
+      change of the data.
+    - An inference tensor. It has no version, so :class:`_DataFactorCache` cannot find a change of its values.
     """
     num_samples, num_dims = y.shape
-    return num_dims > WIDE_DATA_RATIO * num_samples and not y.requires_grad and not y.is_inference()
+    if num_dims <= WIDE_DATA_RATIO * num_samples or torch.compiler.is_compiling():
+        return False
+    if y.requires_grad or y.is_inference() or torch._C._functorch.is_functorch_wrapped_tensor(y):
+        return False
+    return forward_ad.unpack_dual(y).tangent is None
 
 
 def _data_factor(y: torch.Tensor) -> _DataFactor:

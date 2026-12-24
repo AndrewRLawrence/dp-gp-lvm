@@ -432,6 +432,8 @@ These changes are compatible:
     the test data directly, because `R` has a benefit only for many evaluations with the same data.
   - The model computes `R` again if the training data change, for example after `load_state_dict`. `R` is not in the
     state dict, so old state dicts load as before.
+  - The model uses `Y`, not `R`, if you compile it with `torch.compile`, and for a derivative with respect to the data,
+    for example with `torch.func`. The results are correct, but the time increases with `D` as before.
   - The predictions of the data use `Y`, not `R`. `DPGPLVM` does not use `R`, because each observed dimension has its
     own kernel.
 
