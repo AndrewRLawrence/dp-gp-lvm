@@ -17,6 +17,7 @@ import pytest
 import torch
 from helpers import heap_changes, kernel_columns, randomise
 from synthetic import smooth_data, standardise
+from torch.autograd import forward_ad
 
 from dp_gp_lvm import (
     DPGPLVM,
@@ -35,11 +36,11 @@ from dp_gp_lvm.gplvm import _data_factor
 from dp_gp_lvm.means import PsiMeanFunction
 
 N, N_TEST, M, Q = 12, 4, 4, 2
-WIDE = 75
+WIDE = 120
 
 #: The number of columns of the first view of the MRD. For the missing data, it is the number of observed columns. The
 #: two parts of the wide data are also wide.
-NUM_OBSERVED = {3: 1, 7: 3, N: 5, 20: 9, WIDE: 45}
+NUM_OBSERVED = {3: 1, 7: 3, N: 5, 20: 9, 4 * N: 20, WIDE: 70}
 
 VIEW_NAMES = ("view_train_0", "view_train_1")
 
@@ -225,6 +226,38 @@ def set_buffers(model: Model, y: np.ndarray) -> Model:
     return model
 
 
+def buffers(model: Model, y: np.ndarray) -> Iterator[tuple[torch.Tensor, torch.Tensor]]:
+    """Return each training buffer of the model with its new values."""
+    values = set_data(model, y)
+    return ((buffer, values[name]) for name, buffer in model.named_buffers())
+
+
+def swap_tensors(model: Model, y: np.ndarray) -> Model:
+    """PyTorch can do this in ``load_state_dict``. The buffer stays the same Python object."""
+    for buffer, value in buffers(model, y):
+        while value._version != buffer._version:
+            value.copy_(value.clone())  # Now the version does not show the difference.
+        torch.utils.swap_tensors(buffer, value)
+    return model
+
+
+def replace_memory(model: Model, y: np.ndarray) -> Model:
+    """This does not change the version of the buffer."""
+    for buffer, value in buffers(model, y):
+        buffer.data = value
+    return model
+
+
+def set_second_tensors(model: Model, y: np.ndarray) -> Model:
+    """The new tensors have the memory of the old ones, and a version that does not show the difference."""
+    for (name, buffer), (_, value) in zip(list(model.named_buffers()), buffers(model, y), strict=True):
+        second = buffer.data
+        while second._version != buffer._version:
+            second.copy_(value)
+        setattr(model, name, second)
+    return model
+
+
 def load_and_copy(model: Model, y: np.ndarray) -> Model:
     """Copy a model that has the factor of the old data. The versions of the tensors do not show the difference."""
     return copy.deepcopy(load(model, y))
@@ -237,7 +270,19 @@ def load_and_save(model: Model, y: np.ndarray) -> Model:
     return torch.load(buffer, weights_only=False)
 
 
-@pytest.mark.parametrize("change", [load, load_and_assign, set_buffers, load_and_copy, load_and_save])
+@pytest.mark.parametrize(
+    "change",
+    [
+        load,
+        load_and_assign,
+        set_buffers,
+        swap_tensors,
+        replace_memory,
+        set_second_tensors,
+        load_and_copy,
+        load_and_save,
+    ],
+)
 @pytest.mark.parametrize("name", ["bgplvm", "mrd"])
 def test_the_bound_follows_a_change_of_the_data(
     name: str, change: Callable[[Model, np.ndarray], Model], rng: np.random.Generator
@@ -286,7 +331,7 @@ def test_state_dict_does_not_contain_the_factor(rng: np.random.Generator) -> Non
 
 @pytest.mark.parametrize("name", ["bgplvm", "mrd"])
 def test_a_fit_computes_each_factor_one_time(name: str, rng: np.random.Generator, decompositions: list[int]) -> None:
-    """The parts have 45 and 30 columns. With the test data, only the first one is wide for its number of rows."""
+    """The parts have 70 and 50 columns. With the test data, only the first one is wide for its number of rows."""
     y = make_data(rng, WIDE)
     model = make_model(name, y[:N])
     decompositions.clear()  # The PCA start also uses a decomposition.
@@ -301,7 +346,7 @@ def test_a_fit_computes_each_factor_one_time(name: str, rng: np.random.Generator
     assert decompositions == ([N + N_TEST] if name == "mrd" else [N + N_TEST, N])
 
 
-@pytest.mark.parametrize("num_dims", [3, 7, N, 20])
+@pytest.mark.parametrize("num_dims", [3, 7, N, 4 * N])
 def test_data_that_are_not_wide_have_no_factor(
     num_dims: int, rng: np.random.Generator, decompositions: list[int]
 ) -> None:
@@ -350,6 +395,56 @@ def test_the_bounds_have_gradients_with_respect_to_wide_data(
         with torch.no_grad():
             difference = (function(values + 1e-5 * direction) - function(values - 1e-5 * direction)) / 2e-5
         torch.testing.assert_close((gradient * direction).sum(), difference, rtol=1e-6, atol=1e-6)
+
+
+def test_vmap_keeps_the_gradient_with_respect_to_wide_data(rng: np.random.Generator) -> None:
+    """In ``vmap``, a tensor does not show that it needs a gradient."""
+    model = make_model("bgplvm", make_data(rng, WIDE)[:N])
+    data = torch.stack([torch.tensor(make_data(rng, WIDE)[:N]) for _ in range(3)])
+
+    def elbo(y_train: torch.Tensor) -> torch.Tensor:
+        return torch.func.functional_call(model, {"y_train": y_train}, ())
+
+    actual = torch.func.grad(lambda batch: torch.func.vmap(elbo)(batch).sum())(data)
+    expected = torch.stack([torch.func.grad(elbo)(y_train) for y_train in data])
+    assert expected.abs().max() > 1e-3
+    torch.testing.assert_close(actual, expected, rtol=1e-9, atol=1e-12)
+
+
+@pytest.mark.filterwarnings("ignore::FutureWarning")  # PyTorch 2.15 gives a warning about its own code here.
+def test_forward_mode_derivative_with_respect_to_wide_data(rng: np.random.Generator) -> None:
+    """The derivative of ``eigh`` is not finite for equal eigenvalues, for example the zeros of data with a low rank."""
+    y = torch.tensor(make_data(rng, WIDE, rank=3)[:N])
+    direction = torch.tensor(rng.standard_normal(y.shape))
+    model = make_model("bgplvm", y.numpy())
+
+    def elbo(y_train: torch.Tensor) -> torch.Tensor:
+        return torch.func.functional_call(model, {"y_train": y_train}, ())
+
+    expected = (torch.func.grad(elbo)(y) * direction).sum()
+    actual = torch.func.jvp(elbo, (y,), (direction,))[1]
+    torch.testing.assert_close(actual, expected, rtol=1e-9, atol=1e-12)
+    with forward_ad.dual_level():
+        dual = elbo(forward_ad.make_dual(y, direction))
+        torch.testing.assert_close(forward_ad.unpack_dual(dual).tangent, expected, rtol=1e-9, atol=1e-12)
+
+
+@pytest.mark.filterwarnings("ignore")  # PyTorch gives warnings about its own code here.
+@pytest.mark.parametrize("name", ["bgplvm", "mrd"])
+def test_a_compiled_model_follows_a_change_of_the_data(name: str, rng: np.random.Generator) -> None:
+    """Compiled code does not look at the version of the buffer again, so it must not contain the factor."""
+    first, second = (make_data(rng, WIDE)[:N] for _ in range(2))
+    for evaluate_first in (False, True):
+        torch.compiler.reset()
+        model = make_model(name, first)
+        if evaluate_first:
+            model.objective()
+        compiled = torch.compile(model, backend="aot_eager")
+        torch.testing.assert_close(compiled(), model.objective(), rtol=1e-12, atol=0.0)
+        old_value = model.objective().detach()
+        load(model, second)
+        torch.testing.assert_close(compiled(), model.objective(), rtol=1e-12, atol=0.0)
+        assert abs(model.objective() - old_value) > 1e-3
 
 
 def test_the_factor_has_the_same_bits_in_each_call(rng: np.random.Generator) -> None:
