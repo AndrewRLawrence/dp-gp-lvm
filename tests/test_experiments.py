@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
+import torch
 
 from dp_gp_lvm import (
     DPGPLVM,
     MRD,
     SVIDPGPLVM,
     SVIMRD,
+    ARDRBFKernel,
     BayesianGPLVM,
     ConstantMean,
     GPPrior,
@@ -329,6 +332,36 @@ def test_scale_data_keeps_raw_data(rng: np.random.Generator) -> None:
     np.testing.assert_array_equal(raw, counts)
     (scaled,) = scale_data(run_settings(), counts)
     np.testing.assert_allclose(scaled.mean(axis=0), 0.0, atol=1e-12)
+
+
+@pytest.mark.parametrize("name", sorted(synthetic.VARIANTS))
+def test_synthetic_data_does_not_depend_on_rounding(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A rounding error of the kernel does not change the data. With an SVD, it changed the noise of the samples."""
+    variant = synthetic.VARIANTS[name]
+    expected, _ = synthetic.make_data(variant)
+    exact = ARDRBFKernel.covariance_matrix
+    noise = torch.randn(100, 100, dtype=torch.float64, generator=torch.Generator().manual_seed(0))
+
+    def rounded(self: ARDRBFKernel, input_0: torch.Tensor) -> torch.Tensor:
+        return exact(self, input_0) * (1.0 + 1e-16 * (noise + noise.T))
+
+    monkeypatch.setattr(ARDRBFKernel, "covariance_matrix", rounded)
+    actual, _ = synthetic.make_data(variant)
+    assert not np.array_equal(actual, expected)
+    np.testing.assert_allclose(actual, expected, rtol=0.0, atol=1e-10)
+
+
+def test_synthetic_data_has_the_covariance_of_the_kernel(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(synthetic, "standardise", lambda *views: views)
+    num_samples, dims_per_function = 6, 40_000
+    variant = replace(synthetic.VARIANTS["two-func"], num_dims=2 * dims_per_function)
+    y, truth = synthetic.make_data(variant, num_samples)
+    x = np.random.RandomState(variant.data_seed).standard_normal((num_samples, synthetic.NUM_INPUT_DIMS))
+    for index, (ard, beta) in enumerate(variant.functions):
+        samples = y[:, truth == index]
+        distance = (np.asarray(ard) * (x[:, None] - x[None]) ** 2).sum(axis=-1)
+        expected = np.exp(-0.5 * distance) + np.eye(num_samples) / beta
+        np.testing.assert_allclose(samples @ samples.T / dims_per_function, expected, atol=0.03)
 
 
 def test_synthetic_observation_types() -> None:
