@@ -226,6 +226,38 @@ def set_buffers(model: Model, y: np.ndarray) -> Model:
     return model
 
 
+def buffers(model: Model, y: np.ndarray) -> Iterator[tuple[torch.Tensor, torch.Tensor]]:
+    """Return each training buffer of the model with its new values."""
+    values = set_data(model, y)
+    return ((buffer, values[name]) for name, buffer in model.named_buffers())
+
+
+def swap_tensors(model: Model, y: np.ndarray) -> Model:
+    """PyTorch can do this in ``load_state_dict``. The buffer stays the same Python object."""
+    for buffer, value in buffers(model, y):
+        while value._version != buffer._version:
+            value.copy_(value.clone())  # Now the version does not show the difference.
+        torch.utils.swap_tensors(buffer, value)
+    return model
+
+
+def replace_memory(model: Model, y: np.ndarray) -> Model:
+    """This does not change the version of the buffer."""
+    for buffer, value in buffers(model, y):
+        buffer.data = value
+    return model
+
+
+def set_second_tensors(model: Model, y: np.ndarray) -> Model:
+    """The new tensors have the memory of the old ones, and a version that does not show the difference."""
+    for (name, buffer), (_, value) in zip(list(model.named_buffers()), buffers(model, y), strict=True):
+        second = buffer.data
+        while second._version != buffer._version:
+            second.copy_(value)
+        setattr(model, name, second)
+    return model
+
+
 def load_and_copy(model: Model, y: np.ndarray) -> Model:
     """Copy a model that has the factor of the old data. The versions of the tensors do not show the difference."""
     return copy.deepcopy(load(model, y))
@@ -238,7 +270,19 @@ def load_and_save(model: Model, y: np.ndarray) -> Model:
     return torch.load(buffer, weights_only=False)
 
 
-@pytest.mark.parametrize("change", [load, load_and_assign, set_buffers, load_and_copy, load_and_save])
+@pytest.mark.parametrize(
+    "change",
+    [
+        load,
+        load_and_assign,
+        set_buffers,
+        swap_tensors,
+        replace_memory,
+        set_second_tensors,
+        load_and_copy,
+        load_and_save,
+    ],
+)
 @pytest.mark.parametrize("name", ["bgplvm", "mrd"])
 def test_the_bound_follows_a_change_of_the_data(
     name: str, change: Callable[[Model, np.ndarray], Model], rng: np.random.Generator

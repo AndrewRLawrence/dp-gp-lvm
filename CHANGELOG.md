@@ -430,8 +430,10 @@ These changes are compatible:
     `R` for each part of the data that they use. With 100 observations and 20,000 observed dimensions, 100 steps of
     `predict_new_latent_variables` were approximately 2.5 times faster. `new_data_bound` and `missing_data_bound` use
     the test data directly, because `R` has a benefit only for many evaluations with the same data.
-  - The model computes `R` again if the training data change, for example after `load_state_dict`. `R` is not in the
-    state dict, so old state dicts load as before.
+  - The model computes `R` again if the training data change, for example after `load_state_dict` or an operation in
+    place on `y_train`. It cannot find a change through a second tensor or array that shares the memory, for example
+    `y_train.data` or `y_train.numpy()`. Thus, do not change the data in this way.
+  - `R` is not in the state dict, so old state dicts load as before.
   - The model uses `Y`, not `R`, if you compile it with `torch.compile`, and for a derivative with respect to the data,
     for example with `torch.func`. The results are correct, but the time increases with `D` as before.
   - The predictions of the data use `Y`, not `R`. `DPGPLVM` does not use `R`, because each observed dimension has its

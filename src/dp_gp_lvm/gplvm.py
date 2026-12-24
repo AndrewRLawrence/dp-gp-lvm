@@ -160,22 +160,27 @@ def _data_factor(y: torch.Tensor) -> _DataFactor:
 class _DataFactorCache:
     """The factor of one training matrix. It computes the factor again if the matrix changes.
 
-    ``load_state_dict`` changes the values of a buffer in place, or replaces the tensor. The cache thus compares the
-    tensor and its version, which each operation in place increments. Only a change through ``Tensor.data`` or through
-    a numpy array that shares the memory does not increment the version.
+    ``load_state_dict`` changes the values of a buffer in place, or replaces the tensor or its memory. The cache thus
+    compares the tensor, its memory, and its version. Each operation in place increments the version. Only a change of
+    the values through a second tensor or array that shares the memory but not the version is not visible. Examples are
+    ``Tensor.data``, ``Tensor.numpy()``, and DLPack.
     """
 
     def __init__(self) -> None:
-        self._entry: tuple[torch.Tensor, int, _DataFactor] | None = None
+        self._entry: tuple[torch.Tensor, torch.Tensor, int, _DataFactor] | None = None
 
     def __call__(self, y: torch.Tensor) -> _DataFactor:
         """Return the factor of the data, with the shape ``(N, D)``."""
         if not _is_wide(y):
             return _full_factor(y)
-        entry = self._entry
-        if entry is None or entry[0] is not y or entry[1] != y._version:
-            self._entry = entry = (y, y._version, _data_factor(y))
-        return entry[2]
+        if self._entry is not None:
+            tensor, memory, version, factor = self._entry
+            if tensor is y and memory.is_set_to(y) and version == y._version:
+                return factor
+        factor = _data_factor(y)
+        # The detached tensor keeps the memory of the data. Thus, other data cannot get the same address.
+        self._entry = (y, y.detach(), y._version, factor)
+        return factor
 
     def __reduce__(self) -> tuple[type[Self], tuple[()]]:
         """Return an empty cache for a copy or a pickle, because the version of a copied tensor can be any number."""
