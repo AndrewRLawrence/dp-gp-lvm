@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -458,9 +459,19 @@ def test_summarise() -> None:
     assert summarise([1.0, 3.0]) == "2.00 ± 1.00 (n=2)"
 
 
-def test_skin_cancer_subsets_match_the_legacy_cache() -> None:
-    """The rebuilt subset must equal the cached legacy file."""
-    cached = skin_cancer_conditions((0, 1))
-    assert cached.shape == (100, 128)
-    rebuilt = skin_cancer_conditions((0, 1, 2, 3, 4), num_samples=10)
-    assert rebuilt.shape == (10, 320)
+@pytest.mark.parametrize(
+    ("labels", "shape", "checksum"),
+    [
+        ((0, 1), (100, 128), "c15b2bc0378c37da"),
+        (tuple(range(6)), (70, 384), "af971ad99325b852"),
+        (tuple(range(7)), (65, 448), "961317b14a6eb966"),
+    ],
+)
+def test_skin_cancer_data_match_the_legacy_files(
+    labels: tuple[int, ...], shape: tuple[int, int], checksum: str
+) -> None:
+    """The checksums are those of the arrays that the legacy experiments saved."""
+    images = skin_cancer_conditions(labels)
+    assert images.shape == shape
+    assert hashlib.sha256(images.tobytes()).hexdigest().startswith(checksum)
+    np.testing.assert_array_equal(skin_cancer_conditions(labels, num_samples=10), images[:10])

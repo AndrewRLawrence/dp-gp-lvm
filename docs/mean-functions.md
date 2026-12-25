@@ -348,44 +348,20 @@ A result is the model that a method selects in one repetition. The error is for 
 test points. The last column counts the data sets on which the objective of a method is not more than 1 above the
 objective of the reference.
 
-- The two tests pass. With a linear mean, the primary method has a lower objective than the better plain restarts on
-  35 of 40 data sets. With half of the time, the result is almost the same: 51 lower, on 38 of 40 data sets.
+- The two tests pass. With half of the time, the result is almost the same: 51 lower with a linear mean, on 38 of 40
+  data sets.
 - The primary method finds the true groups much more frequently. With a linear mean, the adjusted Rand index increases
   from 0.21 to 0.67. Plain restarts did not find the true groups in any of their 160 results with a linear mean.
-- The moves also help without `cluster_start`. Default restarts and then moves are 27 lower than the better plain
-  restarts with a linear mean (28 of 40 data sets), and 21 lower with a zero mean (31 of 40).
-- A linear mean continues to give worse groups than a zero mean: 0.67 against 0.83 with the primary method. Of the 45
-  results without the true groups, 21 have an objective that is more than 1 lower than the reference. But the reference
-  has only 2 seeds. On 17 of the 40 data sets, a different run with the true groups has a lower objective.
-- Thus, a second comparison uses the best run with the true groups of all methods and the reference. Of the 45 results,
-  24 are more than 1 higher than this run, so they are local optima. 2 are not more than 1 different, and 19 (on 10 data
-  sets) are more than 1 lower. On these 10 data sets, the model possibly prefers other groups. This is not certain,
-  because a better optimum with the true groups can exist.
-- The zero mean has the same two types of results. Of its 24 results without the true groups, 11 are local optima, and
-  11 (on 8 data sets) are more than 1 lower than the best run with the true groups. For the other 2, no run found the
-  true groups. Thus, a lower objective with other groups is not specific to the linear mean. The linear mean has more
-  local optima (24 against 11).
-- `cluster_start` helps in the mean on these data sets. The primary method is 25 lower than the same method without
-  `cluster_start` with a linear mean (lower on 32 of 40 data sets), and 49 lower with a zero mean (23 of 40). The 95%
-  intervals of the two differences do not include zero. But with a zero mean, 10 data sets give 91% of the gain, and the
-  median difference is only 5. In the earlier test, with 2 to 4 groups and larger data sets, its gain was not clear.
-- With a zero mean, the error on the test points was 0.502 with the primary method and 0.552 with plain restarts of
-  1500 steps (95% interval of the difference: -0.087 to -0.014). With a linear mean, the difference was not clear:
-  0.502 against 0.518 (-0.047 to 0.016).
-- Plain restarts with 3000 steps and with 1500 steps had no clear difference. The 95% interval includes zero with each
-  mean.
+- The moves also help without `cluster_start`: 27 lower than the better plain restarts with a linear mean (28 of 40 data
+  sets), and 21 lower with a zero mean (31 of 40). `cluster_start` adds 25 and 49 in the mean. But with a zero mean, 10
+  data sets give 91% of this gain.
+- A linear mean continues to give worse groups than a zero mean: 0.67 against 0.83. About one half of the results
+  without the true groups are local optima (24 of 45 with a linear mean, 11 of 24 with a zero mean). Most of the others
+  have a lower objective than the best known run with the true groups. Thus, the model possibly prefers other groups on
+  some data sets, with each mean.
+- With a zero mean, the primary method also had a lower error on the test points: 0.502 against 0.552 (95% interval of
+  the difference: -0.087 to -0.014). With a linear mean, the difference was not clear.
 - The limits of the test: the data sets came from one generator, with two groups and one size of the model.
-
-Before the test, the moves were examined on development data sets. From the best of 8 plain restarts, 3000 steps of
-`refine` made the objective lower on 19 of 20 data sets with a linear mean (60 lower in the mean). Three changes of
-the moves were tried, and none was better on these 20 data sets or on the same data sets with a zero mean. Thus, the
-moves did not change:
-
-- `"split"` divides a group from the ARD weights of its observed dimensions. Then it moves each dimension to the part
-  whose mean hyperparameters give it the better bound. Without this second step, single trials were sometimes better,
-  but complete runs of `refine` were 5 higher with a linear mean and 8 higher with a zero mean.
-- `"rotate"` turns the ARD weights of the kernel, and `"reset"` sets them again. Neither changes the variances of the
-  slopes of a linear mean. When they also changed these variances, `refine` was 1 higher.
 
 ### The first objective of the SVI models
 

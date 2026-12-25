@@ -87,7 +87,7 @@ tests. The tests and the development data sets in the list below are those of th
 
 - **The moves for the SVI model in more cases.** `refine` for an `SVIDPGPLVM` needs the Gaussian likelihood and
   fixed samples, and its test showed no gain on real data
-  ([results](training-methods.md#results-for-the-moves-of-the-svidpgplvm)). These parts stay open:
+  ([results](training-methods.md#restarts-and-moves-for-the-svidpgplvm)). These parts stay open:
   - Other likelihoods. The moves use the bound of each observed dimension with q(U) at its optimum. This bound has a
     closed form only for the Gaussian likelihood. For each other likelihood, Newton steps can give it, as in
     `inducing="after-adam"`, at a higher cost.
@@ -112,13 +112,13 @@ tests. The tests and the development data sets in the list below are those of th
   dimension. A first try of this measure in the move `"split"`, on 3 data sets with a linear mean in the mapping, was
   not better.
 - **The two ways to use the optimum of q(U).** `inducing="after-adam"` (the default) and `"optimal"` gave the same
-  objective in the mean ([results](training-methods.md#the-second-test-the-default-of-fit)), but `"optimal"` had better
+  objective in the mean ([results](training-methods.md#the-optimum-of-qu)), but `"optimal"` had better
   groups in that test. In the test before it, the order of the groups was the opposite. These parts stay open:
   - A test with the groups as the score, which was not a part of the rule of the two tests.
   - A method that starts one half of the restarts with each option. The two options stop in different local optima.
   - The predictions on test data. The two tests measured only the objective.
 - **Newton steps for other likelihoods.** For counts and binary values, one run with the optimum of q(U) needs 1.4 to
-  1.7 times the CPU time of a run with gradient steps. A rule for the number of Newton steps can make this better. For
+  1.5 times the CPU time of a run with gradient steps. A rule for the number of Newton steps can make this better. For
   binary values, the optimum gave no lower objective.
 - **The objective and the true groups.** A lower objective does not always come with better groups. In the tests of
   the moves, the methods with a lower objective also had better groups in the mean. But on one data set with four
@@ -151,8 +151,8 @@ The package has constant and linear mean functions, for the time prior and for t
 
 ## Long sequences
 
-A `GPPrior` costs `O(Q N³)` for each evaluation, and it does not work with mini-batches. Two methods can remove this
-limit:
+A `GPPrior` costs `O(Q N³)` for each evaluation, for `N` rows in the longest sequence. Mini-batches do not reduce this
+cost. Two methods can remove this limit:
 
 - A time prior with inducing points.
 - For a Markov kernel, for example a Matérn kernel on the time, a Kalman filter with a cost of `O(N)`.

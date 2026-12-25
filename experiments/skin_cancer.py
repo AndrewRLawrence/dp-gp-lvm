@@ -51,7 +51,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--labels", type=int, nargs="+", default=[0, 1], help="The condition labels of one run.")
     p.add_argument("--conditions", type=int, default=2, help="The number of conditions for --all.")
     p.add_argument("--all", action="store_true", help="Run every combination of --conditions labels.")
-    p.add_argument("--num-samples", type=int, default=100, help="The maximum number of rows.")
+    p.add_argument(
+        "--num-samples", type=int, default=None, help="The maximum number of rows. If not set, the legacy number."
+    )
     p.add_argument("--models", nargs="+", default=["bgplvm", "mrd", "dp_gp_lvm"], help="The models to train.")
     args = p.parse_args(argv)
     run = settings(args)
@@ -59,7 +61,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     label_sets = skin_cancer_label_sets(args.conditions) if args.all else [tuple(sorted(args.labels))]
     for labels in label_sets:
         images = skin_cancer_conditions(labels, args.num_samples)
-        (y,) = scale_data(run, images[: args.num_samples])
+        (y,) = scale_data(run, images)
         name = "_".join(str(label) for label in labels)
         print(f"Skin cancer MNIST, conditions {labels}: N={y.shape[0]}, D={y.shape[1]}.")
         available = builders(y, run)

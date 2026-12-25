@@ -86,7 +86,7 @@ def fit(
     matrix for each observed dimension. Gradient steps change them slowly. For given values of all other parameters
     and fixed samples, the best q(U) has a closed form for a Gaussian likelihood, and some Newton steps find it for
     each other likelihood (:meth:`~dp_gp_lvm.svi.SVIModel.optimise_inducing_distribution`). The training can use the
-    objective at this optimum. ``docs/svi-bound.md`` gives the results of a test.
+    objective at this optimum. ``docs/training-methods.md`` gives the results of a test.
 
     Parameters
     ----------
