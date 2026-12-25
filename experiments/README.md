@@ -197,3 +197,55 @@ is better. The difference has its standard error.
 
 [docs/mean-functions.md](../docs/mean-functions.md#forecast-of-a-walk) gives the results with a linear mean in the time
 prior.
+
+### Three time priors
+
+These results compare three priors on the time, for the same models and data:
+
+- **One kernel**: all latent dimensions share one RBF kernel (`--time-kernel rbf`).
+- **A sum**: all latent dimensions share one sum of two RBF kernels, for slow and fast changes
+  (`--time-kernel rbf+rbf`).
+- **Separate kernels**: each latent dimension has its own RBF kernel (`--time-kernel rbf --separate-time-kernels`).
+
+One shared kernel stays the default of `GPPrior`. On the real walks, the separate kernels gave a lower objective, but
+most predictions were worse.
+
+**The walks.** The table has the 12 walks of the [section above](#interpolation-and-forecast-of-a-walk), with the same
+settings. This command gives one of the runs:
+
+```bash
+uv run python -m experiments.cmu_dynamics --frame-step 3 --horizon 16 --model-seed 11 \
+  --time-kernel rbf --separate-time-kernels
+```
+
+Each value is the mean of the walks. The number in parentheses is the number of walks on which the prior is better than
+one kernel. The difference is that of the separate kernels and one kernel, with its standard error. The last column has
+the number of walks on which each of the three priors is the best one.
+
+| Model | Score | One kernel | A sum | Separate kernels | Difference | Best prior |
+|---|---|---:|---:|---:|---:|---:|
+| Bayesian GP-LVM | Objective | 3305 | 3261 (10) | 2699 (12) | −606 ± 82 | 0 / 0 / 12 |
+| Bayesian GP-LVM | Gap, error | 0.475 | 0.507 (5) | 0.695 (1) | +0.221 ± 0.042 | 7 / 4 / 1 |
+| Bayesian GP-LVM | Gap, log density | −0.71 | −0.75 (4) | −0.92 (3) | −0.20 ± 0.08 | 6 / 3 / 3 |
+| Bayesian GP-LVM | Last frames, error | 1.162 | 1.230 (5) | 1.284 (3) | +0.122 ± 0.042 | 6 / 3 / 3 |
+| Bayesian GP-LVM | Last frames, log density | −1.76 | −1.98 (5) | −1.84 (6) | −0.08 ± 0.08 | 4 / 4 / 4 |
+| Bayesian GP-LVM | Last frames, error of the columns with a trend | 1.353 | 1.367 (6) | 1.051 (11) | −0.302 ± 0.077 | 1 / 1 / 10 |
+| DP-GP-LVM | Objective | −112 | −117 (7) | −315 (12) | −202 ± 28 | 0 / 0 / 12 |
+| DP-GP-LVM | Gap, error | 0.423 | 0.428 (4) | 0.447 (2) | +0.024 ± 0.009 | 6 / 4 / 2 |
+| DP-GP-LVM | Gap, log density | −0.16 | −0.17 (4) | −0.40 (3) | −0.24 ± 0.12 | 6 / 3 / 3 |
+| DP-GP-LVM | Last frames, error | 1.065 | 1.060 (8) | 1.148 (3) | +0.083 ± 0.033 | 3 / 7 / 2 |
+| DP-GP-LVM | Last frames, log density | −1.52 | −1.61 (6) | −1.65 (5) | −0.13 ± 0.10 | 5 / 3 / 4 |
+| DP-GP-LVM | Last frames, error of the columns with a trend | 1.118 | 1.077 (7) | 0.849 (10) | −0.269 ± 0.075 | 1 / 1 / 10 |
+
+- The objective of the separate kernels is lower on each walk, for the two models. But the errors in the gap and in the
+  last frames are higher on most walks. Thus, a lower objective does not show better predictions here.
+- The forecast of the columns with a trend, for example the forward position, is the exception. There, the separate
+  kernels are the best prior on 10 of the 12 walks for each model.
+- The sum of two kernels gives no clear gain on these data.
+- The learned length scales of the Bayesian GP-LVM on five walks (1, 3, 5, 7, and 10) show a cause of the larger error
+  in the gap. With the separate kernels, one latent dimension has a length scale of only 1.1 to 1.7 rows on four of
+  these walks. Such a dimension cannot fill a gap of 8 rows, and the error increased by 0.19 to 0.42. On walk 10, the
+  shortest length scale is 2.9 rows, and the error increased by only 0.03. The shared kernel has a length scale of 4 to
+  28 rows on the five walks.
+- The means for one kernel are not exactly those of the section above, because rounding errors change the end of the
+  training. All walks are from one person, and each model has one run for each walk and each prior.

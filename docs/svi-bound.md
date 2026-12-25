@@ -190,6 +190,8 @@ factorisation. The option has these properties:
   `(Q, 1)`, for example `initial={"ard_weights": ...}`.
 - With equal hyperparameters, the result is that of the shared kernel. The code is the same for the two cases: a shared
   kernel is a batch with one kernel.
+- It is not the default. On real walks, the objective was lower, but most predictions were worse
+  ([results](../experiments/README.md#three-time-priors)).
 
 **The variational distribution** has a full covariance for each latent dimension, but only `2 N Q` free parameters
 (Opper and Archambeau, 2009). Each latent point has one pseudo-observation `x̃_nq` with the noise variance `r_nq`, and

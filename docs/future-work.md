@@ -38,8 +38,8 @@ A new kernel on the latent space must have these properties:
 - **An inference method.** The collapsed bound needs the psi statistics of the kernel in closed form. All other kernels
   need the SVI models.
 
-A kernel of the time prior (`GPPrior`) has only one set of hyperparameters and does not need ARD weights. Thus, the
-time prior is the easier place to try a new kernel.
+A kernel of the time prior (`GPPrior`) has one set of hyperparameters, or one for each latent dimension, and does not
+need ARD weights. Thus, the time prior is the easier place to try a new kernel.
 
 ## Non-stationary kernels
 
@@ -83,40 +83,16 @@ expectation. It needs a `q(U)` for each pair of an observed dimension and a comp
 
 ## One time kernel for each latent dimension
 
-All latent dimensions share the kernel of a `GPPrior`, as in Damianou et al. (2016) and in the paper (supplemental
-eq. 49). If the groups of observed dimensions change at different speeds, one length scale is not correct for all of
-them.
+With `num_latent_dims`, a `GPPrior` has one kernel for each latent dimension
+([description](svi-bound.md#the-gp-prior-on-the-latent-space)). On real walks, the objective was lower, but most
+predictions were worse ([results](../experiments/README.md#three-time-priors)). Thus, one shared kernel is the default.
+These topics are open:
 
-A prototype gave each latent dimension its own RBF kernel. The test used `MRD` with the true groups and six synthetic
-data sets with four groups. The length scales of the latent dimensions of the groups were 1.5, 3, 8, and 20 rows. The
-dimension that all groups share had a length scale of 5 rows. The models predicted two gaps of 3 rows and the last 3
-rows of each of the 4 sequences. The values are the means of the data sets, and a lower value is better:
-
-| Kernel of the time prior | Objective | Error in the gaps | Error in the last rows |
-|---|---:|---:|---:|
-| One RBF kernel | 1515 | 0.46 | 0.64 |
-| One sum of two RBF kernels | 1292 | 0.39 | 0.57 |
-| One RBF kernel for each latent dimension (prototype) | 953 | 0.39 | 0.52 |
-
-- The prototype was better than one RBF kernel on each data set, for each of the three values.
-- With `DPGPLVM` on four of these data sets, the objective was also lower on each one (mean 1352, not 1755). The two
-  errors were lower on three of the four.
-- The five length scales were near to the true values on each data set. For the true values 1.5, 3, 5, 8, and 20, they
-  were 1.3 to 1.9, 3.2 to 4.0, 4.7 to 5.3, 7 to 12, and 25 to 35.
-- The model had two latent dimensions more than necessary. Their length scales became very long, so these dimensions
-  were constant.
-- With the same length scale for all latent dimensions (four data sets), the errors were equal.
-- The order of the cost does not change, because each latent dimension already has its own Cholesky factorisation.
-
-Until the package has this option, use a sum of two kernels with different initial length scales for such data.
-
-Questions to answer first:
-
-- The prior does not know the number of latent dimensions, because the user makes it before the model. Does the user
-  give it, or does the model?
-- Is one kernel for each latent dimension the new default? A model with a `GPPrior` from an earlier version then needs a
-  rule for its saved parameters.
-- Does each latent dimension also have its own prior variances of the mean function, and its own period?
+- **A prior on the length scales.** With separate kernels, a latent dimension can learn a length scale of only one or
+  two rows. It then explains fast changes of the training data, but it cannot fill a gap. A hyperprior that keeps the
+  length scales near to each other, or a lower limit, is an idea to test.
+- **A rule that selects the prior.** The objective preferred the separate kernels on each walk. Thus, it cannot show
+  which prior gives the better predictions. An error on training rows that the model does not see is a candidate.
 
 ## Better optima for the DP groups
 
