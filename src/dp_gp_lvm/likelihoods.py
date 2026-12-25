@@ -36,6 +36,12 @@ __all__ = [
 #: The default number of points of the Gauss-Hermite quadrature.
 GAUSS_HERMITE_POINTS = 20
 
+#: The number of points of the trapezoid rule for the predictive density of the Student-t likelihood.
+TRAPEZOID_POINTS = 64
+
+#: The number of Newton steps to the mode for the predictive density of the Poisson likelihood.
+MODE_STEPS = 30
+
 #: The smallest variance of a function value in the quadrature. The square root of zero has an infinite gradient.
 MIN_VARIANCE = 1.0e-12
 
@@ -291,6 +297,30 @@ class StudentTLikelihood(Likelihood):
         nu = self.degrees_of_freedom
         return hyperparameters["scale"] ** 2 * (nu / (nu - 2.0)) + torch.zeros_like(f)
 
+    @override
+    def _predictive_log_prob(
+        self, y: torch.Tensor, f_mean: torch.Tensor, f_variance: torch.Tensor, hyperparameters: Hyperparameters
+    ) -> torch.Tensor:
+        """Return the log density of the sum of a normal and a Student-t variable.
+
+        The Student-t distribution is a mixture of normal distributions with the variances ``s² / g``, where ``g`` has
+        a gamma distribution with the shape and the rate ``ν / 2``. The trapezoid rule for ``log g`` is accurate for
+        each ``s``. A quadrature of q(f) is not accurate if the noise is much narrower than q(f).
+        """
+        shape, scale_squared = 0.5 * self.degrees_of_freedom, hyperparameters["scale"] ** 2
+        squares = (y - f_mean) ** 2
+        # Outside of these limits, the density of log g is less than exp(-20) times its maximum.
+        ratio = 20.0 / shape
+        high = min(math.sqrt(2.0 * ratio), math.log(2.0 + 2.0 * ratio))
+        low = torch.log(scale_squared / (squares + scale_squared)) - ratio - min(math.sqrt(2.0 * ratio), 1.0)
+        step = (high - low) / (TRAPEZOID_POINTS - 1)
+        index = torch.arange(TRAPEZOID_POINTS, dtype=low.dtype, device=low.device)
+        log_g = low.unsqueeze(-1) + step.unsqueeze(-1) * index
+        log_gamma = shape * (math.log(shape) + log_g - torch.exp(log_g)) - math.lgamma(shape)
+        variance = f_variance.unsqueeze(-1) + scale_squared.unsqueeze(-1) * torch.exp(-log_g)
+        log_normal = -0.5 * (LOG_2PI + torch.log(variance) + squares.unsqueeze(-1) / variance)
+        return torch.logsumexp(log_gamma + log_normal, dim=-1) + torch.log(step)
+
 
 class LaplaceLikelihood(Likelihood):
     r"""Laplace noise: :math:`p(y \mid f) = \exp(-|y - f| / b) / (2 b)`.
@@ -442,6 +472,30 @@ class PoissonLikelihood(Likelihood):
         mean = torch.exp(f_mean + 0.5 * f_variance)
         return mean, mean + torch.expm1(f_variance) * mean**2
 
+    @override
+    def _predictive_log_prob(
+        self, y: torch.Tensor, f_mean: torch.Tensor, f_variance: torch.Tensor, hyperparameters: Hyperparameters
+    ) -> torch.Tensor:
+        """Return the log predictive density from a quadrature around the mode of ``p(y | f) q(f)``.
+
+        A quadrature of q(f) is not accurate for large counts: ``p(y | f)`` is then much narrower than q(f). Newton's
+        method finds the mode. It starts on the right of the mode, where the steps cannot go too far.
+        """
+        prior_precision = torch.reciprocal(f_variance.clamp_min(MIN_VARIANCE))
+        mode = torch.maximum(f_mean, torch.log(y.clamp_min(torch.finfo(y.dtype).tiny)))
+        for _ in range(MODE_STEPS):
+            rate = torch.exp(mode)
+            mode = mode + (y - rate - prior_precision * (mode - f_mean)) / (rate + prior_precision)
+        precision = torch.exp(mode) + prior_precision
+        f, weights = self._points(mode, torch.reciprocal(precision))
+        # The ratio of q(f) to the normal distribution of the quadrature.
+        log_ratio = 0.5 * (torch.log(prior_precision / precision).unsqueeze(-1)) + 0.5 * (
+            precision.unsqueeze(-1) * (f - mode.unsqueeze(-1)) ** 2
+            - prior_precision.unsqueeze(-1) * (f - f_mean.unsqueeze(-1)) ** 2
+        )
+        log_density = self.log_prob(y.unsqueeze(-1), f, hyperparameters)
+        return torch.logsumexp(log_density + log_ratio + torch.log(weights), dim=-1)
+
 
 class BetaLikelihood(Likelihood):
     r"""Data in the unit interval with a logit link: :math:`y \sim \mathrm{Beta}(\mu s, (1 - \mu) s)`.
@@ -455,6 +509,10 @@ class BetaLikelihood(Likelihood):
     If the data has such values, move all values into the open interval first, for example with
     ``(y * (n - 1) + 0.5) / n`` for ``n`` rows (Smithson and Verkuilen, 2006). A model gives a warning if the
     training data has a value of exactly 0 or 1.
+
+    The predictive density uses a quadrature of q(f). It is not accurate if the beta distribution is much narrower than
+    q(f): with a concentration of 1000 and a standard deviation of 1 of q(f), the error is several nats. Then use more
+    quadrature points.
     """
 
     fill_value = 0.5

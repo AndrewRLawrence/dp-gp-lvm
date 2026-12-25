@@ -34,6 +34,7 @@ TOP_LEVEL = {
     ],
     "priors on the latent space": ["GPPrior", "StandardNormalPrior"],
     "mean functions": ["ConstantMean", "LinearMean"],
+    "interface in the style of scikit-learn": ["Estimator"],
     "results": [
         "LatentPrediction",
         "MissingDataPrediction",

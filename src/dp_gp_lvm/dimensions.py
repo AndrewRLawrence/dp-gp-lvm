@@ -65,9 +65,10 @@ def used_latent_dims(
             weights = torch.cat(weights)
         elif isinstance(model, DPGPLVM) and model.expectation == "mixture":
             weights = model.assignments @ weights  # Ignore the DP components that have no observed dimensions.
-        variance = model.latent_mean.var(dim=0, correction=0)
+        posterior = model._posterior()
+        variance = posterior.mean.var(dim=0, correction=0)
         relevance = as_numpy(weights.max(dim=0).values * variance)
-        determined = as_numpy(variance / (variance + model.latent_variance.mean(dim=0)))
+        determined = as_numpy(variance / (variance + posterior.variance.mean(dim=0)))
     order = np.argsort(-relevance, kind="stable")
     used = (relevance > threshold * relevance.max()) & (determined > MIN_DETERMINED)
     return order[used[order]]

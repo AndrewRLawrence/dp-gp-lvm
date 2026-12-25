@@ -594,9 +594,7 @@ class GPPrior(LatentPrior):
         prediction from the training points of that sequence. A sequence that is not in the training data has no
         such prediction: with zeros, all its points start at the prior mean. Thus, the points of such a sequence
         start at ``(K_** + Λ⁻¹)⁻¹ mean`` with the initial ``Λ``, as the training points do in
-        :meth:`initial_free_mean`. Their marginal means are then a smooth version of ``mean``. In 24 tests with one
-        CMU walk as the training data and a different walk as the test sequence, this start gave a lower error of
-        the predicted dimensions in 14 tests after 1000 steps, and no clear change in the other 10 tests.
+        :meth:`initial_free_mean`. Their marginal means are then a smooth version of ``mean``.
         """
         free_mean = torch.zeros_like(mean)
         if test_inputs is None:

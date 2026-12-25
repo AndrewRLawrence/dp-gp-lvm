@@ -37,6 +37,7 @@ from dp_gp_lvm.refinement import (
     GROUP_LOGIT,
     MoveName,
     RefinableModel,
+    _bounds,
     _DimensionBounds,
     _groups,
     _propose,
@@ -168,7 +169,7 @@ class TestDimensionBounds:
     ) -> None:
         model = DPGPLVM(y, Q, M, T, mask_size=mask_size, mean_function=mean, seed=0)
         randomise(model, rng)
-        bounds = _DimensionBounds(model)
+        bounds = _bounds(model)
         with torch.no_grad():
             phi = model.assignments
             values = [phi @ atoms for atoms in model._hyperparameters()]
@@ -185,12 +186,12 @@ class TestDimensionBounds:
         model = DPGPLVM(y, Q, M, T, expectation="mixture", mean_function=mean, seed=0)
         randomise(model, rng)
         with torch.no_grad():
-            matrix = _DimensionBounds(model).matrix(model._hyperparameters())
+            matrix = _bounds(model).matrix(model._hyperparameters())
             expected = model.free_energy()
             torch.testing.assert_close((model.assignments.T * matrix).sum(), expected, rtol=1e-10, atol=1e-8)
 
     def test_local_fit_increases_the_bound_plus_the_prior(self, trained: DPGPLVM) -> None:
-        bounds = _DimensionBounds(trained)
+        bounds = _bounds(trained)
         dims = torch.arange(D)
         with torch.no_grad():
             phi = trained.assignments

@@ -106,13 +106,9 @@ def test_zero_ard_weight_removes_the_input_dimension(
     )
 
 
-@pytest.mark.parametrize(("family", "name", "extra"), FAMILIES, ids=IDS)
-def test_a_common_offset_does_not_change_a_stationary_kernel(
-    family: type[ElementaryKernel], name: str, extra: str | None
-) -> None:
+@pytest.mark.parametrize("family", [family for family, *_ in FAMILIES if family is not ARDLinearKernel])
+def test_a_common_offset_does_not_change_a_stationary_kernel(family: type[ElementaryKernel]) -> None:
     """The inputs are 20 times, one minute apart. The offset is a Unix time in seconds, so it is much larger."""
-    if family is ARDLinearKernel:
-        pytest.skip("The linear kernel is not stationary.")
     values = {
         name: torch.ones((1, *shape), dtype=torch.float64) for name, shape in family.hyperparameter_shapes(1).items()
     }

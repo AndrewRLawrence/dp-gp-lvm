@@ -34,7 +34,7 @@ import torch
 
 from dp_gp_lvm._numerics import LOG_2PI, solve_lower, transpose
 from dp_gp_lvm.likelihoods import GaussianLikelihood, Likelihood
-from dp_gp_lvm.svi._bound import function_moments
+from dp_gp_lvm.svi._bound import function_moments, whitened_kl
 
 #: The maximum number of Newton steps for a likelihood that is not Gaussian.
 MAX_NEWTON_STEPS = 20
@@ -109,12 +109,6 @@ class _Bound:
             gradient_mean, gradient_variance = torch.autograd.grad(expected.sum(), (f_mean, f_variance))
         return expected.detach(), gradient_mean, gradient_variance
 
-    @staticmethod
-    def kl(mean: torch.Tensor, tril: torch.Tensor) -> torch.Tensor:
-        """Return ``KL(N(m_d, S_d) || N(0, I))`` of each observed dimension, with the shape ``(D,)``."""
-        log_det = 2.0 * torch.log(torch.diagonal(tril, dim1=-2, dim2=-1)).sum(dim=-1)
-        return 0.5 * ((tril**2).sum(dim=(-2, -1)) + (mean**2).sum(dim=-1) - mean.shape[-1] - log_det)
-
     def natural(
         self, f_mean: torch.Tensor, gradient_mean: torch.Tensor, gradient_variance: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -187,7 +181,7 @@ def optimal_inducing_distribution(
             return _from_natural(*bound.natural(f_mean, gradient_mean, gradient_variance))
         f_mean, f_variance = function_moments(bound.features, bound.residual, mean, tril)
         expected, gradient_mean, gradient_variance = bound.data_terms(f_mean, f_variance)
-        value = expected - bound.kl(mean, tril)
+        value = expected - whitened_kl(mean, tril)
         for _ in range(MAX_NEWTON_STEPS):
             precision, linear = bound.natural(f_mean, gradient_mean, gradient_variance)
             old_precision = torch.cholesky_inverse(tril)
@@ -201,7 +195,7 @@ def optimal_inducing_distribution(
                 )
                 f_mean, f_variance = function_moments(bound.features, bound.residual, trial_mean, trial_tril)
                 expected, gradient_mean, gradient_variance = bound.data_terms(f_mean, f_variance)
-                trial_value = expected - bound.kl(trial_mean, trial_tril)
+                trial_value = expected - whitened_kl(trial_mean, trial_tril)
                 better = (trial_value >= value - ROUNDING * value.abs().clamp_min(1.0)) & ~accepted
                 new_mean = torch.where(better.unsqueeze(-1), trial_mean, new_mean)
                 new_tril = torch.where(better.reshape(-1, 1, 1), trial_tril, new_tril)

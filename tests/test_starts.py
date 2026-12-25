@@ -11,7 +11,7 @@ from test_refinement import TRUE_GROUPS, D, M, N, Q, same_partition, two_clear_g
 from dp_gp_lvm import DPGPLVM, BayesianGPLVM, GPPrior, LinearMean, cluster_start, fit
 from dp_gp_lvm import starts as module
 from dp_gp_lvm._numerics import inverse_positive, positive
-from dp_gp_lvm.refinement import _DimensionBounds, _groups
+from dp_gp_lvm.refinement import _groups
 from dp_gp_lvm.starts import START_LOGIT, START_LOGIT_SCALE, _separate_objective
 
 T = 4
@@ -36,7 +36,7 @@ def test_first_part_has_the_objective_of_a_model_with_one_group_for_each_dimensi
         for name in ("x_mean", "x_covar_raw", "x_u"):
             getattr(model, name).copy_(getattr(twin, name))
         raw = [value.detach().clone() for value in twin._raw_hyperparameters()]
-        result = _separate_objective(model, _DimensionBounds(model, held=False), raw)
+        result = _separate_objective(model, raw)
     torch.testing.assert_close(result, expected, rtol=1e-10, atol=1e-8)
 
 

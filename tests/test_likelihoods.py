@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import torch
-from scipy import integrate, stats
+from scipy import integrate, special, stats
 
 from dp_gp_lvm import (
     BernoulliLikelihood,
@@ -20,11 +20,11 @@ from dp_gp_lvm._numerics import gauss_hermite
 from dp_gp_lvm.likelihoods import UNIT_INTERVAL_MARGIN, Likelihood
 
 
-def t(x: float | np.ndarray) -> torch.Tensor:
+def t(x: float | list[list[float]] | np.ndarray) -> torch.Tensor:
     return torch.as_tensor(x, dtype=torch.float64)
 
 
-def scipy_log_prob(name: str, y: float, f: float, value: float) -> float:
+def scipy_log_prob(name: str, y: float, f: float | np.ndarray, value: float) -> float:
     """The log density of one observed value from scipy. ``value`` is the hyperparameter."""
     probability = 1.0 / (1.0 + np.exp(-f))
     if name == "gaussian":
@@ -179,6 +179,27 @@ def test_predictive_moments_and_density_match_numerical_integration(
         np.testing.assert_allclose(float(variance[index]), second - first**2, rtol=1e-5)
         probability = integral(lambda f, y=y: np.exp(scipy_log_prob(name, y, f, VALUE)), f_mean, f_variance, kink=y)
         np.testing.assert_allclose(float(density[index]), np.log(probability), rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize("deviation", [0.01, 0.3, 3.0])
+@pytest.mark.parametrize(
+    ("name", "likelihood", "y", "f_mean", "value"),
+    [
+        *[("student_t", StudentTLikelihood(4.0), y, 0.0, scale) for y in (0.0, 0.4, 40.0) for scale in (0.01, 0.2)],
+        *[("poisson", PoissonLikelihood(), y, np.log(y + 1.0) + 0.5, 1.0) for y in (0.0, 3.0, 1.0e3, 1.0e6)],
+    ],
+)
+def test_predictive_density_is_accurate_if_the_noise_is_much_narrower_than_q_f(
+    name: str, likelihood: Likelihood, y: float, f_mean: float, value: float, deviation: float
+) -> None:
+    peak, width = (y, value) if name == "student_t" else (np.log(y + 0.5), 1.0 / np.sqrt(y + 1.0))
+    centers, widths = (f_mean, peak, 0.5 * (f_mean + peak)), (30.0 * deviation, 30.0 * width, abs(f_mean - peak))
+    f = np.unique([np.linspace(c - w, c + w, 20001) for c, w in zip(centers, widths, strict=True)])
+    log_density = scipy_log_prob(name, y, f, value) + stats.norm.logpdf(f, f_mean, deviation)
+    expected = special.logsumexp(log_density + np.log(np.gradient(f)))
+    hyperparameters = {"scale": t([[value]])} if name == "student_t" else {}
+    actual = likelihood.predictive_log_prob(t([[y]]), t([[f_mean]]), t([[deviation**2]]), hyperparameters)
+    assert float(actual) == pytest.approx(expected, rel=1e-4, abs=1e-3)
 
 
 @pytest.mark.parametrize(("likelihood", "name", "parameter", "ys"), CASES, ids=IDS)

@@ -141,11 +141,10 @@ def joined_features(views: list[ViewFeatures]) -> tuple[torch.Tensor, torch.Tens
 
 
 def whitened_kl(u_mean: torch.Tensor, u_tril: torch.Tensor) -> torch.Tensor:
-    """Return the sum of ``KL(N(m_d, S_d) || N(0, I))`` over the observed dimensions, as a scalar.
+    """Return ``KL(N(m_d, S_d) || N(0, I))`` of each observed dimension, with the shape ``(D,)``.
 
     This is the KL divergence from q(U) to the GP prior p(U), because the whitening does not change it. ``u_mean``
     has the shape ``(D, M)``. ``u_tril`` has the Cholesky factors of ``S_d``, with the shape ``(D, M, M)``.
     """
-    num_dims, num_inducing = u_mean.shape
-    log_det = 2.0 * torch.log(torch.diagonal(u_tril, dim1=-2, dim2=-1)).sum()
-    return 0.5 * ((u_tril**2).sum() + (u_mean**2).sum() - num_dims * num_inducing - log_det)
+    log_det = 2.0 * torch.log(torch.diagonal(u_tril, dim1=-2, dim2=-1)).sum(dim=-1)
+    return 0.5 * ((u_tril**2).sum(dim=(-2, -1)) + (u_mean**2).sum(dim=-1) - u_mean.shape[-1] - log_det)

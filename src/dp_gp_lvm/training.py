@@ -15,14 +15,7 @@ from dp_gp_lvm.optim import ADAM_FRACTION, OptimiserName, _adam_steps, _lbfgs_st
 from dp_gp_lvm.prediction import frozen
 from dp_gp_lvm.svi import SVIModel
 
-#: How :func:`fit` trains q(U) of an SVI model.
-#:
-#: - ``"after-adam"``: the Adam steps change q(U) as they change each other parameter. Then, each evaluation of the
-#:   objective in the L-BFGS steps first sets q(U) to its optimum for the present values of the other parameters, and
-#:   L-BFGS changes only the other parameters. This is the default for fixed samples and ``"adam-lbfgs"``.
-#: - ``"gradient"``: the optimiser changes q(U) as it changes each other parameter. This is the default in all other
-#:   cases.
-#: - ``"optimal"``: each evaluation of the objective first sets q(U) to its optimum, from the first step.
+#: How :func:`fit` trains q(U) of an SVI model. See the parameter ``inducing`` of that function.
 type InducingName = Literal["optimal", "after-adam", "gradient"]
 
 
@@ -92,13 +85,8 @@ def fit(
     An SVI model has the distribution q(U) of the inducing variables as parameters: a mean vector and a covariance
     matrix for each observed dimension. Gradient steps change them slowly. For given values of all other parameters
     and fixed samples, the best q(U) has a closed form for a Gaussian likelihood, and some Newton steps find it for
-    each other likelihood (:meth:`~dp_gp_lvm.svi.SVIModel.optimise_inducing_distribution`). An evaluation of the
-    objective can use this q(U). The gradient of the other parameters stays correct, because the objective has a
-    zero gradient with respect to q(U) there. With ``inducing="after-adam"``, the L-BFGS steps use it. The Adam
-    steps do not: they change q(U) by its gradient. This is the default for a model with fixed samples. With
-    ``inducing="optimal"``, each evaluation uses it, from the first step. In a test at equal computation time with 80
-    data sets, different kernels, likelihoods, and model sizes, the two options gave a lower objective than gradient
-    steps in the mean. The test did not show a difference between the two. ``docs/svi-bound.md`` gives the results.
+    each other likelihood (:meth:`~dp_gp_lvm.svi.SVIModel.optimise_inducing_distribution`). The training can use the
+    objective at this optimum. ``docs/svi-bound.md`` gives the results of a test.
 
     Parameters
     ----------
@@ -115,14 +103,13 @@ def fit(
         The number of steps at the start that do not change the Dirichlet process. ``iterations`` includes these
         steps. A model without a Dirichlet process does not have a warm-up.
     inducing : {"optimal", "after-adam", "gradient"}, optional
-        How to train q(U) of an SVI model. ``"gradient"`` lets the optimiser change q(U) as it changes each other
-        parameter. ``"after-adam"`` does the same in the Adam steps. In the L-BFGS steps, it sets q(U) to its optimum
-        before each evaluation of the objective, and L-BFGS changes only the other parameters. ``"optimal"`` sets
-        q(U) to its optimum before each evaluation, from the first step. The default is ``"after-adam"`` if the model
-        has fixed samples, the optimiser is ``"adam-lbfgs"``, and q(U) and at least one other parameter track
-        gradients. If not, the default is ``"gradient"``. If you set ``"after-adam"`` or ``"optimal"``, the training
-        also changes a q(U) that does not track gradients. For a likelihood that is not Gaussian, the Newton steps
-        make one evaluation 2 to 4 times as expensive.
+        How to train q(U) of an SVI model. With ``"gradient"``, the optimiser changes q(U) as it changes each other
+        parameter. With ``"after-adam"``, the Adam steps do the same, but the L-BFGS steps minimise the objective at
+        the optimum of q(U). With ``"optimal"``, all steps do that. The default is ``"after-adam"`` if the model has
+        fixed samples, the optimiser is ``"adam-lbfgs"``, and q(U) and at least one other parameter track gradients.
+        If not, the default is ``"gradient"``. If you set ``"after-adam"`` or ``"optimal"``, the training also changes
+        a q(U) that does not track gradients. For a likelihood that is not Gaussian, the Newton steps make one
+        evaluation 2 to 4 times as expensive.
     callback : callable, optional
         A function that the loop calls after each step with the step index and the objective before the step.
 

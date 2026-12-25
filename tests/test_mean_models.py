@@ -341,7 +341,7 @@ class TestCollapsedOracles:
             u_mean, u_covariance = optimal_inducing_distribution(*arguments)
             u_tril = torch.linalg.cholesky(u_covariance)
             bound = bound + gaussian_rbf_expected_log_likelihood(*arguments, u_mean, u_tril)
-            bound = bound - whitened_kl(u_mean, u_tril)
+            bound = bound - whitened_kl(u_mean, u_tril).sum()
         free_energy = collapsed.elbo() + collapsed.kl_divergence()
         if name == "dp_gp_lvm":
             free_energy = collapsed.free_energy()

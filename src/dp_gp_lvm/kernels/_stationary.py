@@ -47,8 +47,7 @@ class StationaryKernel(ElementaryKernel):
 
     @override
     def covariance_diag(self, input_0: torch.Tensor) -> torch.Tensor:
-        ones = torch.ones((1, input_0.shape[0]), dtype=input_0.dtype, device=input_0.device)
-        return self.signal_variance * ones
+        return self.signal_variance.expand(-1, input_0.shape[0])
 
 
 @dataclass(frozen=True, eq=False)

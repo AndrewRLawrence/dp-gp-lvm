@@ -80,10 +80,10 @@ class TestBoundFunctions:
         mean = t(rng.standard_normal((3, M)))
         tril = lower_triangular(t(rng.standard_normal((3, M, M))))
         prior = MultivariateNormal(torch.zeros(M, dtype=torch.float64), torch.eye(M, dtype=torch.float64))
-        expected = kl_divergence(MultivariateNormal(mean, scale_tril=tril), prior).sum()
+        expected = kl_divergence(MultivariateNormal(mean, scale_tril=tril), prior)
         torch.testing.assert_close(whitened_kl(mean, tril), expected)
         zero = whitened_kl(torch.zeros(3, M, dtype=torch.float64), t(np.eye(M)).expand(3, M, M))
-        torch.testing.assert_close(zero, torch.zeros((), dtype=torch.float64), atol=1e-12, rtol=0.0)
+        torch.testing.assert_close(zero, torch.zeros(3, dtype=torch.float64), atol=1e-12, rtol=0.0)
 
     def test_sample_points(self, rng: np.random.Generator) -> None:
         mean, variance = t(rng.standard_normal((N, Q))), t(np.exp(rng.standard_normal((N, Q))))
@@ -134,7 +134,7 @@ class TestCollapsedOracle:
         )
         u_mean, u_covariance = optimal_inducing_distribution(*arguments)
         u_tril = torch.linalg.cholesky(u_covariance)
-        bound = gaussian_rbf_expected_log_likelihood(*arguments, u_mean, u_tril) - whitened_kl(u_mean, u_tril)
+        bound = gaussian_rbf_expected_log_likelihood(*arguments, u_mean, u_tril) - whitened_kl(u_mean, u_tril).sum()
         torch.testing.assert_close(bound, collapsed.free_energy(), rtol=1e-10, atol=1e-8)
 
     def test_monte_carlo_expected_log_likelihood_matches_the_closed_form(
@@ -230,7 +230,7 @@ class TestSampling:
         model = SVIBayesianGPLVM(y, Q, M, sampling="fresh", seed=0)
         with torch.no_grad():
             torch.testing.assert_close(model.objective(), model.objective())
-            torch.testing.assert_close(whitened_kl(model.u_mean, model.u_tril), torch.zeros((), dtype=torch.float64))
+            torch.testing.assert_close(whitened_kl(model.u_mean, model.u_tril), torch.zeros(D, dtype=torch.float64))
 
     def test_fixed_samples_are_in_the_state(self, y: np.ndarray, rng: np.random.Generator) -> None:
         model = SVIBayesianGPLVM(y, Q, M, sampling="fixed", seed=0)

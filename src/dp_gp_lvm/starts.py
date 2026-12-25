@@ -105,12 +105,9 @@ def cluster_start(
         raw = [inverse_positive(phi @ value) for value in model._hyperparameters()]
     for value in raw:
         value.requires_grad_(True)
-    bounds = _DimensionBounds(model, held=False)
     held = {id(parameter) for parameter in [*atoms, *dp.parameters()]}
     others = [parameter for parameter in model.parameters() if parameter.requires_grad and id(parameter) not in held]
-    minimise(
-        lambda: _separate_objective(model, bounds, raw), [*raw, *others], iterations, learning_rate, callback=callback
-    )
+    minimise(lambda: _separate_objective(model, raw), [*raw, *others], iterations, learning_rate, callback=callback)
 
     with torch.no_grad():
         features = torch.log(_ard_weights(model, [positive(value) for value in raw]) + SPLIT_ARD_OFFSET).cpu().numpy()
@@ -125,7 +122,7 @@ def cluster_start(
     return model
 
 
-def _separate_objective(model: DPGPLVM, bounds: _DimensionBounds, raw: list[torch.Tensor]) -> torch.Tensor:
+def _separate_objective(model: DPGPLVM, raw: list[torch.Tensor]) -> torch.Tensor:
     """Return the objective of the first part of :func:`cluster_start`, as a scalar.
 
     ``raw`` has the raw hyperparameters of each of the ``B`` assignments. The result is the objective of a DP-GP-LVM
@@ -133,5 +130,7 @@ def _separate_objective(model: DPGPLVM, bounds: _DimensionBounds, raw: list[torc
     """
     values = [positive(value) for value in raw]
     per_dimension = [value.repeat_interleave(model.dp.mask_size, dim=0) for value in values]
+    posterior = model._posterior()
+    bounds = _DimensionBounds(model, posterior.mean, posterior.variance, model.x_u)
     dims = torch.arange(bounds.y.shape[1], device=bounds.y.device)
-    return model.kl_divergence() - bounds.pairs(per_dimension, dims).sum() - log_normal_prior(values)
+    return posterior.kl - bounds.pairs(per_dimension, dims).sum() - log_normal_prior(values)

@@ -49,8 +49,7 @@ class ARDRBFKernel(ElementaryKernel):
 
     @override
     def covariance_diag(self, input_0: torch.Tensor) -> torch.Tensor:
-        ones = torch.ones((1, input_0.shape[0]), dtype=input_0.dtype, device=input_0.device)
-        return self.signal_variance * ones
+        return self.signal_variance.expand(-1, input_0.shape[0])
 
     def psi_0(
         self, inducing_input: torch.Tensor, latent_mean: torch.Tensor, latent_variance: torch.Tensor

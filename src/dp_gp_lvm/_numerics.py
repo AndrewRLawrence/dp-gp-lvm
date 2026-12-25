@@ -98,12 +98,12 @@ def as_numpy(value: ArrayInput) -> np.ndarray:
 def column_scale(values: np.ndarray) -> np.ndarray:
     """Return the standard deviation of each column of ``(N, D)`` values, and one for each constant column.
 
-    The mean of equal values can have a rounding error. Thus, the standard deviation of a constant column is not
-    always exactly zero, and a comparison with zero is not sufficient to find such a column. The result is safe as a
-    divisor.
+    ``NaN`` marks a missing value. The mean of equal values can have a rounding error. Thus, the standard deviation of
+    a constant column is not always exactly zero, and a comparison with zero is not sufficient to find such a column.
+    The result is safe as a divisor.
     """
-    scale = values.std(axis=0)
-    scale[scale <= CONSTANT_TOLERANCE * np.abs(values).max(axis=0)] = 1.0
+    scale = np.nanstd(values, axis=0)
+    scale[scale <= CONSTANT_TOLERANCE * np.nanmax(np.abs(values), axis=0)] = 1.0
     return scale
 
 

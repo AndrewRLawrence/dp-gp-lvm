@@ -140,7 +140,7 @@ class TestCollapsedOracles:
         )
         u_mean, u_covariance = optimal_inducing_distribution(*arguments)
         u_tril = torch.linalg.cholesky(u_covariance)
-        bound = gaussian_rbf_expected_log_likelihood(*arguments, u_mean, u_tril) - whitened_kl(u_mean, u_tril)
+        bound = gaussian_rbf_expected_log_likelihood(*arguments, u_mean, u_tril) - whitened_kl(u_mean, u_tril).sum()
         torch.testing.assert_close(bound, collapsed.free_energy(), rtol=1e-10, atol=1e-8)
         model.set_inducing_distribution(u_mean, u_covariance)
         with torch.no_grad():
@@ -191,7 +191,7 @@ class TestDPGPLVM:
         randomise(model, rng)
         expected = (
             model._expected_log_likelihood(model.latent_mean, model.latent_variance, *model._draw())
-            - whitened_kl(model.u_mean, model.u_tril)
+            - whitened_kl(model.u_mean, model.u_tril).sum()
             - model.kl_divergence()
             + model.hyperprior_log_likelihood()
             + model.dp.elbo()

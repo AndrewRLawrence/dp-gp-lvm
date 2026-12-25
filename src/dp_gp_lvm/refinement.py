@@ -244,48 +244,40 @@ class _DimensionBounds(_Bounds):
     Parameters
     ----------
     model : DPGPLVM
-        The model.
-    held : bool, default True
-        If True, q(X) and the inducing inputs have the values of the model when the object is made. If False, they
-        are the parameters of the model at each call, so the bounds have a gradient with respect to them.
+        The model. The object uses its hyperparameters only as the start of a fit.
+    x_mean, x_variance : torch.Tensor
+        The means and the variances of q(X), each with the shape ``(N, Q)``.
+    x_u : torch.Tensor
+        The inducing inputs, with the shape ``(M, Q)``.
     """
 
     model: DPGPLVM
 
-    def __init__(self, model: DPGPLVM, *, held: bool = True) -> None:
+    def __init__(self, model: DPGPLVM, x_mean: torch.Tensor, x_variance: torch.Tensor, x_u: torch.Tensor) -> None:
         self.model = model
         self.y = model.y_train
-        self._held: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None
-        if held:
-            with torch.no_grad():
-                self._held = (model.latent_mean.clone(), model.latent_variance.clone(), model.x_u.detach().clone())
+        self.latents = x_mean, x_variance
+        self.x_u = x_u
 
-    def _latents(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Return the means and the variances of q(X), each ``(N, Q)``, and the inducing inputs ``(M, Q)``."""
-        if self._held is not None:
-            return self._held
-        return self.model.latent_mean, self.model.latent_variance, self.model.x_u
-
-    def _view(self, values: Sequence[torch.Tensor], *, paired: bool) -> tuple[View, torch.Tensor, torch.Tensor]:
-        """Return the kernels of ``B`` sets of hyperparameters, and the means and the variances of q(X)."""
+    def _view(self, values: Sequence[torch.Tensor], *, paired: bool) -> View:
+        """Return the kernels of ``B`` sets of hyperparameters."""
         kernel, noise_precision, mean_function = self.model._build(values)
-        mean, variance, x_u = self._latents()
-        return View.build(with_mean(kernel, mean_function), noise_precision, x_u, paired=paired), mean, variance
+        return View.build(with_mean(kernel, mean_function), noise_precision, self.x_u, paired=paired)
 
     @override
     def matrix(self, values: Sequence[torch.Tensor]) -> torch.Tensor:
-        view, *latents = self._view(values, paired=False)
-        return view.bounds(view.statistics(*latents, self.y))
+        view = self._view(values, paired=False)
+        return view.bounds(view.statistics(*self.latents, self.y))
 
     @override
     def pairs(self, values: Sequence[torch.Tensor], dims: torch.Tensor) -> torch.Tensor:
-        view, *latents = self._view(values, paired=True)
-        return view.bounds(view.statistics(*latents, self.y[:, dims]))[:, 0]
+        view = self._view(values, paired=True)
+        return view.bounds(view.statistics(*self.latents, self.y[:, dims]))[:, 0]
 
     @override
     def residuals(self) -> np.ndarray:
-        view, *latents = self._view(_expected(self.model), paired=True)
-        return (self.y - view.predict_mean(view.statistics(*latents, self.y), *latents)).cpu().numpy()
+        view = self._view(_expected(self.model), paired=True)
+        return (self.y - view.predict_mean(view.statistics(*self.latents, self.y), *self.latents)).cpu().numpy()
 
 
 class _SVIDimensionBounds(_Bounds):
@@ -382,7 +374,11 @@ def _ard_weights(model: RefinableModel, values: Sequence[torch.Tensor]) -> torch
 
 def _bounds(model: RefinableModel) -> _Bounds:
     """Return the lower bounds of the observed dimensions of a model, with q(X) and the inducing inputs held."""
-    return _SVIDimensionBounds(model) if isinstance(model, SVIDPGPLVM) else _DimensionBounds(model)
+    if isinstance(model, SVIDPGPLVM):
+        return _SVIDimensionBounds(model)
+    with torch.no_grad():
+        posterior = model._posterior()
+        return _DimensionBounds(model, posterior.mean.clone(), posterior.variance.clone(), model.x_u.clone())
 
 
 def _groups(model: RefinableModel) -> np.ndarray:

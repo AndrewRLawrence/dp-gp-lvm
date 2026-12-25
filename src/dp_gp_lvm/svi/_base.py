@@ -442,7 +442,7 @@ class SVIModel(LatentVariableModel):
 
     def _bound(self, expected_log_likelihood: torch.Tensor, kl: torch.Tensor) -> torch.Tensor:
         """Return the lower bound for an expected log-likelihood and the KL divergence of q(X)."""
-        return expected_log_likelihood - whitened_kl(self.u_mean, self.u_tril) - kl + self.prior_terms()
+        return expected_log_likelihood - whitened_kl(self.u_mean, self.u_tril).sum() - kl + self.prior_terms()
 
     def elbo(self) -> torch.Tensor:
         """Return an estimate of the lower bound from one draw of the samples, as a scalar.
@@ -608,7 +608,7 @@ class SVIModel(LatentVariableModel):
             joint_term = joint_term + self._evaluated_data_term(
                 y_test, latents.test_mean, latents.test_variance, seed=TEST_EVALUATION_SEED
             )
-            kl_u = whitened_kl(self.u_mean, self.u_tril)
+            kl_u = whitened_kl(self.u_mean, self.u_tril).sum()
             joint_bound = joint_term - latents.kl - kl_u
             bound = NewDataBound(joint_bound, joint_bound - (training_term - kl - kl_u))
         return LatentPrediction(latents.test_mean, latents.test_variance, bound, history)
