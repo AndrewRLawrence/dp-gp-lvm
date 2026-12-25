@@ -683,7 +683,7 @@ class SingleViewSVIModel(SVIModel):
         y_test : array_like
             The test data, with the shape ``(N*, D)``. ``NaN`` marks a missing value.
         iterations : int, default 1000
-            The maximum number of optimiser steps.
+            The maximum number of optimiser steps from each start.
         learning_rate : float, default 0.05
             The Adam learning rate.
         optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
@@ -723,7 +723,7 @@ class SingleViewSVIModel(SVIModel):
             other ``D - Do`` dimensions. Or give all dimensions with the shape ``(N*, D)`` and ``NaN`` for each
             missing value: the model predicts all ``D`` dimensions.
         iterations : int, default 1000
-            The maximum number of optimiser steps.
+            The maximum number of optimiser steps from each start.
         learning_rate : float, default 0.05
             The Adam learning rate.
         optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"

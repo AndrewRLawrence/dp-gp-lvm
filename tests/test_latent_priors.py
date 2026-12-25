@@ -532,8 +532,10 @@ class TestGPPriorWithAMeanFunction:
 
     def test_hyperparameters(self, times: np.ndarray) -> None:
         prior = GPPrior(times, mean_function=LinearMean)
+        assert [name for name, _ in GPPrior(times).named_parameters()] == ["kernel_raw.ard_weights"]
         assert [name for name, _ in prior.named_parameters()] == [
             "kernel_raw.ard_weights",
+            "kernel_raw.signal_variance",
             "mean_raw.offset_variance",
             "mean_raw.slope_variance",
         ]
@@ -867,7 +869,7 @@ def test_prediction_with_a_gp_prior_fits_the_training_points_too(name: str, y: n
     fit(model, 60, 0.05)
     before = {key: value.clone() for key, value in model.state_dict().items()}
     test_times = times[:N_TEST] + 0.1
-    latents = model._initial_test_latents(t(y), t(y[:N_TEST]), test_times)
+    (latents,) = model._initial_test_latents(t(y), t(y[:N_TEST]), test_times)
     assert latents.free_mean.shape == latents.free_variance.shape == (N + N_TEST, Q)
     torch.testing.assert_close(latents.free_mean[:N], model.x_mean)
     torch.testing.assert_close(latents.free_variance[:N], positive(model.x_covar_raw))
@@ -898,7 +900,7 @@ def test_prediction_with_a_gp_prior_fits_the_training_points_too(name: str, y: n
 
 def test_initial_test_latents_of_the_standard_prior_have_no_training_points(y: np.ndarray) -> None:
     model = BayesianGPLVM(y, Q, M, seed=0)
-    latents = model._initial_test_latents(t(y), t(y[:N_TEST]))
+    latents = model._initial_test_latents(t(y), t(y[:N_TEST]))[0]
     assert len(list(latents.parameters())) == 2
     assert latents.free_mean.shape == latents.free_variance.shape == (N_TEST, Q)
 

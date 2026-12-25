@@ -16,6 +16,7 @@ from dp_gp_lvm import (
     BayesianGPLVM,
     LatentPrediction,
     MissingDataPrediction,
+    StandardNormalPrior,
     SVIBayesianGPLVM,
     fit,
 )
@@ -124,9 +125,11 @@ def test_test_points_start_at_the_nearest_training_points(
 ) -> None:
     model = BayesianGPLVM(data[0], Q, M, seed=0)
     randomise(model, rng)
-    start = model._initial_test_latents(model.y_train, model.y_train[:3])
-    torch.testing.assert_close(start.mean, model.x_mean[:3], atol=0.05, rtol=0.0)
-    torch.testing.assert_close(start.variance, torch.full_like(start.variance, 0.01))
+    starts = model._initial_test_latents(model.y_train, model.y_train[:3])
+    assert len(starts) == 2
+    for start, variance in zip(starts, (1.0, 0.01), strict=True):
+        torch.testing.assert_close(start.mean, model.x_mean[:3], atol=0.05, rtol=0.0)
+        torch.testing.assert_close(start.variance, torch.full_like(start.variance, variance))
 
 
 @pytest.mark.parametrize("name", ["plug_in", "mixture", "MRD", "SVIDPGPLVM", "SVIMRD"])
@@ -152,9 +155,40 @@ def test_each_latent_dimension_starts_at_its_own_nearest_training_point(name: st
         copy_(atoms_raw, ard_weights_raw)
         copy_(model.dp.phi_logits, t([[50.0, 0.0]] * D_OBS + [[0.0, 50.0]] * (D - D_OBS)))
     test = np.hstack([y[[3], :D_OBS], y[[7], D_OBS:]])  # No training row is near to all columns of this row.
-    start = model._initial_test_latents(t(y), t(test))
+    start = model._initial_test_latents(t(y), t(test))[0]
     expected = torch.stack([model.x_mean[3, 0], model.x_mean[7, 1]])
     torch.testing.assert_close(start.mean[0], expected, atol=0.05, rtol=0.0)
+
+
+def test_a_fit_of_test_data_keeps_the_better_start(
+    data: tuple[np.ndarray, np.ndarray], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    y_train, y_test = data
+    model = BayesianGPLVM(y_train, Q, M, seed=0)
+    fit(model, 50)
+    fits = []
+    for variances in ((1.0,), (0.01,), (1.0, 0.01)):
+        monkeypatch.setattr(StandardNormalPrior, "initial_test_variances", variances)
+        fits.append(model.predict_new_latent_variables(y_test, iterations=5))
+    wide, narrow, both = fits
+    assert wide.history != narrow.history
+    assert both.history == max(wide, narrow, key=lambda result: float(result.bound.lower_bound)).history
+
+
+def test_a_fit_of_test_data_can_fail_from_one_start(
+    data: tuple[np.ndarray, np.ndarray], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With little noise, a Cholesky factorisation can fail. NaN in the start has the same effect here."""
+    y_train, y_test = data
+    model = BayesianGPLVM(y_train, Q, M, seed=0)
+    good = model._initial_test_latents(model.y_train, torch.as_tensor(y_test))[1]
+    bad = TestLatents(torch.full_like(good.mean, torch.nan), good.variance_raw)
+    monkeypatch.setattr(model, "_initial_test_latents", lambda *args, **kwargs: [bad, good])
+    assert np.isfinite(model.predict_new_latent_variables(y_test, iterations=5).history).all()
+    monkeypatch.setattr(model, "_initial_test_latents", lambda *args, **kwargs: [bad, bad])
+    with pytest.raises(torch.linalg.LinAlgError):
+        model.predict_new_latent_variables(y_test, iterations=5)
+    assert all(parameter.requires_grad for parameter in model.parameters())
 
 
 @pytest.mark.parametrize("family", [BayesianGPLVM, DPGPLVM])
@@ -187,7 +221,7 @@ def test_pca_start_uses_the_columns_without_missing_values(data: tuple[np.ndarra
     model = BayesianGPLVM(y_train, Q, M, seed=0)
     y = torch.as_tensor(y_test.copy())
     y[0, 1] = torch.nan
-    initial = model._initial_test_latents(model.y_train, y, use_pca=True)
+    (initial,) = model._initial_test_latents(model.y_train, y, use_pca=True)
     expected = pca_latent_init(y_test[:, [0, 2, 3, 4, 5]], Q)
     np.testing.assert_allclose(initial.mean.detach().numpy(), expected, rtol=1e-12)
     torch.testing.assert_close(initial.variance, torch.ones_like(initial.variance))

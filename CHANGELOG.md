@@ -92,10 +92,12 @@ These changes are compatible:
   data in a callback of `fit`. For the same speed in your own training loop, use the context `model.constant_data()`.
 - `BayesianGPLVM` and `MRD` allow as many inducing points as observations, as `DPGPLVM`.
 - The first values of q(X\*) have a fixed seed. Thus, a second prediction of the same model gives the same result.
-- The fit of q(X\*) to test data has a better start, so the predictions can change. For data with little noise or with
-  groups of observed dimensions, they are much more accurate. The first variances are 0.01, or 0.1 with a `GPPrior`.
-  Before, they were 1. Each latent dimension starts at its own nearest training row, with the ARD weights of the
-  dimension as the weights of the distance. Before, one training row gave the start of all latent dimensions.
+- The fit of q(X\*) to test data has better starts, so the predictions can change. For data with little noise or with
+  groups of observed dimensions, they are much more accurate. Each latent dimension starts at its own nearest training
+  row, with the ARD weights of the dimension as the weights of the distance. Before, one training row gave the start of
+  all latent dimensions. The fit has two starts, with the variances 1 and 0.01, and keeps the result with the higher
+  lower bound. With a `GPPrior`, it has one start, with the variances 0.1. Before, it had one start, with the
+  variances 1.
 - A model gives a warning if its floating point type is not float64.
 - The PCA start is faster for data with fewer observed dimensions than observations. For 5000 observations and 30
   dimensions, the time decreased from 7 s to 1 ms.

@@ -54,7 +54,7 @@ class Estimator:
         :class:`~dp_gp_lvm.DPGPLVM` and zero for all other models. For an :class:`~dp_gp_lvm.SVIDPGPLVM`, it is better
         to call :func:`~dp_gp_lvm.refine` after each restart. See docs/training-methods.md.
     test_iterations : int, default 1000
-        The maximum number of steps of a fit of new data.
+        The maximum number of steps of a fit of new data, from each of its starts.
     standardise : bool, default True
         If true, scale each column with real values to zero mean and unit variance. The estimator does not scale the
         counts, the binary values, and the proportions that a likelihood needs as they are.

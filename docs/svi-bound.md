@@ -167,9 +167,9 @@ p(X | t) = Π_q N(x_q | 0, K_t).
 The GP has a zero mean by default. [Mean functions](mean-functions.md#the-time-prior) describes the prior with a trend.
 
 All latent dimensions share one kernel on `t`. By default, its signal variance has the fixed value 1. A different value
-gives the same functions, because the ARD weights of the kernel on the latent space can scale each latent dimension. For
-a sum or a product of kernels, the model learns the signal variance of each part. The hyperparameters of the kernel on
-`t` and of the time mean have no hyperprior.
+gives the same functions, because the ARD weights of the kernel on the latent space can scale each latent dimension.
+With a mean function, and for a sum or a product of kernels, the model learns each signal variance. The hyperparameters
+of the kernel on `t` and of the time mean have no hyperprior.
 
 The variational distribution has a full covariance for each latent dimension, but only `2 N Q` free parameters
 (Opper and Archambeau, 2009). Each latent point has one pseudo-observation `x̃_nq` with the noise variance `r_nq`, and

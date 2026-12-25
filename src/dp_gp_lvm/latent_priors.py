@@ -119,13 +119,13 @@ class LatentPrior(nn.Module, ABC):
     ----------
     coupled : bool
         True if the prior couples the points. The fit of test data then changes q(X) of the training points too.
-    initial_test_variance : float
-        The first value of the free variances of the test points in a fit of test data. If the data have little noise,
-        a fit from large variances frequently stops in a worse optimum.
+    initial_test_variances : tuple of float
+        The first values of the free variances of the test points. A fit of test data starts one time from each value.
+        It keeps the result with the highest lower bound.
     """
 
     coupled: ClassVar[bool] = False
-    initial_test_variance: ClassVar[float] = 0.01
+    initial_test_variances: ClassVar[tuple[float, ...]] = (1.0, 0.01)
 
     @abstractmethod
     def check_num_points(self, num_points: int) -> None:
@@ -266,8 +266,9 @@ class GPPrior(LatentPrior):
         The names of the hyperparameters that the model does not learn. They keep their initial values. The default
         is ``("signal_variance",)`` for a kernel that has this hyperparameter. With a fixed signal variance of 1, the
         prior has a unit variance, as the standard normal prior. The ARD weights of the kernel on the latent space
-        then set the scale of each latent dimension. For a sum or a product of kernels, the default is to learn all
-        hyperparameters. Their names start with the position of the kernel, for example ``"k0_signal_variance"``.
+        then set the scale of each latent dimension. With a mean function, and for a sum or a product of kernels, the
+        default is to learn all hyperparameters, because the prior has more than one variance. The names of a sum or a
+        product start with the position of the kernel, for example ``"k0_signal_variance"``.
     dtype : torch.dtype, default torch.float64
         The floating point type of the parameters. A type other than float64 gives a warning.
     device : torch.device or str, optional
@@ -307,7 +308,7 @@ class GPPrior(LatentPrior):
     coupled: ClassVar[bool] = True
     # The free variances are the noise of the pseudo-observations. The nearest training rows of a new sequence are not
     # values of a smooth function, so with less noise, the KL divergence is very large at the start.
-    initial_test_variance: ClassVar[float] = 0.1
+    initial_test_variances: ClassVar[tuple[float, ...]] = (0.1,)
     inputs: torch.Tensor
     sequence_ids: torch.Tensor | None
 
@@ -341,7 +342,8 @@ class GPPrior(LatentPrior):
         if unknown:
             msg = f"The prior has no hyperparameters with the names {unknown}. The names are {sorted(all_shapes)}."
             raise ValueError(msg)
-        fixed = ("signal_variance",) if fixed is None else fixed
+        if fixed is None:
+            fixed = ("signal_variance",) if mean_function is None else ()
         self.kernel_raw = self._raw_parameters(shapes, "", initial, fixed)
         self.mean_raw = self._raw_parameters(mean_shapes, MEAN_PREFIX, initial, fixed)
 
