@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import torch
+from numpy.typing import ArrayLike
 
 from dp_gp_lvm import DPGPLVM, MRD, BayesianGPLVM, SVIBayesianGPLVM
 from dp_gp_lvm._bound import CollapsedKernel, inducing_cholesky, whiten
@@ -33,6 +34,23 @@ class QuadraticMean(MeanFunction):
 
     def basis(self, inputs: torch.Tensor) -> torch.Tensor:
         return torch.cat([torch.ones_like(inputs[:, :1]), inputs**2], dim=-1)
+
+
+def t(x: ArrayLike) -> torch.Tensor:
+    """Return the values as a ``float64`` tensor."""
+    return torch.as_tensor(x, dtype=torch.float64)
+
+
+def gradcheck_module(module: torch.nn.Module, *inputs: torch.Tensor, fast_mode: bool = False) -> None:
+    """Compare the gradients of the output w.r.t. the inputs and all parameters with finite differences."""
+    names = [name for name, _ in module.named_parameters()]
+    values = tuple(value.detach().clone().requires_grad_(True) for value in (*inputs, *module.parameters()))
+
+    def evaluate(*values: torch.Tensor) -> torch.Tensor | tuple[torch.Tensor, ...]:
+        parameters = dict(zip(names, values[len(inputs) :], strict=True))
+        return torch.func.functional_call(module, parameters, values[: len(inputs)])
+
+    assert torch.autograd.gradcheck(evaluate, values, fast_mode=fast_mode)
 
 
 def copy_(target: torch.nn.Parameter, source: torch.Tensor) -> None:

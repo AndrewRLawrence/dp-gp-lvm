@@ -6,6 +6,7 @@ import numpy as np
 import oracles
 import pytest
 import torch
+from helpers import gradcheck_module
 
 from dp_gp_lvm import DirichletProcess
 
@@ -53,13 +54,7 @@ def test_truncation_level_one_has_a_single_component(rng: np.random.Generator) -
 
 def test_gradients_match_finite_differences(rng: np.random.Generator) -> None:
     dp = DirichletProcess(4, 3, (2.0, 3.0), mask_size=2, rng=rng)
-    names = [name for name, _ in dp.named_parameters()]
-    values = tuple(p.detach().clone().requires_grad_(True) for p in dp.parameters())
-
-    def objective(*params: torch.Tensor) -> torch.Tensor:
-        return torch.func.functional_call(dp, dict(zip(names, params, strict=True)), ())
-
-    assert torch.autograd.gradcheck(objective, values)
+    gradcheck_module(dp)
 
 
 @pytest.mark.parametrize(

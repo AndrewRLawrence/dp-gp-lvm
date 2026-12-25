@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import torch
+from helpers import t
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from scipy import stats
@@ -17,10 +18,6 @@ from dp_gp_lvm.distributions import (
 )
 
 positive = st.floats(min_value=0.05, max_value=50.0, allow_nan=False, allow_infinity=False)
-
-
-def t(x: np.ndarray | float) -> torch.Tensor:
-    return torch.as_tensor(x, dtype=torch.float64)
 
 
 @settings(deadline=None, max_examples=50)

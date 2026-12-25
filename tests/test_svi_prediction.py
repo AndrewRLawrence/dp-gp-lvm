@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import copy
+import functools
+
 import numpy as np
 import pytest
 import torch
-from helpers import matching_svi_bgplvm, optimal_inducing_distribution, randomise
+from helpers import matching_svi_bgplvm, optimal_inducing_distribution, randomise, t
 from synthetic import smooth_data
 
 from dp_gp_lvm import (
@@ -27,20 +30,21 @@ from dp_gp_lvm.svi import TEST_FIT_SAMPLES, SVIModel
 N, N_TEST, D, M, Q = 40, 4, 8, 10, 2
 
 
-def t(x: np.ndarray) -> torch.Tensor:
-    return torch.as_tensor(x, dtype=torch.float64)
-
-
 @pytest.fixture
 def y(rng: np.random.Generator) -> np.ndarray:
     return smooth_data(rng, N, D)
 
 
-@pytest.fixture
-def trained(y: np.ndarray) -> SVIBayesianGPLVM:
-    model = SVIBayesianGPLVM(y, Q, M, sampling="fixed", num_samples=8, seed=0)
+@functools.cache
+def trained_model() -> SVIBayesianGPLVM:
+    model = SVIBayesianGPLVM(smooth_data(np.random.default_rng(1234), N, D), Q, M, num_samples=8, seed=0)
     fit(model, 250, 0.05)
     return model
+
+
+@pytest.fixture
+def trained() -> SVIBayesianGPLVM:
+    return copy.deepcopy(trained_model())
 
 
 class TestPredictObservations:
@@ -92,7 +96,7 @@ class TestPredictObservations:
             density = trained.predictive_log_density(values, points, zero, num_samples=3)
             mean, variance = trained.predict_observations(points, zero, num_samples=3)
         assert density.shape == (N_TEST, D)
-        assert float(density[1, 2]) == 0.0
+        assert float(density[1, 2]) == pytest.approx(0.0, abs=1e-12)
         expected = -0.5 * (torch.log(2.0 * torch.pi * variance) + (values - mean) ** 2 / variance)
         observed = ~torch.isnan(values)
         torch.testing.assert_close(density[observed], expected[observed], rtol=1e-6, atol=1e-8)

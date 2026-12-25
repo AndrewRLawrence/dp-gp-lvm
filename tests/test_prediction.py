@@ -9,8 +9,8 @@ from synthetic import smooth_data
 
 from dp_gp_lvm import DPGPLVM, MRD, BayesianGPLVM, LatentPrediction, MissingDataPrediction
 from dp_gp_lvm._init import pca_latent_init
-from dp_gp_lvm.optim import OptimiserName
-from dp_gp_lvm.prediction import TestLatents, frozen
+from dp_gp_lvm.optim import OptimiserName, minimise
+from dp_gp_lvm.prediction import TestLatents, frozen, optimise_test_latents
 
 N, N_TEST, D, D_OBS, M, Q, T = 20, 5, 6, 4, 5, 2, 3
 
@@ -47,6 +47,25 @@ def test_predict_missing_data(data: tuple[np.ndarray, np.ndarray], index: int, o
     for key, value in model.state_dict().items():
         torch.testing.assert_close(value, before[key])
     assert all(p.requires_grad for p in model.parameters())
+
+
+@pytest.mark.parametrize("optimiser", ["adam-lbfgs", "adam", "legacy"])
+def test_the_fit_of_the_test_latents_uses_its_arguments(optimiser: OptimiserName) -> None:
+    """The training points start at their optimum, so the Adam steps of "adam-lbfgs" do not move them."""
+    means: list[torch.Tensor] = []
+
+    def bound(mean: torch.Tensor, variance: torch.Tensor) -> torch.Tensor:
+        means.append(mean.detach().clone())
+        return -(mean - 1.0).pow(2).sum() - variance.sum()
+
+    test, train = torch.zeros(2, Q, dtype=torch.float64), torch.zeros(3, Q, dtype=torch.float64)
+    first, second = TestLatents(test, train, train), TestLatents(test, train, train)
+    history = optimise_test_latents(bound, first, iterations=5, learning_rate=0.3, optimiser=optimiser)
+    assert torch.equal(means[1][:3], train) == (optimiser == "adam-lbfgs")
+    adam_parameters = [second.mean, second.variance_raw]
+    objective = lambda: -bound(second.free_mean, second.free_variance)  # noqa: E731
+    expected = minimise(objective, second.parameters(), 5, 0.3, optimiser=optimiser, adam_parameters=adam_parameters)
+    assert history == [-value for value in expected]
 
 
 @pytest.mark.parametrize("index", [0, 1, 2])

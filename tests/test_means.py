@@ -6,6 +6,7 @@ import numpy as np
 import oracles
 import pytest
 import torch
+from helpers import t
 
 from dp_gp_lvm import ARDRBFKernel, ConstantMean, LinearMean
 from dp_gp_lvm._numerics import positive
@@ -14,10 +15,6 @@ from dp_gp_lvm.means import MeanFunction, PsiMeanFunction, raw_mean_parameters, 
 N, M, Q, B = 4, 3, 2, 2
 
 FAMILIES: list[type[PsiMeanFunction]] = [ConstantMean, LinearMean]
-
-
-def t(x: np.ndarray) -> torch.Tensor:
-    return torch.as_tensor(x, dtype=torch.float64)
 
 
 def positive_values(rng: np.random.Generator, *shape: int) -> torch.Tensor:

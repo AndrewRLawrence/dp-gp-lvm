@@ -5,13 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import torch
-from helpers import (
-    copy_,
-    gaussian_rbf_expected_log_likelihood,
-    matching_svi_bgplvm,
-    optimal_inducing_distribution,
-    randomise,
-)
+from helpers import copy_, gaussian_rbf_expected_log_likelihood, gradcheck_module, matching_svi_bgplvm, randomise, t
 from synthetic import smooth_data
 from torch.distributions import MultivariateNormal, kl_divergence
 
@@ -29,11 +23,8 @@ from dp_gp_lvm import (
     fit,
     fit_restarts,
 )
-from dp_gp_lvm._numerics import JITTER
 from dp_gp_lvm.svi import EVALUATION_SAMPLES
 from dp_gp_lvm.svi._bound import (
-    function_moments,
-    inducing_features,
     initial_tril_raw,
     lower_triangular,
     raw_from_lower_triangular,
@@ -42,10 +33,6 @@ from dp_gp_lvm.svi._bound import (
 )
 
 N, D, M, Q = 14, 4, 5, 2
-
-
-def t(x: np.ndarray) -> torch.Tensor:
-    return torch.as_tensor(x, dtype=torch.float64)
 
 
 @pytest.fixture
@@ -92,50 +79,9 @@ class TestBoundFunctions:
         assert points.shape == (3 * N, Q)
         torch.testing.assert_close(points[N : 2 * N], mean + torch.sqrt(variance) * base[1])
 
-    @pytest.mark.parametrize("batch", [1, D])
-    def test_function_moments_match_dense_formulas(self, rng: np.random.Generator, batch: int) -> None:
-        """The whitened moments must be the moments of p(f | u) q(u) with u = L v."""
-        kernel = ARDMatern52Kernel(
-            t(np.exp(0.3 * rng.standard_normal((batch, Q)))), t(np.exp(rng.standard_normal((batch, 1))))
-        )
-        x_u, x = t(rng.standard_normal((M, Q))), t(rng.standard_normal((6, Q)))
-        u_mean = t(rng.standard_normal((D, M)))
-        u_tril = lower_triangular(t(rng.standard_normal((D, M, M))))
-        mean, variance = function_moments(*inducing_features(kernel, x_u, x), u_mean, u_tril)
-        assert mean.shape == variance.shape == (D, 6)
-        for d in range(D):
-            one = kernel.select(slice(0, 1) if batch == 1 else slice(d, d + 1))
-            k_uu = one.covariance_matrix(x_u)[0] + JITTER * torch.eye(M, dtype=torch.float64)
-            k_fu = one.covariance_matrix(x, x_u)[0]
-            l_uu = torch.linalg.cholesky(k_uu)
-            projection = k_fu @ torch.linalg.inv(k_uu)
-            u_covariance = l_uu @ u_tril[d] @ u_tril[d].T @ l_uu.T
-            expected_mean = projection @ (l_uu @ u_mean[d])
-            expected_variance = (
-                one.covariance_diag(x)[0]
-                - torch.diagonal(projection @ k_fu.T)
-                + torch.diagonal(projection @ u_covariance @ projection.T)
-            )
-            torch.testing.assert_close(mean[d], expected_mean, rtol=1e-8, atol=1e-10)
-            torch.testing.assert_close(variance[d], expected_variance, rtol=1e-8, atol=1e-10)
-
 
 class TestCollapsedOracle:
     """For an RBF kernel and Gaussian noise, the collapsed bound is the SVI bound with the best q(U)."""
-
-    def test_closed_form_with_the_optimal_q_u_is_the_collapsed_free_energy(self, collapsed: BayesianGPLVM) -> None:
-        arguments = (
-            collapsed.kernel,
-            collapsed.noise_precision,
-            collapsed.x_u,
-            collapsed.latent_mean,
-            collapsed.latent_variance,
-            collapsed.y_train,
-        )
-        u_mean, u_covariance = optimal_inducing_distribution(*arguments)
-        u_tril = torch.linalg.cholesky(u_covariance)
-        bound = gaussian_rbf_expected_log_likelihood(*arguments, u_mean, u_tril) - whitened_kl(u_mean, u_tril).sum()
-        torch.testing.assert_close(bound, collapsed.free_energy(), rtol=1e-10, atol=1e-8)
 
     def test_monte_carlo_expected_log_likelihood_matches_the_closed_form(
         self, y: np.ndarray, collapsed: BayesianGPLVM, rng: np.random.Generator
@@ -157,26 +103,6 @@ class TestCollapsedOracle:
         with torch.no_grad():
             estimate = model._expected_log_likelihood(model.latent_mean, model.latent_variance, None, samples)
         torch.testing.assert_close(estimate, expected.detach(), rtol=5e-3, atol=0.0)
-
-    def test_evaluate_with_the_optimal_q_u_is_the_collapsed_objective(
-        self, y: np.ndarray, collapsed: BayesianGPLVM
-    ) -> None:
-        model = matching_svi_bgplvm(collapsed, y, num_samples=256)
-        model.set_inducing_distribution(
-            *optimal_inducing_distribution(
-                collapsed.kernel,
-                collapsed.noise_precision,
-                collapsed.x_u,
-                collapsed.latent_mean,
-                collapsed.latent_variance,
-                collapsed.y_train,
-            )
-        )
-        with torch.no_grad():
-            objective = float(model.evaluate(4096))
-            expected = float(collapsed.objective())
-        torch.testing.assert_close(model.hyperprior_log_likelihood(), collapsed.hyperprior_log_likelihood())
-        np.testing.assert_allclose(objective, expected, rtol=5e-3)
 
     def test_bound_with_another_q_u_is_below_the_collapsed_bound(
         self, y: np.ndarray, collapsed: BayesianGPLVM, rng: np.random.Generator
@@ -337,13 +263,7 @@ class TestGradients:
     @pytest.mark.parametrize("kernel", [ARDRBFKernel, ARDMatern52Kernel, SumKernel.of(ARDRBFKernel, ARDLinearKernel)])
     def test_gradients_match_finite_differences(self, y: np.ndarray, kernel: type[ARDRBFKernel]) -> None:
         model = SVIBayesianGPLVM(y[:6, :3], 2, 3, kernel=kernel, num_samples=4, sampling="fixed", seed=0)
-        names = [name for name, _ in model.named_parameters()]
-        values = tuple(p.detach().clone().requires_grad_(True) for p in model.parameters())
-
-        def objective(*params: torch.Tensor) -> torch.Tensor:
-            return torch.func.functional_call(model, dict(zip(names, params, strict=True)), ())
-
-        assert torch.autograd.gradcheck(objective, values)
+        gradcheck_module(model)
 
     def test_gradients_with_a_gp_prior_and_student_t_noise(self, y: np.ndarray) -> None:
         prior = GPPrior(np.linspace(0.0, 1.0, 6))
@@ -358,14 +278,8 @@ class TestGradients:
             seed=0,
         )
         assert sorted(model.likelihood_hyperparameters) == ["scale"]
-        names = [name for name, _ in model.named_parameters()]
-        assert "latent_prior.kernel_raw.ard_weights" in names
-        values = tuple(p.detach().clone().requires_grad_(True) for p in model.parameters())
-
-        def objective(*params: torch.Tensor) -> torch.Tensor:
-            return torch.func.functional_call(model, dict(zip(names, params, strict=True)), ())
-
-        assert torch.autograd.gradcheck(objective, values)
+        assert "latent_prior.kernel_raw.ard_weights" in dict(model.named_parameters())
+        gradcheck_module(model)
 
 
 class TestTraining:

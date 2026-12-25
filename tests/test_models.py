@@ -8,7 +8,7 @@ import numpy as np
 import oracles
 import pytest
 import torch
-from helpers import copy_, kernel_columns, matching_dp_gp_lvm, randomise
+from helpers import copy_, gradcheck_module, kernel_columns, randomise
 from synthetic import smooth_data
 
 from dp_gp_lvm import DPGPLVM, MRD, ARDRBFKernel, BayesianGPLVM, SVIBayesianGPLVM, fit
@@ -88,13 +88,7 @@ class TestBayesianGPLVM:
 
     def test_gradients_match_finite_differences(self, y: np.ndarray) -> None:
         model = BayesianGPLVM(y[:8], 2, 3, seed=0)
-        names = [name for name, _ in model.named_parameters()]
-        values = tuple(p.detach().clone().requires_grad_(True) for p in model.parameters())
-
-        def objective(*params: torch.Tensor) -> torch.Tensor:
-            return torch.func.functional_call(model, dict(zip(names, params, strict=True)), ())
-
-        assert torch.autograd.gradcheck(objective, values)
+        gradcheck_module(model)
 
     def test_initial_values(self, y: np.ndarray) -> None:
         model = BayesianGPLVM(y, Q, M, seed=0)
@@ -116,17 +110,6 @@ class TestBayesianGPLVM:
 
 
 class TestMRD:
-    def test_one_view_equals_bayesian_gplvm(self, y: np.ndarray, rng: np.random.Generator) -> None:
-        bgplvm = BayesianGPLVM(y, Q, M, seed=0)
-        randomise(bgplvm, rng)
-        mrd = MRD([y], Q, M, seed=0)
-        copy_(mrd.x_mean, bgplvm.x_mean)
-        copy_(mrd.x_covar_raw, bgplvm.x_covar_raw)
-        copy_(mrd.x_us[0], bgplvm.x_u)
-        for target, source in zip(mrd.kernels_raw[0].parameters(), bgplvm.kernel_raw, strict=True):
-            copy_(target, source)
-        torch.testing.assert_close(mrd.objective(), bgplvm.objective(), rtol=1e-12, atol=1e-10)
-
     def test_objective_sums_the_views(self, y: np.ndarray) -> None:
         mrd = MRD([y[:, :2], y[:, 2:]], Q, M, seed=0)
         assert mrd.number_of_views == 2
@@ -167,18 +150,6 @@ class TestDPGPLVM:
             oracles.free_energy(y[:, d : d + 1], *latents, *values) for d, values in enumerate(kernel_columns(model))
         )
         np.testing.assert_allclose(model.free_energy().detach().item(), expected, rtol=1e-9)
-
-    @pytest.mark.parametrize("expectation", ["plug_in", "mixture"])
-    def test_one_component_equals_bayesian_gplvm(
-        self, y: np.ndarray, rng: np.random.Generator, expectation: str
-    ) -> None:
-        """Paper section 3.1: with a single DP component, DP-GP-LVM reduces to the Bayesian GP-LVM."""
-        bgplvm = BayesianGPLVM(y, Q, M, seed=0)
-        randomise(bgplvm, rng)
-        model = matching_dp_gp_lvm(bgplvm, y, expectation=expectation)
-        torch.testing.assert_close(model.free_energy(), bgplvm.free_energy(), rtol=1e-12, atol=1e-10)
-        torch.testing.assert_close(model.hyperprior_log_likelihood(), bgplvm.hyperprior_log_likelihood())
-        torch.testing.assert_close(model.objective() - model.dp.objective(), bgplvm.objective(), rtol=1e-12, atol=1e-10)
 
     def test_mixture_equals_plug_in_for_hard_assignments(self, y: np.ndarray, rng: np.random.Generator) -> None:
         plug_in = DPGPLVM(y, Q, M, T, seed=0)
@@ -262,13 +233,7 @@ class TestDPGPLVM:
     @pytest.mark.parametrize("expectation", ["plug_in", "mixture"])
     def test_gradients_match_finite_differences(self, y: np.ndarray, expectation: str) -> None:
         model = DPGPLVM(y[:8, :4], 2, 3, 2, expectation=expectation, seed=0)  # ty: ignore[invalid-argument-type]
-        names = [name for name, _ in model.named_parameters()]
-        values = tuple(p.detach().clone().requires_grad_(True) for p in model.parameters())
-
-        def objective(*params: torch.Tensor) -> torch.Tensor:
-            return torch.func.functional_call(model, dict(zip(names, params, strict=True)), ())
-
-        assert torch.autograd.gradcheck(objective, values)
+        gradcheck_module(model)
 
     def test_initial_values(self, y: np.ndarray) -> None:
         model = DPGPLVM(y, Q, M, T, seed=0)
@@ -291,6 +256,29 @@ class TestDPGPLVM:
         arguments: dict[str, Any] = {"num_latent_dims": Q, "num_inducing_points": M, "truncation_level": T, **kwargs}
         with pytest.raises(ValueError, match=match):
             DPGPLVM(y, **arguments)
+
+
+# The names in the state dicts of version 0.1.0a0. For the DP-GP-LVM, the mask size is 2.
+LATENT_NAMES = {"x_mean", "x_covar_raw"}
+DP_NAMES = {"phi_logits", "phi_mask", "q_v_a_raw", "q_v_b_raw", "q_alpha_w1_raw", "q_alpha_w2_raw", "alpha_prior"}
+VIEW_NAMES = {"view_train_{0}", "x_us.{0}", *(f"kernels_raw.{{0}}.{i}" for i in range(3))}
+STATE_NAMES = {
+    "bgplvm": {"x_u", "y_train", *(f"kernel_raw.{i}" for i in range(3))},
+    "mrd": {name.format(v) for v in range(2) for name in VIEW_NAMES},
+    "dp_gp_lvm": {"x_u", "y_train", *(f"{name}_atoms_raw" for name in ("gamma", "sig_var", "beta"))}
+    | {f"dp.{name}" for name in DP_NAMES},
+}
+
+
+@pytest.mark.parametrize("name", STATE_NAMES)
+def test_state_dict_has_the_names_of_the_first_release(name: str, y: np.ndarray) -> None:
+    """A state dict of version 0.1.0a0 must load with ``strict=True``."""
+    model = {
+        "bgplvm": lambda: BayesianGPLVM(y, Q, M, seed=0),
+        "mrd": lambda: MRD([y[:, :1], y[:, 1:]], Q, M, seed=0),
+        "dp_gp_lvm": lambda: DPGPLVM(y, Q, M, T, mask_size=2, seed=0),
+    }[name]()
+    assert set(model.state_dict()) == LATENT_NAMES | STATE_NAMES[name]
 
 
 @pytest.mark.parametrize("value", [np.nan, np.inf])

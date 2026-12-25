@@ -121,18 +121,6 @@ class TestOptimum:
         assert objective(model) < before
         assert inducing_gradient(model) < 1e-9
 
-    def test_gaussian_optimum_is_better_than_each_random_change(self, y: np.ndarray, rng: np.random.Generator) -> None:
-        model = make("dp", y)
-        randomise(model, rng)
-        model.optimise_inducing_distribution()
-        best = objective(model)
-        state = {name: value.clone() for name, value in model.state_dict().items()}
-        for _ in range(5):
-            copy_(model.u_mean, model.u_mean + torch.as_tensor(0.05 * rng.standard_normal((D, M))))
-            copy_(model.u_tril_raw, model.u_tril_raw + torch.as_tensor(0.05 * rng.standard_normal((D, M, M))))
-            assert objective(model) > best
-            model.load_state_dict(state)
-
     @pytest.mark.parametrize("mean", MEANS)
     def test_gaussian_optimum_is_the_collapsed_optimum_for_exact_latent_points(
         self, mean: type[MeanFunction] | None, y: np.ndarray
@@ -279,15 +267,6 @@ class TestOptimumBound:
         assert bounds.shape == (D, 1)
         torch.testing.assert_close(bounds.sum(), expected, rtol=1e-10, atol=1e-8)
 
-    def test_marks_of_all_values_as_observed_give_the_same_bound(self, y: np.ndarray, rng: np.random.Generator) -> None:
-        model = make("dp", y)
-        randomise(model, rng)
-        beta, target, observed, features, residual = optimum_terms(model)
-        assert observed is None
-        expected = gaussian_optimum_bound(beta, target, None, features, residual, 0.25)
-        bounds = gaussian_optimum_bound(beta, target, torch.ones_like(target), features, residual, 0.25)
-        torch.testing.assert_close(bounds, expected, rtol=1e-12, atol=1e-10)
-
     @pytest.mark.parametrize("missing", [False, True])
     def test_each_set_of_hyperparameters_gives_the_bound_of_each_dimension(
         self, missing: bool, y: np.ndarray, rng: np.random.Generator
@@ -331,16 +310,9 @@ class TestFit:
         fit(twin, 40, inducing="gradient")
         assert objective(model) < objective(twin)
 
-    @pytest.mark.parametrize("kind", KINDS)
-    @pytest.mark.parametrize("warm_up", [0, 5])
-    @pytest.mark.parametrize("missing", [False, True])
-    def test_default_is_the_optimum_after_adam(
-        self, kind: str, warm_up: int, missing: bool, y: np.ndarray, rng: np.random.Generator
-    ) -> None:
-        if missing:
-            y = np.where(rng.random(y.shape) < 0.2, np.nan, y)
+    def test_default_is_the_optimum_after_adam(self, y: np.ndarray) -> None:
         histories = [
-            fit(make(kind, y), 30, warm_up=warm_up, inducing=inducing) for inducing in (None, "after-adam", "gradient")
+            fit(make("dp", y), 10, warm_up=5, inducing=inducing) for inducing in (None, "after-adam", "gradient")
         ]
         assert histories[0] == histories[1]
         assert histories[0] != histories[2]

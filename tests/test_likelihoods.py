@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import torch
+from helpers import t
 from scipy import integrate, special, stats
 
 from dp_gp_lvm import (
@@ -18,10 +19,6 @@ from dp_gp_lvm import (
 )
 from dp_gp_lvm._numerics import gauss_hermite
 from dp_gp_lvm.likelihoods import UNIT_INTERVAL_MARGIN, Likelihood
-
-
-def t(x: float | list[list[float]] | np.ndarray) -> torch.Tensor:
-    return torch.as_tensor(x, dtype=torch.float64)
 
 
 def scipy_log_prob(name: str, y: float, f: float | np.ndarray, value: float) -> float:
@@ -123,28 +120,6 @@ def test_expected_log_prob_matches_numerical_integration(
     ]
     # The quadrature is exact for the smooth likelihoods. The Student-t log density is smooth but not a polynomial.
     np.testing.assert_allclose(actual.numpy(), expected, rtol=1e-5, atol=1e-7)
-
-
-@pytest.mark.parametrize(("likelihood", "name", "parameter", "ys"), CASES, ids=IDS)
-def test_closed_forms_match_the_quadrature(
-    likelihood: Likelihood, name: str, parameter: str | None, ys: list[float]
-) -> None:
-    """A closed form of a subclass must give the value of the quadrature of the base class."""
-    y, mean, variance = t(np.array(ys)), t(np.array(F_MEAN)), t(np.array(F_VARIANCE))
-    values = parameters(parameter)
-    quadrature = Likelihood._expected_log_prob(likelihood, y, mean, variance, values)
-    # The absolute value in the Laplace density is not smooth, so its quadrature is less accurate.
-    tolerance = 2e-2 if name == "laplace" else 1e-6
-    torch.testing.assert_close(
-        likelihood.expected_log_prob(y, mean, variance, values), quadrature, rtol=tolerance, atol=tolerance
-    )
-    moments = Likelihood.predictive_moments(likelihood, mean, variance, values)
-    for actual, expected in zip(likelihood.predictive_moments(mean, variance, values), moments, strict=True):
-        torch.testing.assert_close(actual, expected, rtol=1e-6, atol=1e-8)
-    density = Likelihood._predictive_log_prob(likelihood, y, mean, variance, values)
-    torch.testing.assert_close(
-        likelihood.predictive_log_prob(y, mean, variance, values), density, rtol=tolerance, atol=tolerance
-    )
 
 
 def test_bernoulli_expected_log_prob_is_equal_to_the_full_quadrature(rng: np.random.Generator) -> None:

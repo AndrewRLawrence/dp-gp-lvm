@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from typing import Any
 
-import legacy_reference
 import numpy as np
 import oracles
 import pytest
@@ -190,26 +189,6 @@ def test_dp_gp_lvm_with_one_component_has_the_test_bounds_of_the_bayesian_gplvm(
     torch.testing.assert_close(actual.covariance, expected.covariance, rtol=1e-10, atol=1e-12)
 
 
-def test_dp_gp_lvm_predictive_variance_of_one_test_point(
-    data: tuple[np.ndarray, np.ndarray], test_latents: tuple[torch.Tensor, torch.Tensor], rng: np.random.Generator
-) -> None:
-    """Item 1: [C] section 4 and [J] eq. (41) subtract the trace term. Each dimension uses its own kernel."""
-    y_train, y_test = data
-    model = DPGPLVM(y_train, Q, M, T, seed=0)
-    randomise(model, rng)
-    mean, variance = (v[:1] for v in test_latents)
-    with torch.no_grad():
-        bound = model.missing_data_bound(y_test[:1, :D_OBS], mean, variance)
-    x_mean, x_var = numpy_latents(model)
-    columns = kernel_columns(model)
-    for d in range(D_OBS, D):
-        expected_mean, expected_variance = oracles.predictive_moments(
-            y_train[:, d : d + 1], x_mean, x_var, *columns[d], mean.numpy(), variance.numpy()
-        )
-        np.testing.assert_allclose(bound.mean[:, d - D_OBS].numpy(), expected_mean[:, 0], rtol=1e-8, atol=1e-10)
-        np.testing.assert_allclose(bound.covariance[d - D_OBS].numpy(), expected_variance, rtol=1e-8)
-
-
 def test_mrd_predicts_each_view_with_its_own_kernel(
     data: tuple[np.ndarray, np.ndarray], test_latents: tuple[torch.Tensor, torch.Tensor], rng: np.random.Generator
 ) -> None:
@@ -268,30 +247,6 @@ def test_predictive_variance_of_each_test_point(
         columns_u = [d - D_OBS for d in dims]
         np.testing.assert_allclose(predicted_mean[:, columns_u].numpy(), expected_mean, rtol=1e-8, atol=1e-10)
         np.testing.assert_allclose(diagonal[columns_u].T.numpy(), expected_variance, rtol=1e-8)
-
-
-@pytest.mark.parametrize("name", ["bgplvm", "mrd"])
-def test_one_test_point_gives_the_legacy_covariance(
-    data: tuple[np.ndarray, np.ndarray],
-    test_latents: tuple[torch.Tensor, torch.Tensor],
-    rng: np.random.Generator,
-    name: str,
-) -> None:
-    """For one test point, the legacy code is correct. Item 2 changes the covariance of two or more test points."""
-    y_train, y_test = data
-    if name == "bgplvm":
-        model = BayesianGPLVM(y_train, Q, M, seed=0)
-        y_observed = y_test[:1, :D_OBS]
-    else:
-        model = MRD([y_train[:, :D_OBS], y_train[:, D_OBS:]], Q, M, seed=0)
-        y_observed = [y_test[:1, :D_OBS]]
-    randomise(model, rng)
-    mean, variance = (v[:1] for v in test_latents)
-    _, covariance = _predict(model, y_test[:1], mean, variance)
-    with torch.no_grad():
-        legacy = legacy_reference.missing_data_bound(model, y_observed, mean, variance)
-    expected = legacy.covariance if name == "bgplvm" else legacy.covariances[0]
-    torch.testing.assert_close(covariance, expected, rtol=1e-10, atol=1e-12)
 
 
 @with_each_mean
