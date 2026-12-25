@@ -148,6 +148,9 @@ class SVIModel(LatentVariableModel):
         dtype: torch.dtype = DTYPE,
         device: torch.device | str | None = None,
     ) -> None:
+        if y_train.ndim != 2:
+            msg = "The data must be a two-dimensional array."
+            raise ValueError(msg)
         num_data, num_dims = y_train.shape
         check_positive_int("num_samples", num_samples)
         if sampling is None:
@@ -211,6 +214,7 @@ class SVIModel(LatentVariableModel):
 
     def _standard_normal(self, num_samples: int, num_points: int, generator: torch.Generator) -> torch.Tensor:
         """Return standard normal samples with the shape ``(S, N, Q)``."""
+        check_positive_int("num_samples", num_samples)
         shape = (num_samples, num_points, self.num_latent_dims)
         return torch.randn(shape, generator=generator, dtype=self.x_mean.dtype).to(self.x_mean.device)
 
@@ -236,26 +240,8 @@ class SVIModel(LatentVariableModel):
     def _views(self) -> list[View]:
         """Return the views of the model. Together, they have all observed dimensions, in order."""
 
-    def inducing_features(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        r"""Return the two quantities that give the function moments at some latent points for each q(U).
-
-        Parameters
-        ----------
-        x : torch.Tensor
-            The latent points, with the shape ``(P, Q)``.
-
-        Returns
-        -------
-        tuple of torch.Tensor
-            The vectors ``a``, with the shape ``(D, M, P)`` or ``(1, M, P)``, and the variances ``c``, with the shape
-            ``(D, P)`` or ``(1, P)``. The function value of observed dimension ``d`` has the mean
-            :math:`a^\top m_d` and the variance :math:`c + a^\top S_d a`, as :meth:`function_moments` gives them.
-            With a mean function, the vectors also have its ``K`` scaled basis functions.
-        """
-        return joined_features(self._features(x))
-
     def _features(self, x: torch.Tensor) -> list[ViewFeatures]:
-        """Return :meth:`inducing_features` of each view. The observed dimensions of a view can share its features."""
+        """Return the result of :func:`~dp_gp_lvm.svi._bound.inducing_features` for each view."""
         return [ViewFeatures(view.dims, *view.features(x)) for view in self._views()]
 
     def function_moments(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -464,7 +450,7 @@ class SVIModel(LatentVariableModel):
     def evaluate(self, num_samples: int = EVALUATION_SAMPLES) -> torch.Tensor:
         """Return a deterministic estimate of the objective with many samples and all training points.
 
-        The function always uses the same samples. Thus, the values of two models are comparable, and the value of
+        The function always uses the same samples. Thus, the values of two restarts are comparable, and the value of
         one model does not change between calls. :func:`~dp_gp_lvm.fit_restarts` uses this function to select a
         restart.
 
@@ -560,6 +546,9 @@ class SVIModel(LatentVariableModel):
         self._check_latent_points(latent_mean, latent_variance)
         data = self._tensor(y)
         num_points = latent_mean.shape[0]
+        if data.shape != (num_points, self.num_dims):
+            msg = f"The data must have the shape {(num_points, self.num_dims)}. The shape is {tuple(data.shape)}."
+            raise ValueError(msg)
         hyperparameters = self.likelihood_hyperparameters
         parts = []
         for samples in self._evaluation_samples(num_samples, num_points):

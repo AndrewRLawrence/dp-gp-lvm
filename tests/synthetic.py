@@ -20,6 +20,13 @@ def smooth_data(rng: np.random.Generator, num_samples: int = 20, num_dims: int =
     return standardise(np.sin(x @ w) + 0.05 * rng.standard_normal((num_samples, num_dims)))
 
 
+def time_data(rng: np.random.Generator, times: np.ndarray, num_dims: int) -> np.ndarray:
+    """Standardised data that is a smooth function of the time."""
+    latent = np.stack([np.sin(2.0 * times), np.cos(2.0 * times)], axis=1)
+    data = np.tanh(latent @ rng.standard_normal((2, num_dims)))
+    return standardise(data + 0.05 * rng.standard_normal(data.shape))
+
+
 def two_group_data(rng: np.random.Generator, num_samples: int = 60, dims_per_group: int = 8) -> np.ndarray:
     """Synthetic data with two groups of dimensions, as in the legacy two-function experiment.
 

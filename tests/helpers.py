@@ -13,6 +13,7 @@ from dp_gp_lvm._bound import CollapsedKernel, inducing_cholesky, whiten
 from dp_gp_lvm._numerics import solve_lower, transpose
 from dp_gp_lvm._numerics import trace as batch_trace
 from dp_gp_lvm.means import MeanFunction
+from dp_gp_lvm.svi import SVIModel
 
 
 @dataclass(frozen=True, eq=False)
@@ -61,6 +62,12 @@ def randomise(model: torch.nn.Module, rng: np.random.Generator, scale: float = 0
     with torch.no_grad():
         for parameter in model.parameters():
             parameter.add_(torch.as_tensor(scale * rng.standard_normal(parameter.shape), dtype=parameter.dtype))
+
+
+def inducing_gradient(model: SVIModel) -> float:
+    """Return the largest absolute gradient of the objective with respect to the parameters of q(U)."""
+    gradients = torch.autograd.grad(model.objective(), (model.u_mean, model.u_tril_raw))
+    return max(float(gradient.abs().max()) for gradient in gradients)
 
 
 def same_partition(first: np.ndarray, second: np.ndarray) -> bool:

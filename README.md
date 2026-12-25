@@ -246,7 +246,8 @@ estimator = Estimator(
   than the default.
 - For Gaussian noise and the RBF kernel, use the models of the paper: their lower bound needs no samples.
 
-[docs/svi-bound.md][svi-bound] gives the lower bound and the training of q(U).
+[docs/svi-bound.md][svi-bound] gives the lower bound and the training of q(U), the distribution of the inducing
+variables.
 
 ## Models
 
@@ -270,6 +271,8 @@ Each model has these methods:
   `D` columns with `NaN` for a missing value, or only the first columns. For the models of the paper, missing values at
   random need more time than missing columns.
 - `predict_from_inputs(test_inputs)` predicts the data at new inputs of a `GPPrior`, without test data.
+- `predictive_log_density(y, latent_mean, latent_variance)` gives a score for values that the model did not see. Only
+  the SVI models have it.
 
 `MRD` and `SVIMRD` take a list of views, with one array for each view. For an `Estimator`, give all columns and
 `view_sizes`, the number of columns of each view.
@@ -277,10 +280,10 @@ Each model has these methods:
 ## Experiments
 
 The `experiments` directory contains the experiments of the paper and of the thesis, with the legacy hyperparameters as
-defaults. It also has two new experiments, `hidden_groups` and `cmu_dynamics`. They show the benefit of the groups. On
-synthetic data with hidden groups of observed dimensions, the error of the DP-GP-LVM for missing values is about one
-half of that of the Bayesian GP-LVM, and near to that of MRD with the true groups. With the time prior, the DP-GP-LVM
-also fills a gap in a walk better than the Bayesian GP-LVM on almost all of 12 walks.
+defaults. It also has two new experiments that show the benefit of the groups, `hidden_groups` and `cmu_dynamics`. On
+synthetic data with hidden groups of observed dimensions, the DP-GP-LVM predicts missing values with about one half of
+the error of the Bayesian GP-LVM. Its error is near to that of MRD with the true groups. With the time prior, the
+DP-GP-LVM also fills a gap in a walk better than the Bayesian GP-LVM on almost all of 12 walks.
 [experiments/README.md][experiments] gives these results and their limits, the options, and the result files.
 
 | Command | Result | Data |
@@ -312,7 +315,7 @@ in this repository. [data/README.md][data-readme] gives the source and the licen
   latent dimensions.
 - The memory of `DPGPLVM` is in proportion to `D x N x M²`. The memory of an SVI model is in proportion to
   `K x M x S x n`: `K` is `D`, 1, or the number of views, `S` is `num_samples`, and `n` is N or `batch_size`. The
-  largest experiment needs less than 1 GB. If the memory is not sufficient, use fewer inducing points, or a
+  largest experiment needs approximately 1 GB. If the memory is not sufficient, use fewer inducing points, or a
   `batch_size` for an SVI model.
 - A `GPPrior` adds a cost of `O(Q N³)` to each evaluation, for `N` rows in the longest sequence.
 - The value of `elbo()` for `DPGPLVM` and `SVIDPGPLVM` is not always a lower bound of the log evidence. The reason is

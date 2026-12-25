@@ -11,6 +11,7 @@ import oracles
 import pytest
 import torch
 from helpers import QuadraticMean, copy_, gradcheck_module, kernel_columns, randomise, t
+from synthetic import time_data
 from torch import nn
 from torch.distributions import MultivariateNormal, Normal, kl_divergence
 
@@ -43,6 +44,17 @@ N, N_TEST, Q, D, M = 12, 4, 2, 5, 4
 type Model = BayesianGPLVM | MRD | DPGPLVM
 
 
+class TensorOnAGPU(torch.Tensor):
+    """A tensor that numpy cannot read before the method ``cpu``."""
+
+    def __array__(self, *_: object, **__: object) -> np.ndarray:
+        raise TypeError
+
+    @override
+    def cpu(self, *_: Any, **__: Any) -> torch.Tensor:
+        return self.as_subclass(torch.Tensor)
+
+
 @pytest.fixture
 def times() -> np.ndarray:
     return np.linspace(0.0, 3.0, N)
@@ -55,10 +67,7 @@ def test_times() -> np.ndarray:
 
 @pytest.fixture
 def y(rng: np.random.Generator, times: np.ndarray) -> np.ndarray:
-    """Standardised data that is a smooth function of the time."""
-    latent = np.stack([np.sin(2.0 * times), np.cos(2.0 * times)], axis=1)
-    data = np.tanh(latent @ rng.standard_normal((2, D))) + 0.05 * rng.standard_normal((N, D))
-    return (data - data.mean(axis=0)) / data.std(axis=0)
+    return time_data(rng, times, D)
 
 
 @pytest.fixture
@@ -232,6 +241,14 @@ class TestGPPrior:
             alone = GPPrior(times[rows], initial=initial).joint(*old_free, *new_free, test_times[points])
             torch.testing.assert_close(joint.test_mean[torch.as_tensor(points)], alone.test_mean)
             torch.testing.assert_close(joint.test_variance[torch.as_tensor(points)], alone.test_variance)
+
+    def test_sequence_ids_on_a_gpu(
+        self, times: np.ndarray, test_times: np.ndarray, free: tuple[torch.Tensor, torch.Tensor]
+    ) -> None:
+        ids, test_ids = torch.arange(N) % 2, torch.arange(N_TEST) % 2
+        expected = GPPrior(times, sequence_ids=ids).predict(*free, test_times, test_ids)
+        prior = GPPrior(times, sequence_ids=ids.as_subclass(TensorOnAGPU))
+        torch.testing.assert_close(prior.predict(*free, test_times, test_ids.as_subclass(TensorOnAGPU)), expected)
 
     def test_the_prior_has_its_own_inputs(self) -> None:
         times, ids = np.arange(5.0), np.array([0, 0, 1, 1, 1])
@@ -420,7 +437,7 @@ class TestGPPrior:
             GPPrior(np.zeros((N, 1, 1)))
         with pytest.raises(ValueError, match="inputs must have finite values"):
             GPPrior(np.where(times == times[2], np.nan, times))
-        for ids in (np.zeros(N + 1), np.linspace(0.0, 1.0, N)):
+        for ids in (np.zeros(N + 1), np.linspace(0.0, 1.0, N), np.full(N, np.inf), np.full(N, "walk")):
             with pytest.raises(ValueError, match=f"sequence ids must be {N} integers"):
                 GPPrior(times, sequence_ids=ids)
         with pytest.raises(ValueError, match="no hyperparameters"):

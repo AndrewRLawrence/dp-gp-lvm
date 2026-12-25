@@ -411,7 +411,6 @@ likelihood gives the moments of `y*`. The result is the mean and the variance of
 - A. C. Damianou, M. K. Titsias, and N. D. Lawrence. Variational inference for latent variables and uncertain
   inputs in Gaussian processes. JMLR 17, 2016.
 - J. Hensman, N. Fusi, and N. D. Lawrence. Gaussian processes for big data. UAI, 2013.
-- J. Hensman, A. Matthews, and Z. Ghahramani. Scalable variational Gaussian process classification. AISTATS, 2015.
 - M. E. Khan and W. Lin. Conjugate-computation variational inference: converting variational inference in
   non-conjugate models to inferences in conjugate models. AISTATS, 2017.
 - V. Lalchand, A. Ravuri, and N. D. Lawrence. Generalised GPLVM with stochastic variational inference. AISTATS,

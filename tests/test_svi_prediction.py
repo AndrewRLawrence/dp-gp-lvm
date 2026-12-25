@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import torch
 from helpers import matching_svi_bgplvm, optimal_inducing_distribution, randomise, t
-from synthetic import smooth_data
+from synthetic import smooth_data, time_data
 
 from dp_gp_lvm import (
     SVIDPGPLVM,
@@ -100,6 +100,10 @@ class TestPredictObservations:
         expected = -0.5 * (torch.log(2.0 * torch.pi * variance) + (values - mean) ** 2 / variance)
         observed = ~torch.isnan(values)
         torch.testing.assert_close(density[observed], expected[observed], rtol=1e-6, atol=1e-8)
+        with pytest.raises(ValueError, match=rf"shape \({N_TEST}, {D}\)"):
+            trained.predictive_log_density(values[:, :1], points, zero)
+        with pytest.raises(ValueError, match="num_samples must be a positive integer"):
+            trained.predictive_log_density(values, points, zero, num_samples=0)
 
 
 class TestMissingData:
@@ -339,9 +343,7 @@ class TestGPPrior:
 
     @pytest.fixture
     def sequence(self, times: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-        latent = np.stack([np.sin(2.0 * times), np.cos(2.0 * times)], axis=1)
-        data = np.tanh(latent @ rng.standard_normal((2, D))) + 0.05 * rng.standard_normal((N, D))
-        return (data - data.mean(axis=0)) / data.std(axis=0)
+        return time_data(rng, times, D)
 
     def test_prediction_from_inputs(self, times: np.ndarray, sequence: np.ndarray) -> None:
         model = SVIBayesianGPLVM(sequence, Q, M, latent_prior=GPPrior(times), sampling="fixed", seed=0)

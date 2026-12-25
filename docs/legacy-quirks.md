@@ -191,7 +191,7 @@ of the training data and the test data.
   - Item 4 changes the training. The CMU models train again with the fixed DP terms.
 - **Check.** For a 30-step run, the script gives exactly the same log-likelihoods, q(X\*), and covariances as
   `experiments.synthetic --missing`, for the legacy code and for the fixed code. In all 140 missing-data test cases, the
-  legacy reference gives exactly the covariance of the baseline run.
+  legacy formulas give exactly the covariance of the baseline run.
 - **Metric.** The ground-truth log-likelihood of the unobserved data (the key `gt_log_likelihood` of the result files),
   as mean ± standard error over the seeds. For the synthetic data, each seed contributes the sum over the six
   (Ñ, D̃) settings. For oi-VAE, the metric is the test log-likelihood `F(q(X, X*)) − F(q(X))`, over the 9 training
@@ -358,7 +358,7 @@ an effect on the results of [P].
 | Section 3.2, Optimization | `{F, X, Z, V, α}` are the variational parameters. | They are the latent variables. The variational parameters are those of their distributions, and `X_u`. |
 | Section 3.2, Optimization | `w₁` and `w₂` are the shape and the scale of the gamma distribution over `α`. | They are the shape and the **rate**: supplemental eqs. (43) and (44) use `E[α] = w₁ / w₂`, and eq. (47) is the entropy for the rate `w₂`. With the value 1 of the paper, there is no difference. |
 | Fig. 1(e), (f), and (h) | "New observations", and one function value `f_{n,t}` for each group | New views, and one function value `f_{n,d}` for each observed dimension. A group shares the prior, not the function. |
-| Captions of supplemental Fig. 6 and of Fig. 3 | A row shows the latent dimensions of an observed dimension (only Fig. 6). The indices do not matter, because the DP is interchangeable. | A column shows them. The order of the latent dimensions does not matter, because `p(X)` is the same for each one. |
+| Caption of supplemental Fig. 6 | A row shows the latent dimensions of an observed dimension. The indices of the latent dimensions do not matter, because the DP is interchangeable. | A column shows them. The order of the latent dimensions does not matter, because `p(X)` is the same for each one. |
 
 ### The expected GP bound
 

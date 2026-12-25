@@ -12,7 +12,7 @@ from typing import Any
 import numpy as np
 import pytest
 import torch
-from helpers import copy_, randomise, same_partition
+from helpers import copy_, inducing_gradient, randomise, same_partition
 from scipy.cluster.hierarchy import fcluster, linkage
 from synthetic import TRUE_GROUPS, two_clear_groups
 
@@ -89,12 +89,6 @@ def train(model: RefinableModel, steps: int) -> None:
 each_kind = pytest.mark.parametrize("kind", ["collapsed", "svi"])
 collapsed_only = pytest.mark.parametrize("trained", ["collapsed"], indirect=True)
 svi_only = pytest.mark.parametrize("trained", ["svi"], indirect=True)
-
-
-def inducing_gradient(model: SVIDPGPLVM) -> float:
-    """Return the largest absolute gradient of the objective with respect to the parameters of q(U)."""
-    gradients = torch.autograd.grad(model.objective(), (model.u_mean, model.u_tril_raw))
-    return max(float(gradient.abs().max()) for gradient in gradients)
 
 
 class BiasedGaussian(GaussianLikelihood):
@@ -301,11 +295,12 @@ class TestMoves:
             _set_groups(model, np.where(np.arange(D) == dim, group, best))
             assert value_of(model) >= objective - 1e-9
 
+    @pytest.mark.parametrize("mask_size", [1, 2])
     def test_terms_of_an_assignment_are_its_part_of_the_lower_bound(
-        self, y: np.ndarray, rng: np.random.Generator
+        self, mask_size: int, y: np.ndarray, rng: np.random.Generator
     ) -> None:
         """The change of one mixed assignment changes the objective by the change of its terms."""
-        model = svi(y)
+        model = svi(y, mask_size=mask_size)
         randomise(model, rng)
         objectives, terms = [], []
         for logits in ([1.0, 0.0, 0.5, -1.0], [-1.0, 2.0, 0.0, 0.5]):
@@ -367,15 +362,17 @@ class TestMoves:
         assert same_partition(groups, TRUE_GROUPS)
         assert set(groups.tolist()) == {0, 2}
 
+    @each_kind
     def test_split_gives_each_part_the_mean_of_its_own_fits(
-        self, trained: RefinableModel, monkeypatch: pytest.MonkeyPatch
+        self, kind: str, y: np.ndarray, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _set_groups(trained, np.zeros(D, dtype=np.int64))
-        fits = [torch.arange(D).double()[:, None].expand_as(atoms[[0] * D]) for atoms in trained._raw_hyperparameters()]
+        model = make(kind, y, mean_function=LinearMean)
+        _set_groups(model, np.zeros(D, dtype=np.int64))
+        fits = [torch.arange(D).double()[:, None].expand_as(atoms[[0] * D]) for atoms in model._raw_hyperparameters()]
         monkeypatch.setattr(module._Bounds, "local_fit", lambda self, dims: fits)
         monkeypatch.setattr(module, "ward_clusters", lambda points, num_clusters: TRUE_GROUPS)
-        assert _propose(trained, "split", np.random.default_rng(0))
-        for atoms in trained._raw_hyperparameters():
+        assert _propose(model, "split", np.random.default_rng(0))
+        for atoms in model._raw_hyperparameters():
             assert {1.5, 5.5} <= set(atoms[:, 0].tolist())  # The dimensions 0 to 3, and 4 to 7.
 
     def test_split_needs_a_group_with_two_dimensions_and_a_free_component(self, y: np.ndarray) -> None:

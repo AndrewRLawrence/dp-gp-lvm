@@ -414,7 +414,8 @@ class SingleViewModel(CollapsedModel):
             The Adam learning rate.
         use_pca : bool, default False
             If true, start q(X*) at the PCA of the test data. If false, start at the nearest training points. Without a
-            :class:`~dp_gp_lvm.GPPrior`, the fit then has two starts, with large and with small variances.
+            :class:`~dp_gp_lvm.GPPrior`, the fit then has two starts, with large and with small variances. With a
+            :class:`~dp_gp_lvm.GPPrior`, a test point in a training sequence always starts at the GP prediction.
         optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
             The optimiser. See :func:`~dp_gp_lvm.optim.minimise`.
         test_inputs, test_sequence_ids : array_like, optional
@@ -457,7 +458,8 @@ class SingleViewModel(CollapsedModel):
             The Adam learning rate.
         use_pca : bool, default False
             If true, start q(X*) at the PCA of the test data. If false, start at the nearest training points. Without a
-            :class:`~dp_gp_lvm.GPPrior`, the fit then has two starts, with large and with small variances.
+            :class:`~dp_gp_lvm.GPPrior`, the fit then has two starts, with large and with small variances. With a
+            :class:`~dp_gp_lvm.GPPrior`, a test point in a training sequence always starts at the GP prediction.
         optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
             The optimiser. See :func:`~dp_gp_lvm.optim.minimise`.
         test_inputs, test_sequence_ids : array_like, optional

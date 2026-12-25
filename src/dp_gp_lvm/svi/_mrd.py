@@ -218,26 +218,10 @@ class SVIMRD(SVIModel):
     ) -> LatentPrediction:
         """Fit q(X*) for test views. The model parameters do not change.
 
-        Parameters
-        ----------
-        views_test : sequence of array_like
-            One test array for each view, each with the shape ``(N*, Dv)``. ``NaN`` marks a missing value.
-        iterations : int, default 1000
-            The maximum number of optimiser steps from each start.
-        learning_rate : float, default 0.05
-            The Adam learning rate.
-        optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
-            The optimiser. See :func:`~dp_gp_lvm.optim.minimise`.
-        num_samples : int, optional
-            The number of fixed samples of each latent point in the fit. The default is the larger of the number of
-            the model and 32. With fewer samples, the fit can stop far from the best q(X*).
-        test_inputs, test_sequence_ids : array_like, optional
-            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
-
-        Returns
-        -------
-        LatentPrediction
-            The optimised q(X*) and the lower bound terms.
+        ``views_test`` has one test array for each view, each with the shape ``(N*, Dv)``. ``NaN`` marks a missing
+        value. The other parameters and the result are those of
+        :meth:`SVIBayesianGPLVM.predict_new_latent_variables
+        <dp_gp_lvm.SVIBayesianGPLVM.predict_new_latent_variables>`.
         """
         data, _ = self._test_data(views_test, partial=False)
         inputs = (test_inputs, test_sequence_ids)
@@ -256,27 +240,10 @@ class SVIMRD(SVIModel):
     ) -> MissingDataPrediction[ViewsMissingDataBound]:
         """Fit q(X*) for the observed test views, and predict the other views.
 
-        Parameters
-        ----------
-        views_observed : sequence of array_like
-            The test arrays of the first ``Vo`` views, each with the shape ``(N*, Dv)``: the model predicts the other
-            views. Or all views, with ``NaN`` for each missing value: the model predicts all views.
-        iterations : int, default 1000
-            The maximum number of optimiser steps from each start.
-        learning_rate : float, default 0.05
-            The Adam learning rate.
-        optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
-            The optimiser. See :func:`~dp_gp_lvm.optim.minimise`.
-        num_samples : int, optional
-            The number of fixed samples of each latent point in the fit. The default is the larger of the number of
-            the model and 32. With fewer samples, the fit can stop far from the best q(X*).
-        test_inputs, test_sequence_ids : array_like, optional
-            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
-
-        Returns
-        -------
-        MissingDataPrediction
-            The optimised q(X*) and the predictive distribution of each predicted view.
+        Give the first ``Vo`` views in ``views_observed``, each with the shape ``(N*, Dv)``: the model predicts the
+        other views. Or give all views with ``NaN`` for each missing value: the model predicts all views. The other
+        parameters are those of
+        :meth:`SVIBayesianGPLVM.predict_missing_data <dp_gp_lvm.SVIBayesianGPLVM.predict_missing_data>`.
         """
         data, predicted = self._test_data(views_observed, partial=True)
         inputs = (test_inputs, test_sequence_ids)
@@ -293,17 +260,8 @@ class SVIMRD(SVIModel):
     ) -> ViewsInputPrediction:
         """Predict each view at new inputs of the GP prior, without test data.
 
-        Parameters
-        ----------
-        test_inputs : array_like
-            The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it only if the prior has more than one sequence.
-
-        Returns
-        -------
-        ViewsInputPrediction
-            The marginals of q(X*) and the predictive mean and variance of each view.
+        The parameters are those of
+        :meth:`SVIBayesianGPLVM.predict_from_inputs <dp_gp_lvm.SVIBayesianGPLVM.predict_from_inputs>`.
         """
         with torch.no_grad():
             latent_mean, latent_variance = self._predict_latents_from_inputs(test_inputs, test_sequence_ids)

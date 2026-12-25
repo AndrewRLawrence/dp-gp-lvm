@@ -341,9 +341,11 @@ ALL_MODELS: dict[str, Callable[[np.ndarray], torch.nn.Module]] = {
 class TestAllModels:
     def test_a_later_change_of_the_data_does_not_change_the_model(self, name: str, y: np.ndarray) -> None:
         model = ALL_MODELS[name](y)
-        before = model().item()
+        before, x_init = model().item(), np.array(model.x_init)
         y[:] = 0.0
         assert model().item() == before
+        model.get_parameter("x_mean").data += 1.0
+        np.testing.assert_array_equal(model.x_init, x_init)
 
     def test_the_gradient_works_with_vmap(self, name: str, y: np.ndarray) -> None:
         model = ALL_MODELS[name](y)

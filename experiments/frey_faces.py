@@ -33,7 +33,6 @@ from experiments._common import (
 )
 from experiments._data import frey_faces
 
-NUM_PIXELS = 560
 INIT_SEED = 10  # The legacy runs use this seed for the initial model values.
 
 

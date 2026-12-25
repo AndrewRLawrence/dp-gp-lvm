@@ -115,7 +115,8 @@ variance 1. For the error in a gap, it is the linear interpolation of the column
 ### Two groups of synthetic data
 
 These are the results of `experiments.synthetic --variant two-func --restarts 3 --model-seed 0` (paper Fig. 3,
-`N = 100`, `D = 30`, 1500 steps). The objective of an SVI model is the result of `evaluate()`.
+`N = 100`, `D = 30`, 1500 steps). The objective of an SVI model is the result of `evaluate()`. Compare the objectives of
+one model only ([numerical notes](../README.md#numerical-notes)).
 
 | Model | Options | Best objective | DP groups of the best restart |
 |---|---|---:|---|

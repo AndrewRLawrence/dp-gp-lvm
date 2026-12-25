@@ -26,6 +26,8 @@ Each `.npz` file holds one case. The keys use these prefixes:
 The case `dp_gp_lvm_long_training` holds a 1000-step training run on two-group data.
 It records the objective every 50 steps and the final assignments.
 
+The tests do not read all values of the predictions, because this package fixes bugs of the legacy predictions.
+
 TensorFlow 1.15 uses multithreaded reductions. Two runs of the generator can differ by about 1e-14.
 
 ## Regenerate the files

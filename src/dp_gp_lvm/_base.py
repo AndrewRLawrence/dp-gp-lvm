@@ -152,7 +152,7 @@ class LatentVariableModel(nn.Module, ABC):
         self.latent_prior = StandardNormalPrior() if latent_prior is None else latent_prior
         self.latent_prior.check_num_points(num_samples)
         self.latent_prior.to(dtype=dtype, device=device)
-        self.x_mean = nn.Parameter(as_tensor(self.x_init, dtype=dtype, device=device))
+        self.x_mean = nn.Parameter(torch.tensor(self.x_init, dtype=dtype, device=device))
         shape = (num_samples, num_latent_dims)
         self.x_covar_raw = nn.Parameter(self._tensor(inverse_softplus(self.initial_latent_variance, shape)))
 

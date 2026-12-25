@@ -393,9 +393,5 @@ objective after 100 steps.
 
 ## References
 
-- A. C. Damianou, M. K. Titsias, and N. D. Lawrence. Variational inference for latent variables and uncertain
-  inputs in Gaussian processes. JMLR 17, 2016.
-- D. Duvenaud. [The kernel cookbook](https://www.cs.toronto.edu/~duvenaud/cookbook/): advice on covariance functions.
-  2014.
 - C. E. Rasmussen and C. K. I. Williams. [Gaussian processes for machine learning](https://gaussianprocess.org/gpml/),
   section 2.7. MIT Press, 2006.

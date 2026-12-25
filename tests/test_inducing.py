@@ -7,7 +7,7 @@ import itertools
 import numpy as np
 import pytest
 import torch
-from helpers import copy_, matching_svi_bgplvm, randomise
+from helpers import copy_, inducing_gradient, matching_svi_bgplvm, randomise
 from helpers import optimal_inducing_distribution as collapsed_optimum
 from synthetic import smooth_data
 
@@ -31,6 +31,7 @@ from dp_gp_lvm.means import MeanFunction
 from dp_gp_lvm.optim import OptimiserName, minimise
 from dp_gp_lvm.svi import SVIModel
 from dp_gp_lvm.svi import _inducing as inducing_module
+from dp_gp_lvm.svi._bound import joined_features
 from dp_gp_lvm.training import InducingName
 
 N, D, Q, M = 14, 5, 2, 6
@@ -55,12 +56,6 @@ def objective(model: SVIModel) -> float:
         return float(model.objective())
 
 
-def inducing_gradient(model: SVIModel) -> float:
-    """Return the largest absolute gradient of the objective with respect to the parameters of q(U)."""
-    gradients = torch.autograd.grad(model.objective(), (model.u_mean, model.u_tril_raw))
-    return max(float(gradient.abs().max()) for gradient in gradients)
-
-
 @pytest.fixture
 def y(rng: np.random.Generator) -> np.ndarray:
     return smooth_data(rng, N, D)
@@ -76,7 +71,7 @@ class TestOptimum:
         randomise(model, rng)
         x = torch.as_tensor(rng.standard_normal((7, Q)))
         with torch.no_grad():
-            a, c = model.inducing_features(x)
+            a, c = joined_features(model._features(x))
             f_mean, f_variance = model.function_moments(x)
             from_features = (model.u_mean.unsqueeze(1) @ a).squeeze(1), c + ((model.u_tril.mT @ a) ** 2).sum(dim=1)
         assert a.shape[1] == model.u_mean.shape[1]
@@ -165,6 +160,16 @@ class TestOptimum:
         monkeypatch.setattr(inducing_module, "MAX_NEWTON_STEPS", 1)
         model.optimise_inducing_distribution()
         assert objective(model) < before if shorter_steps else objective(model) == before
+
+    def test_newton_steps_start_again_if_they_fail(self, rng: np.random.Generator) -> None:
+        # A trial point that the line search of L-BFGS rejects can give a q(U) with such large function values.
+        model = make("dp", counts(rng), likelihood=PoissonLikelihood())
+        model.optimise_inducing_distribution()
+        expected = objective(model)
+        with torch.no_grad():
+            model.u_mean.fill_(1e3)
+        model.optimise_inducing_distribution()
+        assert objective(model) == pytest.approx(expected, rel=1e-6)
 
     @pytest.mark.parametrize("always_indefinite", [False, True])
     def test_newton_steps_find_the_optimum_for_heavy_tails(

@@ -20,8 +20,7 @@ a lower objective, and the tests that measured these methods.
 ## Which method to use
 
 Train more than one seed and compare the objectives. `fit_restarts` does this, and `Estimator` also does `refine` for a
-`DPGPLVM`. Its argument `fit_options` takes the other options of `fit_restarts`, for example `{"warm_up": 400}`. In the
-tests of this document, these methods were better than plain restarts with the same CPU time:
+`DPGPLVM`. In the tests of this document, these methods were better than plain restarts with the same CPU time:
 
 | Model | Method | Result on new data |
 |---|---|---|
@@ -78,15 +77,15 @@ known objective (4 seeds for each value, 1500 steps):
   principal components, so restarts explore q(X) badly.
 - For the SVI model with gradient steps for q(U), 1500 steps are not sufficient: more steps make the gap much smaller.
   These diagnostic runs used gradient steps, which were the default then. The present default,
-  `inducing="after-adam"`, sets q(U) to its optimum in the L-BFGS steps.
+  `inducing="after-adam"`, uses the optimum of q(U) for each evaluation in the L-BFGS steps.
   [svi-bound.md](svi-bound.md#the-optimum-of-qu-during-training) gives the method.
 
 ## The warm-up
 
 Some seeds put all observed dimensions into one group early in the training. With the argument `warm_up` of `fit`, the
 first steps do not change the group assignments. This table gives the results of 72 runs of 1500 steps for each length,
-with the collapsed and the SVI models, two or four true groups, and Gaussian data or counts. A run finds the true groups
-if its adjusted Rand index is more than 0.85:
+with the collapsed and the SVI models (with `inducing="gradient"`), two or four true groups, and Gaussian data or
+counts. A run finds the true groups if its adjusted Rand index is more than 0.85:
 
 | `warm_up` | Runs that find the true groups | Runs with one group |
 |---|---:|---:|
@@ -185,8 +184,8 @@ data set. With `"optimal"`, it was 43 lower, and lower on 15 data sets. But on 4
 kernel and a larger model, `"after-adam"` was not better. Thus, the test did not change the default.
 
 **The second test** decided the default. It had 80 new data sets: 72 synthetic data sets (80 to 120 rows, 2 to 4
-groups) and 8 real data sets, with 5 kernel families, 3 types of data, missing values, two model sizes, and the three
-SVI models. We made the data sets and wrote the rule before the test. The value of a method is the expected lowest
+groups) and 8 real data sets. They cover 5 kernel families, 3 types of data, missing values, two model sizes, and the
+three SVI models. We made the data sets and wrote the rule before the test. The value of a method is the expected lowest
 `evaluate()` value of a sequence of restarts, from 2525 single restarts. On 6 data sets, all methods found the same
 optimum. The results are for the other 74:
 

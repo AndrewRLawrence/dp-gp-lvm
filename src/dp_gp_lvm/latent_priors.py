@@ -389,8 +389,9 @@ class GPPrior(LatentPrior):
     @staticmethod
     def _as_ids(ids: ArrayInput, num_points: int, device: torch.device | str | None) -> torch.Tensor:
         """Return sequence ids as integers with the shape ``(N,)``."""
-        values = np.asarray(ids)
-        if values.shape != (num_points,) or not np.array_equal(values, np.trunc(values)):
+        values = np.asarray(ids.cpu() if isinstance(ids, torch.Tensor) else ids)
+        numeric = values.dtype.kind in "biuf" and bool(np.isfinite(values).all())
+        if values.shape != (num_points,) or not numeric or not np.array_equal(values, np.trunc(values)):
             msg = f"The sequence ids must be {num_points} integers. The ids are {values}."
             raise ValueError(msg)
         return torch.as_tensor(values, dtype=torch.int64, device=device)

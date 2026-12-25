@@ -55,6 +55,10 @@ STEP_DIVISOR = 4.0
 #: bound, so that a step at the optimum is not made shorter without a reason.
 ROUNDING = 1e-10
 
+#: If the Newton steps from the present q(U) fail, they start again at a mean of zero with covariance factors of this
+#: number times the identity matrix. The small variances prevent an overflow of the terms of the bound.
+RESTART_SCALE = 0.01
+
 
 def _from_natural(precision: torch.Tensor, linear: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """Return the means ``(D, M)`` and the lower Cholesky factors ``(D, M, M)`` of the covariances of Gaussians.
@@ -154,8 +158,8 @@ def optimal_inducing_distribution(
     offset : torch.Tensor or None
         The bias of each observed dimension, with the shape ``(D, 1)``.
     u_mean : torch.Tensor
-        The present means ``m_d``, with the shape ``(D, M)``. The Newton steps start here. A Gaussian likelihood
-        does not use them.
+        The present means ``m_d``, with the shape ``(D, M)``. The Newton steps start here. If they fail, they start
+        again at zero with small variances. A Gaussian likelihood does not use the present q(U).
     u_tril : torch.Tensor
         The present Cholesky factors of the covariances ``S_d``, with the shape ``(D, M, M)``.
     weight : float
@@ -170,46 +174,55 @@ def optimal_inducing_distribution(
     """
     bound = _Bound(likelihood, hyperparameters, y, features, residual, offset, weight)
     with torch.no_grad():
-        mean, tril = u_mean.detach(), u_tril.detach()
         if isinstance(likelihood, GaussianLikelihood):
             # The Newton step does not depend on the point of the expansion. A zero mean and no covariance are the
             # values with the least work.
             f_mean = torch.zeros_like(y)
             _, gradient_mean, gradient_variance = bound.data_terms(f_mean, bound.residual.expand_as(y))
             return _from_natural(*bound.natural(f_mean, gradient_mean, gradient_variance))
-        f_mean, f_variance = function_moments(bound.features, bound.residual, mean, tril)
-        expected, gradient_mean, gradient_variance = bound.data_terms(f_mean, f_variance)
-        value = expected - whitened_kl(mean, tril)
-        for _ in range(MAX_NEWTON_STEPS):
-            precision, linear = bound.natural(f_mean, gradient_mean, gradient_variance)
-            old_precision = torch.cholesky_inverse(tril)
-            old_linear = old_precision @ mean.unsqueeze(-1)
-            step = torch.ones_like(value).reshape(-1, 1, 1)
-            accepted = torch.zeros_like(value, dtype=torch.bool)
-            new_mean, new_tril, new_value = mean, tril, value
-            for _ in range(1 + MAX_SHORTER_STEPS):
-                trial_mean, trial_tril = _from_natural(
-                    (1.0 - step) * old_precision + step * precision, (1.0 - step) * old_linear + step * linear
-                )
-                f_mean, f_variance = function_moments(bound.features, bound.residual, trial_mean, trial_tril)
-                expected, gradient_mean, gradient_variance = bound.data_terms(f_mean, f_variance)
-                trial_value = expected - whitened_kl(trial_mean, trial_tril)
-                better = trial_value >= value - ROUNDING * value.abs().clamp_min(1.0)
-                new_mean = torch.where(better.unsqueeze(-1), trial_mean, new_mean)
-                new_tril = torch.where(better.reshape(-1, 1, 1), trial_tril, new_tril)
-                new_value = torch.where(better, trial_value, new_value)
-                accepted = accepted | better
-                if bool(accepted.all()):
-                    break
-                step = torch.where(accepted.reshape(-1, 1, 1), step, step / STEP_DIVISOR)
-            increase = float((new_value - value).sum())
-            if not bool(accepted.all()):
-                # The last trial is not the accepted point of each observed dimension.
-                f_mean, f_variance = function_moments(bound.features, bound.residual, new_mean, new_tril)
-                _, gradient_mean, gradient_variance = bound.data_terms(f_mean, f_variance)
-            mean, tril, value = new_mean, new_tril, new_value
-            if increase <= NEWTON_RELATIVE_CHANGE * max(abs(float(value.sum())), 1.0):
+        try:
+            return _newton_steps(bound, u_mean.detach(), u_tril.detach())
+        except torch.linalg.LinAlgError:
+            # The present q(U) can come from a trial point that a line search rejected, and its function values can be
+            # so large that the terms of the bound overflow.
+            return _newton_steps(bound, torch.zeros_like(u_mean), add_identity(torch.zeros_like(u_tril), RESTART_SCALE))
+
+
+def _newton_steps(bound: _Bound, mean: torch.Tensor, tril: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return the means and the Cholesky factors of q(U) after Newton steps from the given values."""
+    f_mean, f_variance = function_moments(bound.features, bound.residual, mean, tril)
+    expected, gradient_mean, gradient_variance = bound.data_terms(f_mean, f_variance)
+    value = expected - whitened_kl(mean, tril)
+    for _ in range(MAX_NEWTON_STEPS):
+        precision, linear = bound.natural(f_mean, gradient_mean, gradient_variance)
+        old_precision = torch.cholesky_inverse(tril)
+        old_linear = old_precision @ mean.unsqueeze(-1)
+        step = torch.ones_like(value).reshape(-1, 1, 1)
+        accepted = torch.zeros_like(value, dtype=torch.bool)
+        new_mean, new_tril, new_value = mean, tril, value
+        for _ in range(1 + MAX_SHORTER_STEPS):
+            trial_mean, trial_tril = _from_natural(
+                (1.0 - step) * old_precision + step * precision, (1.0 - step) * old_linear + step * linear
+            )
+            f_mean, f_variance = function_moments(bound.features, bound.residual, trial_mean, trial_tril)
+            expected, gradient_mean, gradient_variance = bound.data_terms(f_mean, f_variance)
+            trial_value = expected - whitened_kl(trial_mean, trial_tril)
+            better = trial_value >= value - ROUNDING * value.abs().clamp_min(1.0)
+            new_mean = torch.where(better.unsqueeze(-1), trial_mean, new_mean)
+            new_tril = torch.where(better.reshape(-1, 1, 1), trial_tril, new_tril)
+            new_value = torch.where(better, trial_value, new_value)
+            accepted = accepted | better
+            if bool(accepted.all()):
                 break
+            step = torch.where(accepted.reshape(-1, 1, 1), step, step / STEP_DIVISOR)
+        increase = float((new_value - value).sum())
+        if not bool(accepted.all()):
+            # The last trial is not the accepted point of each observed dimension.
+            f_mean, f_variance = function_moments(bound.features, bound.residual, new_mean, new_tril)
+            _, gradient_mean, gradient_variance = bound.data_terms(f_mean, f_variance)
+        mean, tril, value = new_mean, new_tril, new_value
+        if increase <= NEWTON_RELATIVE_CHANGE * max(abs(float(value.sum())), 1.0):
+            break
     return mean, tril
 
 

@@ -33,7 +33,7 @@ This file records the notable changes of each version. The format follows
   to divide groups. The function keeps a change only if the objective is lower. `cluster_start` gives a new `DPGPLVM`
   first groups from clusters of the observed dimensions.
 - The argument `inducing` of `fit` and `fit_restarts`: how the training of an SVI model changes q(U). The default for
-  fixed samples, `"after-adam"`, sets q(U) to its optimum in the L-BFGS steps.
+  fixed samples, `"after-adam"`, uses the optimum of q(U) for each evaluation in the L-BFGS steps.
 - The argument `warm_up` of `fit` and `fit_restarts`: the number of steps at the start that do not change the groups.
 - `used_latent_dims`: the latent dimensions that a trained model uses, the most relevant first.
 - Missing values (`NaN`) in the test data of the models with the collapsed bound. `predict_missing_data` takes each
@@ -86,8 +86,8 @@ These changes are compatible:
   data only through sums over the rows, so a step of a prediction uses only the test rows. If the noise is not small,
   the results change only by rounding errors. For 400 rows and 50 inducing points, the time of one training step
   decreased to 9% for `BayesianGPLVM`, to 8% for `MRD`, and to 73% for `DPGPLVM`. The time of one step of a fit of 20
-  test rows decreased to between 2% and 6%. But for 100 to 200 rows, a training step of `DPGPLVM` takes 10% to 30% more
-  time, because the formula for data with little noise has more operations.
+  test rows decreased to between 2% and 6%. But for 100 rows and 25 inducing points, a training step of `DPGPLVM` takes
+  10% to 30% more time, because the formula for data with little noise has more operations.
 - The default of the `optimiser` argument of `fit` and `fit_restarts` is `None`. It selects `"adam-lbfgs"`, as before,
   or `"adam"` for a model with new samples in each step.
 - `fit` is faster for `BayesianGPLVM` if `D` is more than `4 N`, and for `MRD` if a view has more than `4 N` columns. It
@@ -128,7 +128,8 @@ These changes are compatible:
 - The predictions work after `model.to(...)` with a different device or type. Before, they used the device and the type
   of the constructor. They also work inside `torch.no_grad()`.
 - A model copies its training data. Before, a model on the CPU shared the memory of a float64 tensor that you gave as
-  the training data, so a later change of the tensor also changed the model.
+  the training data, so a later change of the tensor also changed the model. The attribute `x_init` also keeps the
+  initial latent means now.
 - `ARDRBFKernel` is accurate for inputs far from zero.
 
 ## [0.1.0a0] - 2026-12-15

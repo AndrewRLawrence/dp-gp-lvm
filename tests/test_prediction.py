@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 import numpy as np
 import pytest
 import torch
@@ -79,22 +77,6 @@ def test_the_fit_of_the_test_latents_uses_its_arguments(optimiser: OptimiserName
     objective = lambda: -bound(second.free_mean, second.free_variance)  # noqa: E731
     expected = minimise(objective, second.parameters(), 5, 0.3, optimiser=optimiser, adam_parameters=adam_parameters)
     assert history == [-value for value in expected]
-
-
-@pytest.mark.parametrize("method", ["predict_new_latent_variables", "predict_missing_data"])
-@pytest.mark.parametrize("family", [BayesianGPLVM, MRD, SVIBayesianGPLVM, SVIMRD])
-def test_predictions_use_their_options(data: tuple[np.ndarray, np.ndarray], family: Any, method: str) -> None:
-    """In the context ``torch.no_grad()``, a prediction gives the same result."""
-    y_train, y_test = ([y] if family in (MRD, SVIMRD) else y for y in data)
-    predict = getattr(family(y_train, Q, M, seed=0), method)
-    default = predict(y_test, iterations=10).history
-    with torch.no_grad():
-        assert predict(y_test, iterations=10).history == default
-    options: list[dict[str, Any]] = [{"learning_rate": 0.2}, {"optimiser": "adam"}]
-    if family in (BayesianGPLVM, MRD):
-        options.append({"use_pca": True})
-    for option in options:
-        assert predict(y_test, iterations=10, **option).history != default
 
 
 def test_mrd_predicts_the_views_that_are_not_observed(data: tuple[np.ndarray, np.ndarray]) -> None:
