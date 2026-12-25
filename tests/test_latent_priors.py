@@ -36,6 +36,7 @@ from dp_gp_lvm._numerics import JITTER, ArrayInput, positive
 from dp_gp_lvm.distributions import kl_standard_normal
 from dp_gp_lvm.latent_priors import JointLatents
 from dp_gp_lvm.prediction import TestLatents, ViewsInputPrediction, ViewsMissingDataBound, frozen, optimise_test_latents
+from dp_gp_lvm.svi._bound import whitened_kl
 
 N, N_TEST, Q, D, M = 12, 4, 2, 5, 4
 
@@ -214,17 +215,30 @@ class TestGPPrior:
     def test_joint_with_sequences(
         self, times: np.ndarray, test_times: np.ndarray, free: tuple[torch.Tensor, torch.Tensor]
     ) -> None:
-        """A test point is independent of the training points of the other sequences."""
-        ids = np.repeat([0, 1], N // 2)
-        prior = GPPrior(times, sequence_ids=ids)
-        test_ids = np.array([0, 0, 1, 2])
+        """A test point is independent of the points of the other sequences."""
+        ids, test_ids = np.repeat([0, 1], N // 2), np.array([0, 0, 1, 2])
+        initial = {"ard_weights": 1.0}
+        prior = GPPrior(times, sequence_ids=ids, initial=initial)
         mean, variance = prior.predict(*free, test_times, test_ids)
-        assert mean.shape == variance.shape == (N_TEST, Q)
         # Sequence 2 has no training points, so the prediction is the prior.
         torch.testing.assert_close(mean[3], torch.zeros(Q, dtype=torch.float64))
         torch.testing.assert_close(variance[3], torch.ones(Q, dtype=torch.float64))
-        joint = prior.joint(*free, torch.zeros_like(mean), torch.ones_like(mean), test_times, test_ids)
-        assert joint.test_mean.shape == (N_TEST, Q)
+        new = torch.full_like(mean, 0.3), torch.full_like(mean, 0.5)
+        joint = prior.joint(*free, *new, test_times, test_ids)
+        for sequence in (0, 1):
+            rows, points = ids == sequence, test_ids == sequence
+            old_free = (value[torch.as_tensor(rows)] for value in free)
+            new_free = (value[torch.as_tensor(points)] for value in new)
+            alone = GPPrior(times[rows], initial=initial).joint(*old_free, *new_free, test_times[points])
+            torch.testing.assert_close(joint.test_mean[torch.as_tensor(points)], alone.test_mean)
+            torch.testing.assert_close(joint.test_variance[torch.as_tensor(points)], alone.test_variance)
+
+    def test_the_prior_has_its_own_inputs(self) -> None:
+        times, ids = np.arange(5.0), np.array([0, 0, 1, 1, 1])
+        prior = GPPrior(times, sequence_ids=ids)
+        prior.load_state_dict(GPPrior(times + 100.0, sequence_ids=ids + 7).state_dict())
+        np.testing.assert_array_equal(times, np.arange(5.0))
+        np.testing.assert_array_equal(ids, [0, 0, 1, 1, 1])
 
     def test_initial_test_free_means_of_a_new_sequence(
         self,
@@ -588,15 +602,14 @@ def far_prior() -> GPPrior:
     return GPPrior(100.0 * np.arange(N), initial={"ard_weights": 1.0})
 
 
-def build(name: str, y: np.ndarray, prior: GPPrior | None) -> Model:
-    if name == "bgplvm":
-        return BayesianGPLVM(y, Q, M, latent_prior=prior, seed=0)
-    if name == "mrd":
-        return MRD([y[:, :2], y[:, 2:]], Q, M, latent_prior=prior, seed=0)
-    return DPGPLVM(y, Q, M, 3, latent_prior=prior, seed=0)
+MODELS: dict[str, Any] = {"bgplvm": BayesianGPLVM, "mrd": MRD, "dp_gp_lvm": DPGPLVM}
+SVI_MODELS: dict[str, Any] = {"svi_bgplvm": SVIBayesianGPLVM, "svi_mrd": SVIMRD, "svi_dp_gp_lvm": SVIDPGPLVM}
 
 
-MODELS = ["bgplvm", "mrd", "dp_gp_lvm"]
+def build(name: str, y: np.ndarray, prior: GPPrior | None) -> Any:
+    data = [y[:, :2], y[:, 2:]] if name.endswith("mrd") else y
+    options = {"truncation_level": 3} if name.endswith("dp_gp_lvm") else {}
+    return (MODELS | SVI_MODELS)[name](data, Q, M, latent_prior=prior, seed=0, **options)
 
 
 @pytest.mark.parametrize("name", MODELS)
@@ -855,17 +868,11 @@ def test_joint_latents_take_the_free_parameters_of_all_points(
     torch.testing.assert_close(joint.kl, posterior.kl)
 
 
-@pytest.mark.parametrize("name", [*MODELS, "svi_bgplvm", "svi_dp_gp_lvm"])
+@pytest.mark.parametrize("name", [*MODELS, *SVI_MODELS])
 def test_prediction_with_a_gp_prior_fits_the_training_points_too(name: str, y: np.ndarray, times: np.ndarray) -> None:
     """The fit changes the free parameters of all points (Damianou et al. 2016, appendix D.1), but not the model."""
     prior = GPPrior(times, ARDMatern32Kernel)
-    model: Model | SVIBayesianGPLVM | SVIDPGPLVM
-    if name == "svi_bgplvm":
-        model = SVIBayesianGPLVM(y, Q, M, latent_prior=prior, seed=0)
-    elif name == "svi_dp_gp_lvm":
-        model = SVIDPGPLVM(y, Q, M, 3, latent_prior=prior, seed=0)
-    else:
-        model = build(name, y, prior)
+    model = build(name, y, prior)
     fit(model, 60, 0.05)
     before = {key: value.clone() for key, value in model.state_dict().items()}
     test_times = times[:N_TEST] + 0.1
@@ -876,13 +883,14 @@ def test_prediction_with_a_gp_prior_fits_the_training_points_too(name: str, y: n
     torch.testing.assert_close(latents.free_variance[N:], torch.full((N_TEST, Q), 0.1, dtype=torch.float64))
     torch.testing.assert_close(latents.mean, prior.predict(model.x_mean, latents.free_variance[:N], test_times)[0])
 
-    y_test = y[:N_TEST, :2]
-    observed = [y_test] if name == "mrd" else y_test
-    joint = model.predict_missing_data(observed, iterations=200, test_inputs=test_times)  # ty: ignore[invalid-argument-type]
+    y_test = [y[:N_TEST, :2]] if name.endswith("mrd") else y[:N_TEST, :2]
+    joint = model.predict_missing_data(y_test, iterations=50, test_inputs=test_times)
     for key, value in model.state_dict().items():
         torch.testing.assert_close(value, before[key])
-    if not isinstance(model, BayesianGPLVM | DPGPLVM):
-        assert joint.history[-1] > joint.history[0]
+    if name in SVI_MODELS:
+        # The objective of the fit includes the training data. It has other samples than the bound, and not KL(q(U)).
+        last = joint.history[-1] - float(whitened_kl(model.u_mean, model.u_tril).sum().detach())
+        assert last == pytest.approx(float(joint.bound.lower_bound), abs=2.0)
         return
     # A fit of the test points only gives a lower bound that is not better.
     only_test = TestLatents(latents.mean, latents.variance_raw)
@@ -890,7 +898,7 @@ def test_prediction_with_a_gp_prior_fits_the_training_points_too(name: str, y: n
         optimise_test_latents(
             lambda m, v: model.missing_data_bound(y_test, m, v, test_inputs=test_times).lower_bound,
             only_test,
-            iterations=200,
+            iterations=50,
             learning_rate=0.05,
         )
     with torch.no_grad():
@@ -905,14 +913,12 @@ def test_initial_test_latents_of_the_standard_prior_have_no_training_points(y: n
     assert latents.free_mean.shape == latents.free_variance.shape == (N_TEST, Q)
 
 
-@pytest.mark.parametrize("family", [BayesianGPLVM, MRD, DPGPLVM, SVIBayesianGPLVM, SVIMRD, SVIDPGPLVM])
+@pytest.mark.parametrize("name", [*MODELS, *SVI_MODELS])
 def test_predict_from_inputs_uses_the_sequence_of_each_point(
-    family: Callable[..., Any], y: np.ndarray, times: np.ndarray, test_times: np.ndarray, rng: np.random.Generator
+    name: str, y: np.ndarray, times: np.ndarray, test_times: np.ndarray, rng: np.random.Generator
 ) -> None:
     prior = GPPrior(times, ARDMatern32Kernel, sequence_ids=np.arange(N) % 2)
-    data = [y[:, :2], y[:, 2:]] if family in (MRD, SVIMRD) else y
-    options = {"truncation_level": 3} if family in (DPGPLVM, SVIDPGPLVM) else {}
-    model = family(data, Q, M, latent_prior=prior, seed=0, **options)
+    model = build(name, y, prior)
     randomise(model, rng)
     first, second = (
         model.predict_from_inputs(test_times, test_sequence_ids=np.full(N_TEST, index)) for index in (0, 1)
@@ -973,24 +979,18 @@ def test_prior_that_couples_the_points_without_inputs(
     assert prediction.latent_mean.shape == prediction.latent_variance.shape == (N_TEST, Q)
 
 
-@pytest.mark.parametrize("name", [*MODELS, "svi_bgplvm", "svi_mrd"])
-def test_test_points_of_a_new_sequence_do_not_start_at_the_prior_mean(
+@pytest.mark.parametrize("name", [*MODELS, *SVI_MODELS])
+def test_test_points_of_a_new_sequence_start_at_the_nearest_training_points(
     name: str, y: np.ndarray, times: np.ndarray, test_times: np.ndarray
 ) -> None:
-    """Without optimiser steps, the result is the start. At the prior mean, the latent means are exactly zero."""
-    prior = GPPrior(times, sequence_ids=np.repeat([0, 1], N // 2))
-    views = [y[:, :2], y[:, 2:]]
-    if name == "svi_bgplvm":
-        model = SVIBayesianGPLVM(y, Q, M, latent_prior=prior, seed=0)
-    elif name == "svi_mrd":
-        model = SVIMRD(views, Q, M, latent_prior=prior, seed=0)
-    else:
-        model = build(name, y, prior)
-    y_test = [view[:N_TEST] for view in views] if name.endswith("mrd") else y[:N_TEST]
+    model = build(name, y, GPPrior(times, sequence_ids=np.repeat([0, 1], N // 2)))
     test_ids = np.array([0, 5, 5, 1])
-    new = torch.as_tensor(test_ids == 5)
-    start = model.predict_new_latent_variables(y_test, iterations=0, test_inputs=test_times, test_sequence_ids=test_ids)  # ty: ignore[invalid-argument-type]
+    (latents,) = model._initial_test_latents(t(y), t(y[:N_TEST]), test_times, test_ids)
     # The test rows are training rows, so the nearest training row of each one is the row itself.
-    nearest = model.latent_mean.detach()[:N_TEST]
-    assert (start.latent_mean[new] - nearest[new]).abs().max() < 0.6 * nearest[new].abs().max()
-    assert start.latent_mean[new].abs().min() > 0.0
+    assert torch.equal(latents.mean[1:3], model.latent_mean[1:3])
+    # Without optimiser steps, the result is the start.
+    y_test = [y[:N_TEST, :2], y[:N_TEST, 2:]] if name.endswith("mrd") else y[:N_TEST]
+    inputs = {"test_inputs": test_times, "test_sequence_ids": test_ids}
+    start = model.predict_new_latent_variables(y_test, iterations=0, **inputs)
+    joint = model._joint_latents(latents.free_mean, latents.free_variance, N_TEST, test_times, test_ids)
+    torch.testing.assert_close(start.latent_mean, joint.test_mean)

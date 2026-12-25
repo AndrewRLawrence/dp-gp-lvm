@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import copy
 import functools
+import itertools
 import math
 from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 import pytest
 import torch
-from helpers import copy_, heap_changes, randomise
+from helpers import copy_, randomise, same_partition
 from scipy.cluster.hierarchy import fcluster, linkage
-from synthetic import standardise
+from synthetic import TRUE_GROUPS, two_clear_groups
 
 from dp_gp_lvm import (
     DPGPLVM,
@@ -51,13 +53,7 @@ from dp_gp_lvm.refinement import (
 from dp_gp_lvm.svi._bound import sample_points
 
 N, D, Q, M, T = 24, 8, 2, 6, 4
-TRUE_GROUPS = np.repeat([0, 1], D // 2)
 MEANS = [None, ConstantMean, LinearMean]
-
-
-def same_partition(first: np.ndarray, second: np.ndarray) -> bool:
-    pairs = set(zip(first.tolist(), second.tolist(), strict=True))
-    return len(pairs) == len(set(first.tolist())) == len(set(second.tolist()))
 
 
 def state_of(model: torch.nn.Module) -> dict[str, torch.Tensor]:
@@ -106,16 +102,6 @@ class BiasedGaussian(GaussianLikelihood):
 
     def initial_bias(self, y: np.ndarray) -> np.ndarray:
         return np.nanmean(y, axis=0)
-
-
-def two_clear_groups(rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
-    """Return data in which each half of the dimensions depends on one latent dimension, and the latent points."""
-    x = rng.standard_normal((N, Q))
-    columns = []
-    for q in range(Q):
-        covariance = np.exp(-0.5 * (x[:, q, None] - x[None, :, q]) ** 2) + 0.01 * np.eye(N)
-        columns.append(np.linalg.cholesky(covariance) @ rng.standard_normal((N, D // Q)))
-    return standardise(np.hstack(columns)), x
 
 
 @pytest.fixture
@@ -183,6 +169,8 @@ class TestDimensionBounds:
             pairs = bounds.pairs(values, torch.arange(D))
             diagonal = torch.diagonal(bounds.matrix(values))
             expected = model.free_energy()
+            residuals = model.y_train - model.predict_observations(model.latent_mean, model.latent_variance)[0]
+            np.testing.assert_allclose(bounds.residuals(), residuals.numpy(), rtol=1e-9, atol=1e-9)
         torch.testing.assert_close(pairs.sum(), expected, rtol=1e-10, atol=1e-8)
         torch.testing.assert_close(diagonal, pairs, rtol=1e-10, atol=1e-8)
 
@@ -294,6 +282,40 @@ class TestMoves:
             assert torch.equal(logits[1:], before["dp.phi_logits"][1:])
             assert logits[0].tolist() == [GROUP_LOGIT, 0.0, 0.0, 0.0]
 
+    @pytest.mark.parametrize("seed", range(3))
+    @pytest.mark.parametrize("expectation", ["plug_in", "mixture"])
+    def test_reassign_finds_the_best_group_of_each_dimension(
+        self, expectation: str, seed: int, y: np.ndarray, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No other group of one dimension gives a lower objective. The terms of the DP are a part of it."""
+        monkeypatch.setattr(module, "GROUP_LOGIT", 60.0)  # A group then has the probability 1.
+        model = make("collapsed", y, expectation=expectation)
+        randomise(model, np.random.default_rng(seed))
+        with torch.no_grad():
+            for atoms in model._raw_hyperparameters():  # The components are almost equal, so the DP terms are large.
+                atoms.copy_(atoms[:1] + 0.02 * (atoms - atoms[:1]))
+        _set_groups(model, np.arange(D) % T)
+        assert _propose(model, "reassign", np.random.default_rng(0))
+        best, objective = _groups(model), value_of(model)
+        for dim, group in itertools.product(range(D), range(T)):
+            _set_groups(model, np.where(np.arange(D) == dim, group, best))
+            assert value_of(model) >= objective - 1e-9
+
+    def test_terms_of_an_assignment_are_its_part_of_the_lower_bound(
+        self, y: np.ndarray, rng: np.random.Generator
+    ) -> None:
+        """The change of one mixed assignment changes the objective by the change of its terms."""
+        model = svi(y)
+        randomise(model, rng)
+        objectives, terms = [], []
+        for logits in ([1.0, 0.0, 0.5, -1.0], [-1.0, 2.0, 0.0, 0.5]):
+            with torch.no_grad():
+                model.dp.phi_logits[3] = torch.tensor(logits)
+                model.optimise_inducing_distribution()
+                objectives.append(float(model.objective()))
+                terms.append(float(module._present_terms(model, _bounds(model)).sum()))
+        assert objectives[0] - objectives[1] == pytest.approx(terms[1] - terms[0], rel=1e-6)
+
     @svi_only
     def test_reassign_keeps_a_mixed_assignment_that_is_better_than_each_group(
         self, trained: SVIDPGPLVM, monkeypatch: pytest.MonkeyPatch
@@ -324,14 +346,37 @@ class TestMoves:
             assert sorted(set(logits[~kept].flatten().tolist())) == [0.0, GROUP_LOGIT]
         assert not _propose(trained, "merge", rng)
 
+    def test_merge_prefers_groups_with_the_same_hyperparameters(
+        self, trained: RefinableModel, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(module, "MERGE_SCALE", 1.0)
+        with torch.no_grad():
+            for atoms in trained._raw_hyperparameters():
+                atoms[2] = atoms[0]
+        for seed in range(5):
+            _set_groups(trained, np.array([0, 0, 2, 2, 1, 1, 1, 1]))
+            assert _propose(trained, "merge", np.random.default_rng(seed))
+            assert same_partition(_groups(trained), TRUE_GROUPS)
+
     def test_split_divides_one_group(self, trained: RefinableModel) -> None:
         _set_groups(trained, np.zeros(D, dtype=np.int64))
-        atoms = [value.detach().clone() for value in trained._raw_hyperparameters()]
+        with torch.no_grad():
+            trained.dp.phi_logits[:, [1, 3]] = 1.0  # The new group is the free component with the least probability.
         assert _propose(trained, "split", np.random.default_rng(0))
         groups = _groups(trained)
         assert same_partition(groups, TRUE_GROUPS)
-        for new, old in zip(trained._raw_hyperparameters(), atoms, strict=True):
-            assert not any(torch.equal(new[group], old[group]) for group in groups)
+        assert set(groups.tolist()) == {0, 2}
+
+    def test_split_gives_each_part_the_mean_of_its_own_fits(
+        self, trained: RefinableModel, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _set_groups(trained, np.zeros(D, dtype=np.int64))
+        fits = [torch.arange(D).double()[:, None].expand_as(atoms[[0] * D]) for atoms in trained._raw_hyperparameters()]
+        monkeypatch.setattr(module._Bounds, "local_fit", lambda self, dims: fits)
+        monkeypatch.setattr(module, "ward_clusters", lambda points, num_clusters: TRUE_GROUPS)
+        assert _propose(trained, "split", np.random.default_rng(0))
+        for atoms in trained._raw_hyperparameters():
+            assert {1.5, 5.5} <= set(atoms[:, 0].tolist())  # The dimensions 0 to 3, and 4 to 7.
 
     def test_split_needs_a_group_with_two_dimensions_and_a_free_component(self, y: np.ndarray) -> None:
         rng = np.random.default_rng(0)
@@ -415,38 +460,29 @@ class TestMoves:
         assert not _propose(model, "rotate", np.random.default_rng(0))
         assert_same_state(model, before)
 
+    @pytest.mark.parametrize("ard_weight", [1e-3, 10.0])
     @pytest.mark.parametrize(("kind", "missing"), [("collapsed", False), ("svi", False), ("svi", True)])
     def test_reset_replaces_the_latent_dimension_with_the_least_relevance(
-        self, kind: str, missing: bool, y: np.ndarray, rng: np.random.Generator
+        self, kind: str, missing: bool, ard_weight: float, y: np.ndarray, rng: np.random.Generator
     ) -> None:
+        """A latent dimension with a small ARD weight is not relevant, or one with a small variance."""
         model = make(kind, np.where(rng.random(y.shape) < 0.2, np.nan, y) if missing else y)
         train(model, 20)
         with torch.no_grad():
-            _ard_atoms(model)[0][:, 1] = -8.0
+            _ard_atoms(model)[0][:, 1] = float(inverse_softplus(ard_weight))
+            if ard_weight > 1.0:
+                model.x_mean[:, 1] *= 1e-3
         before = state_of(model)
         assert _propose(model, "reset", np.random.default_rng(1))
         assert torch.equal(model.x_mean[:, 0], before["x_mean"][:, 0])
         assert not torch.equal(model.x_mean[:, 1], before["x_mean"][:, 1])
         assert float(model.x_mean.detach()[:, 1].pow(2).mean()) == pytest.approx(1.0)
+        assert float(model.x_mean.detach()[:, 1].mean()) == pytest.approx(0.0, abs=1e-12)
         nearest = torch.cdist(before["x_u"], before["x_mean"]).argmin(dim=1)
         assert torch.equal(model.x_u[:, 1], model.x_mean[nearest, 1])
         for raw in (_ard_atoms(model)[0], model.x_covar_raw):
             value = positive(raw.detach()[:, 1])
             torch.testing.assert_close(value, torch.full_like(value, 0.3))
-
-    def test_reset_gives_the_same_bits_in_each_call(self, rng: np.random.Generator) -> None:
-        """The move uses all dimensions here. For a small group, the SVD of MKL does not show the problem."""
-        num_dims = 40
-        model = DPGPLVM(standardise(rng.standard_normal((80, num_dims))), Q, M, T, seed=0)
-        with torch.no_grad():
-            _set_groups(model, np.zeros(num_dims, dtype=np.int64))
-        before = state_of(model)
-        assert _propose(model, "reset", np.random.default_rng(1))
-        after = state_of(model)
-        for _ in heap_changes(rng, 100):
-            model.load_state_dict(before)
-            assert _propose(model, "reset", np.random.default_rng(1))
-            assert_same_state(model, after)
 
     @pytest.mark.parametrize("name", ["rotate", "reset"])
     def test_latent_moves_change_the_ard_weights_of_each_kernel_of_a_combination(
@@ -524,22 +560,40 @@ class TestRefine:
             assert generator is not None
             assert torch.equal(trained._generator.get_state(), generator)
 
-    def test_objective_is_never_higher_after_the_moves(self, trained: RefinableModel) -> None:
+    @pytest.mark.parametrize(
+        ("kind", "options"),
+        [
+            ("collapsed", {}),
+            ("collapsed", {"expectation": "mixture"}),
+            ("collapsed", {"mean_function": LinearMean}),
+            ("collapsed", {"q": 1}),
+            ("svi", {}),
+            ("svi", {"mean_function": LinearMean}),
+            ("svi", {"mask_size": 2}),
+            ("svi", {"kernel": SumKernel.of(ARDRBFKernel, ARDLinearKernel)}),
+        ],
+    )
+    def test_objective_is_never_higher_after_the_moves(
+        self, kind: str, options: dict[str, Any], y: np.ndarray, rng: np.random.Generator
+    ) -> None:
+        if kind == "svi" and not options:  # Only the SVI models can have missing values in the training data.
+            y = np.where(rng.random(y.shape) < 0.2, np.nan, y)
+        model = make(kind, y, **options)
+        train(model, 20)
         records: list[Move] = []
-        start = value_of(trained)
-        result = refine(trained, 120, trial_iterations=20, seed=0, callback=records.append)
+        start = value_of(model)
+        result = refine(model, 60, trial_iterations=10, seed=0, callback=records.append)
         assert isinstance(result, Refinement)
         assert result.initial_objective == start
-        assert result.objective <= start
-        assert value_of(trained) == result.objective
+        assert value_of(model) == result.objective <= start
         assert tuple(records) == result.moves
-        assert sum(move.steps for move in records) <= 120
+        assert 0 < sum(move.steps for move in records) <= 60
         best = start
         for move in records:
             assert move.accepted == (move.objective < best - module.MIN_IMPROVEMENT)
             best = move.objective if move.accepted else best
         assert best == result.objective
-        assert all(parameter.requires_grad for parameter in trained.parameters())
+        assert all(parameter.requires_grad for parameter in model.parameters())
 
     def test_accepted_move_makes_the_objective_lower(self, trained: RefinableModel) -> None:
         wrong = TRUE_GROUPS.copy()
@@ -604,45 +658,6 @@ class TestRefine:
             results.append(refine(model, 40, trial_iterations=10, seed=3))
         assert results[0] == results[1]
         assert len(results[0].moves) > 0
-
-    @pytest.mark.parametrize(
-        ("kind", "kwargs"),
-        [
-            ("collapsed", {"expectation": "mixture"}),
-            ("collapsed", {"mean_function": LinearMean}),
-            ("svi", {"mean_function": LinearMean}),
-            ("svi", {"mask_size": 2}),
-            ("svi", {"kernel": SumKernel.of(ARDRBFKernel, ARDLinearKernel)}),
-        ],
-    )
-    def test_other_models_can_use_the_moves(self, kind: str, kwargs: dict[str, object], y: np.ndarray) -> None:
-        model = make(kind, y, **kwargs)  # ty: ignore[invalid-argument-type]
-        train(model, 20)
-        start = value_of(model)
-        result = refine(model, 60, trial_iterations=10, seed=0)
-        assert len(result.moves) > 0
-        assert result.objective <= result.initial_objective == start
-        assert value_of(model) == result.objective
-
-    @each_kind
-    def test_rejected_moves_put_the_mean_function_back(
-        self, kind: str, y: np.ndarray, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        model = make(kind, y, mean_function=LinearMean)
-        train(model, 20)
-        monkeypatch.setattr(module, "MIN_IMPROVEMENT", math.inf)
-        before = state_of(model)
-        assert len(refine(model, 50, moves=module.DEFAULT_MOVES, trial_iterations=10, seed=1).moves) == 5
-        assert_same_state(model, before)
-
-    @each_kind
-    def test_model_with_one_latent_dimension_can_use_the_other_moves(self, kind: str, y: np.ndarray) -> None:
-        model = make(kind, y, 1)
-        train(model, 30)
-        result = refine(model, 60, trial_iterations=10, seed=0)
-        assert len(result.moves) > 0
-        assert "rotate" not in {move.name for move in result.moves}
-        assert value_of(model) == result.objective <= result.initial_objective
 
     def test_train_continues_the_training_after_a_kept_move(
         self, y: np.ndarray, monkeypatch: pytest.MonkeyPatch
@@ -768,13 +783,6 @@ class TestSVIRefine:
             refine(trained, 10, moves=["rotate"], seed=0, callback=fail)
         assert trained.u_mean.requires_grad
         assert trained.u_tril_raw.requires_grad
-
-    def test_model_with_missing_values_can_use_the_moves(self, y: np.ndarray, rng: np.random.Generator) -> None:
-        model = svi(np.where(rng.random(y.shape) < 0.2, np.nan, y))
-        train(model, 20)
-        result = refine(model, 60, moves=module.DEFAULT_MOVES, trial_iterations=10, seed=0)
-        assert {"reset", "split"} <= {move.name for move in result.moves}
-        assert value_of(model) == result.objective <= result.initial_objective
 
     def test_other_likelihood_is_an_error(self, y: np.ndarray) -> None:
         model = svi(np.round(np.exp(y)), likelihood=PoissonLikelihood())

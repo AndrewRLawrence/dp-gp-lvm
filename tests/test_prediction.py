@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 import pytest
 import torch
@@ -14,7 +16,6 @@ from dp_gp_lvm import (
     SVIDPGPLVM,
     SVIMRD,
     BayesianGPLVM,
-    LatentPrediction,
     MissingDataPrediction,
     StandardNormalPrior,
     SVIBayesianGPLVM,
@@ -58,7 +59,7 @@ def test_predict_missing_data(data: tuple[np.ndarray, np.ndarray], index: int, o
     # Prediction must not change the model.
     for key, value in model.state_dict().items():
         torch.testing.assert_close(value, before[key])
-    assert all(p.requires_grad for p in model.parameters())
+    assert all(p.requires_grad and p.grad is None for p in model.parameters())
 
 
 @pytest.mark.parametrize("optimiser", ["adam-lbfgs", "adam", "legacy"])
@@ -80,28 +81,28 @@ def test_the_fit_of_the_test_latents_uses_its_arguments(optimiser: OptimiserName
     assert history == [-value for value in expected]
 
 
-@pytest.mark.parametrize("index", [0, 1, 2])
-@pytest.mark.parametrize("use_pca", [False, True])
-def test_predict_new_latent_variables(data: tuple[np.ndarray, np.ndarray], index: int, use_pca: bool) -> None:
-    y_train, y_test = data
-    model = models(y_train)[index]
-    result = model.predict_new_latent_variables(y_test, iterations=10, use_pca=use_pca)
-    assert isinstance(result, LatentPrediction)
-    assert result.latent_mean.shape == (N_TEST, Q)
-    assert torch.isfinite(result.bound.test_log_likelihood)
-    assert torch.isfinite(result.bound.lower_bound)
-    assert result.history[-1] > result.history[0]
+@pytest.mark.parametrize("method", ["predict_new_latent_variables", "predict_missing_data"])
+@pytest.mark.parametrize("family", [BayesianGPLVM, MRD, SVIBayesianGPLVM, SVIMRD])
+def test_predictions_use_their_options(data: tuple[np.ndarray, np.ndarray], family: Any, method: str) -> None:
+    """In the context ``torch.no_grad()``, a prediction gives the same result."""
+    y_train, y_test = ([y] if family in (MRD, SVIMRD) else y for y in data)
+    predict = getattr(family(y_train, Q, M, seed=0), method)
+    default = predict(y_test, iterations=10).history
+    with torch.no_grad():
+        assert predict(y_test, iterations=10).history == default
+    options: list[dict[str, Any]] = [{"learning_rate": 0.2}, {"optimiser": "adam"}]
+    if family in (BayesianGPLVM, MRD):
+        options.append({"use_pca": True})
+    for option in options:
+        assert predict(y_test, iterations=10, **option).history != default
 
 
-def test_mrd_predictions(data: tuple[np.ndarray, np.ndarray]) -> None:
+def test_mrd_predicts_the_views_that_are_not_observed(data: tuple[np.ndarray, np.ndarray]) -> None:
     y_train, y_test = data
     mrd = MRD([y_train[:, :D_OBS], y_train[:, D_OBS:]], Q, M, seed=0)
-    new = mrd.predict_new_latent_variables([y_test[:, :D_OBS], y_test[:, D_OBS:]], iterations=5)
-    assert torch.isfinite(new.bound.test_log_likelihood)
-    missing = mrd.predict_missing_data([y_test[:, :D_OBS]], iterations=5, use_pca=False)
-    means, covariances = missing.bound.means, missing.bound.covariances
-    assert [m.shape for m in means] == [(N_TEST, D - D_OBS)]
-    assert [c.shape for c in covariances] == [(D - D_OBS, N_TEST, N_TEST)]
+    bound = mrd.predict_missing_data([y_test[:, :D_OBS]], iterations=1).bound
+    assert [m.shape for m in bound.means] == [(N_TEST, D - D_OBS)]
+    assert [c.shape for c in bound.covariances] == [(D - D_OBS, N_TEST, N_TEST)]
 
 
 @pytest.mark.parametrize("index", [0, 1, 2])
@@ -128,7 +129,7 @@ def test_test_points_start_at_the_nearest_training_points(
     starts = model._initial_test_latents(model.y_train, model.y_train[:3])
     assert len(starts) == 2
     for start, variance in zip(starts, (1.0, 0.01), strict=True):
-        torch.testing.assert_close(start.mean, model.x_mean[:3], atol=0.05, rtol=0.0)
+        assert torch.equal(start.mean, model.x_mean[:3])
         torch.testing.assert_close(start.variance, torch.full_like(start.variance, variance))
 
 
@@ -156,8 +157,7 @@ def test_each_latent_dimension_starts_at_its_own_nearest_training_point(name: st
         copy_(model.dp.phi_logits, t([[50.0, 0.0]] * D_OBS + [[0.0, 50.0]] * (D - D_OBS)))
     test = np.hstack([y[[3], :D_OBS], y[[7], D_OBS:]])  # No training row is near to all columns of this row.
     start = model._initial_test_latents(t(y), t(test))[0]
-    expected = torch.stack([model.x_mean[3, 0], model.x_mean[7, 1]])
-    torch.testing.assert_close(start.mean[0], expected, atol=0.05, rtol=0.0)
+    assert torch.equal(start.mean[0], torch.stack([model.x_mean[3, 0], model.x_mean[7, 1]]))
 
 
 def test_a_fit_of_test_data_keeps_the_better_start(

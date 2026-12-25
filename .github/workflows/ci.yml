@@ -186,7 +186,9 @@ jobs:
           pattern: junit-{py3.15,slow}
           path: reports
       - name: Write the badge data
-        run: python3 scripts/ci/junit_badge.py --output tests.json reports/*/junit.xml
+        run: >-
+          python3 scripts/ci/junit_badge.py --output tests.json
+          reports/junit-py3.15/junit.xml reports/junit-slow/junit.xml
       - name: Push the badge data to the badges branch
         env:
           GITHUB_TOKEN: ${{ github.token }}

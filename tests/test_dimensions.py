@@ -70,7 +70,7 @@ def test_a_dimension_of_one_view_is_used(name: str, rng: np.random.Generator) ->
     parameters = [value for key, value in model.named_parameters() if value.shape == (1, 4) and "x_" not in key]
     for raw, weights in zip(parameters, [[1.0, 1e-5, 1e-5, 1e-5], [1.0, 1e-5, 1e-5, 0.5]], strict=True):
         copy_(raw, torch.log(torch.expm1(torch.tensor([weights], dtype=torch.float64))))
-    np.testing.assert_array_equal(used_latent_dims(model), [0, 3])
+    np.testing.assert_array_equal(used_latent_dims(model, threshold=0.4), [0, 3])
 
 
 def test_a_mixture_ignores_components_without_observed_dimensions(rng: np.random.Generator) -> None:

@@ -24,12 +24,8 @@ DEFAULT_LATENT_DIMS = 10
 #: The default number of inducing points ``M``.
 DEFAULT_INDUCING_POINTS = 25
 
-#: The standard deviation of the noise that the initial inducing inputs and test means get.
+#: The standard deviation of the noise that the initial inducing inputs get.
 INIT_NOISE_SCALE = 0.01
-
-#: The seed of the initial values in a fit of test data, and of its fixed samples in an SVI model. A second call with
-#: the same arguments thus gives the same result.
-TEST_FIT_SEED = 20190610
 
 
 def check_positive_int(name: str, value: int) -> None:
@@ -239,11 +235,10 @@ class LatentVariableModel(nn.Module, ABC):
         """Return the starts of a fit of test data: the free parameters that the fit changes, at their initial values.
 
         ``y_train`` has the shape ``(N, D)``, and ``y_test`` has the shape ``(N*, D)`` with ``NaN`` for a missing value.
-        By default, each test row starts at the mean of its nearest training row, with a little noise. The distance
-        between two rows is the weighted mean of the squared differences of the values that the two rows have. The
-        weights are the ARD weights of a latent dimension, so each latent dimension has its own nearest training row.
-        If groups of observed dimensions are independent of each other, no training row is near to all of them. The
-        noise has a fixed seed, so each call gives the same values.
+        By default, each test row starts at the mean of its nearest training row. The distance between two rows is the
+        weighted mean of the squared differences of the values that the two rows have. The weights are the ARD weights
+        of a latent dimension, so each latent dimension has its own nearest training row. If groups of observed
+        dimensions are independent of each other, no training row is near to all of them.
 
         The prior gives the free variances of each start. Large variances let the means move far. If the data have
         little noise, small variances are much better in most cases. With ``use_pca``, the only start is the PCA of the
@@ -262,8 +257,7 @@ class LatentVariableModel(nn.Module, ABC):
             variances = self.latent_prior.initial_test_variances
             weights = self._dimension_weights().detach().cpu().numpy()
             index = torch.as_tensor(nearest_observed_neighbour(train, test, weights), device=self.x_mean.device)
-            noise = np.random.default_rng(TEST_FIT_SEED).normal(scale=INIT_NOISE_SCALE, size=shape)
-            mean = self.latent_mean.gather(0, index) + self._tensor(noise)
+            mean = self.latent_mean.gather(0, index)
         free_parameters = self.x_mean, positive(self.x_covar_raw)
         mean = self.latent_prior.initial_test_free_mean(mean, *free_parameters, test_inputs, test_sequence_ids)
         train_parameters = (self.x_mean, self.x_covar_raw) if self.latent_prior.coupled else ()
@@ -296,7 +290,7 @@ class LatentVariableModel(nn.Module, ABC):
         fits, failures = [], []
         for latents in starts:
             try:
-                with frozen(self.parameters()):
+                with torch.enable_grad(), frozen(self.parameters()):
                     history = optimise_test_latents(
                         lambda mean, variance: lower_bound(self._joint_latents(mean, variance, num_test, *inputs)),
                         latents,

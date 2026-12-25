@@ -1,6 +1,7 @@
 """Optimisers: Adam with an L-BFGS continuation, PyTorch Adam, and Adam with the numerics of TensorFlow 1.15.
 
-:func:`minimise` is the optimisation loop of :func:`~dp_gp_lvm.fit` and of the q(X*) fit of the prediction methods.
+:func:`minimise` is the optimisation loop of the q(X*) fit and of :func:`~dp_gp_lvm.cluster_start`.
+:func:`~dp_gp_lvm.fit` uses the same Adam and L-BFGS steps, and :func:`~dp_gp_lvm.refine` uses the same L-BFGS steps.
 """
 
 from __future__ import annotations
@@ -185,8 +186,7 @@ class _CachedClosure:
             gradients = [None] * len(gradients)
         self.evaluations += 1
         self._point, self._value = point, value
-        # L-BFGS reads each gradient with ``view``, which needs contiguous memory. A gradient that passes through a
-        # transpose is not contiguous.
+        # A gradient has the layout of its parameter. L-BFGS reads it with ``view``, which needs contiguous memory.
         self._gradients = [None if item is None else item.contiguous() for item in gradients]
 
 

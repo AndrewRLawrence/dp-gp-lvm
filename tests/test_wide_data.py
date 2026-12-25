@@ -36,9 +36,10 @@ def test_compressed_data_have_the_inner_products_of_the_rows(
     assert small.shape == (N, N)
     assert small.dtype == dtype
     products = (y.double() @ y.double().T).to(dtype)
-    torch.testing.assert_close(small @ small.T, products, rtol=0.0, atol=20.0 * WIDE * torch.finfo(dtype).eps)
-    assert compress(y[:, : 4 * N]) is not y
-    assert compress(y[:, : 4 * N]).shape == (N, 4 * N)
+    limit = 50.0 * torch.finfo(dtype).eps * float(torch.linalg.matrix_norm(products, 2))
+    torch.testing.assert_close(small @ small.T, products, rtol=0.0, atol=limit)
+    not_wide = y[:, : 4 * N]
+    assert compress(not_wide) is not_wide
 
 
 @pytest.mark.parametrize("options", [{}, {"mean_function": LinearMean}, {"prior": True}], ids=["", "mean", "prior"])
@@ -48,7 +49,7 @@ def test_a_fit_gives_the_same_result_with_the_smaller_matrix(
 ) -> None:
     y = make_data(rng)
     y_test = y[N:].copy()
-    y_test[:, 70:] = np.nan
+    y_test[:, 80:] = np.nan
     y_test[0, 5:20] = np.nan
     shapes: list[tuple[int, ...]] = []
 
@@ -68,7 +69,7 @@ def test_a_fit_gives_the_same_result_with_the_smaller_matrix(
         model: Any = {
             "bgplvm": lambda: BayesianGPLVM(y[:N], Q, M, **kwargs),
             "mrd": lambda: MRD(views, Q, M, **kwargs),
-            "dp_gp_lvm": lambda: DPGPLVM(y[:N], Q, M, 2, **kwargs),
+            "dp_gp_lvm": lambda: DPGPLVM(y[:N], Q, M, 2, expectation="mixture", **kwargs),
         }[name]()
         history = fit(model, 8, optimiser="adam")
         assert model._compressed is None
@@ -79,8 +80,10 @@ def test_a_fit_gives_the_same_result_with_the_smaller_matrix(
 
     monkeypatch.setattr(_collapsed, "compress", record)
     actual, expected = results(4), results(np.inf)
-    # The DP-GP-LVM has one kernel for each observed dimension, so it needs the data.
-    assert ((N, N) in shapes) == (name != "dp_gp_lvm")
+    # The fit and the prediction use the smaller matrices. In the DP-GP-LVM, each observed dimension has its own weights
+    # for the kernels, so it needs the data.
+    for size in (N, N + N_TEST):
+        assert ((size, size) in shapes) == (name != "dp_gp_lvm")
     for value, reference in zip(actual, expected, strict=True):
         np.testing.assert_allclose(value, reference, rtol=1e-8, atol=1e-10)
 

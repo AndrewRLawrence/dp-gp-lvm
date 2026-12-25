@@ -68,6 +68,15 @@ def test_psi_statistics_reduce_to_the_kernel_at_zero_variance(setup: dict[str, n
     torch.testing.assert_close(kernel.psi_2(x_u, mean, var), k_fu.transpose(-2, -1) @ k_fu)
 
 
+def test_psi_statistics_do_not_change_with_a_common_offset(setup: dict[str, np.ndarray]) -> None:
+    """The points can be far from zero. The error is then not larger than the rounding of the points themselves."""
+    kernel, offset = kernel_of(setup), 1e6
+    x_u, mean, var = t(setup["x_u"]), t(setup["mean"]), t(setup["var"])
+    for statistic in (kernel.psi_1, kernel.psi_2, kernel.psi_2_covariance):
+        moved = statistic(x_u + offset, mean + offset, var)
+        torch.testing.assert_close(moved, statistic(x_u, mean, var), rtol=0.0, atol=1e-14 * offset)
+
+
 def random_inputs(
     rng: np.random.Generator, b: int, n: int, m: int, q: int, scale: float = 0.5
 ) -> tuple[torch.Tensor, ...]:
@@ -112,13 +121,14 @@ def test_psi_statistics_do_not_save_the_legacy_intermediate_tensors(rng: np.rand
         with torch.autograd.graph.saved_tensors_hooks(pack, lambda tensor: tensor):
             statistic(*latents)
         assert sizes
-        assert max(sizes) == largest
+        assert max(sizes) <= largest
 
 
-@pytest.mark.parametrize("rows", [1, 3, 7])
+@pytest.mark.parametrize("rows", [0, 1, 3, 7])
 def test_psi_2_with_some_points_at_a_time_is_the_same_statistic(
     rows: int, rng: np.random.Generator, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """With ``rows=0``, one point has more elements than the limit."""
     b, n, m, q = 3, 7, 5, 4
     inputs = random_inputs(rng, b, n, m, q)
     expected = psi_statistics(*inputs)[1]

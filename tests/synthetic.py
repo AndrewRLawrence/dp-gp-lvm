@@ -36,3 +36,17 @@ def two_group_data(rng: np.random.Generator, num_samples: int = 60, dims_per_gro
         samples = rng.multivariate_normal(np.zeros(num_samples), covariance, size=dims_per_group, method="cholesky")
         groups.append(samples.T)
     return standardise(np.hstack(groups))
+
+
+#: The group of each column of :func:`two_clear_groups`.
+TRUE_GROUPS = np.repeat([0, 1], 4)
+
+
+def two_clear_groups(rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+    """Return data ``(24, 8)`` and their latent points. Each half of the columns depends on one latent dimension."""
+    x = rng.standard_normal((24, 2))
+    columns = []
+    for latent in x.T:
+        covariance = np.exp(-0.5 * (latent[:, None] - latent) ** 2) + 0.01 * np.eye(24)
+        columns.append(np.linalg.cholesky(covariance) @ rng.standard_normal((24, 4)))
+    return standardise(np.hstack(columns)), x

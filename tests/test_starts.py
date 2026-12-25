@@ -5,8 +5,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import torch
-from helpers import randomise
-from test_refinement import TRUE_GROUPS, D, M, N, Q, same_partition, two_clear_groups
+from helpers import randomise, same_partition
+from synthetic import TRUE_GROUPS, two_clear_groups
 
 from dp_gp_lvm import DPGPLVM, BayesianGPLVM, GPPrior, LinearMean, cluster_start, fit
 from dp_gp_lvm import starts as module
@@ -14,7 +14,7 @@ from dp_gp_lvm._numerics import inverse_positive, positive
 from dp_gp_lvm.refinement import _groups
 from dp_gp_lvm.starts import START_LOGIT, START_LOGIT_SCALE, _separate_objective
 
-T = 4
+N, D, Q, M, T = 24, 8, 2, 6, 4
 
 
 @pytest.fixture
@@ -64,6 +64,14 @@ def test_cluster_start_finds_two_clear_groups(y: np.ndarray) -> None:
     torch.testing.assert_close(logits, expected)
     assert all(parameter.requires_grad for parameter in model.parameters())
     assert fit(model, 5)[-1] < np.inf
+
+
+def test_cluster_start_uses_the_learning_rate(y: np.ndarray) -> None:
+    histories: list[list[float]] = [[], []]
+    for rate, history in zip((0.01, 0.05), histories, strict=True):
+        cluster_start(DPGPLVM(y, Q, M, T, seed=0), 5, rate, callback=lambda _, value, h=history: h.append(value))
+    assert histories[0][0] == histories[1][0]
+    assert histories[0][1] != histories[1][1]
 
 
 def test_atoms_are_the_means_of_the_clusters_and_the_largest_cluster_is_first(

@@ -61,32 +61,42 @@ def data(rng: np.random.Generator) -> np.ndarray:
 
 
 @pytest.mark.parametrize("model", MODELS)
-def test_each_model_works_with_the_scale_of_the_data(model: Any, data: np.ndarray) -> None:
+def test_the_results_are_those_of_the_model_with_the_scale_of_the_data(model: Any, data: np.ndarray) -> None:
     train, test = data[:N], data[N:].copy()
-    estimator = make(model).fit(train)
-    assert isinstance(estimator.model_, model)
-    assert estimator.n_features_in_ == D
-    assert estimator.embedding_.shape == (N, Q)
-    assert estimator.transform(test).shape == (5, Q)
-    np.testing.assert_array_equal(estimator.embedding_, estimator.model_.latent_mean.detach().numpy())
-    # The predictions at the latent means are near the data, on its scale.
-    error = (estimator.inverse_transform(estimator.embedding_) - train) / train.std(axis=0)
-    assert np.sqrt(np.mean(error**2)) < 1.1
-
     test[1:3, 4] = np.nan
     test[4, 0] = np.nan
-    filled, std = estimator.impute(test, return_std=True)
     missing = np.isnan(test)
-    np.testing.assert_array_equal(filled[~missing], test[~missing])
+    estimator = make(model).fit(train)
+    trained, mean, scale = estimator.model_, estimator.mean_, estimator.scale_
+    assert isinstance(trained, model)
+    assert estimator.n_features_in_ == D
+    np.testing.assert_array_equal(estimator.embedding_, trained.latent_mean.detach().numpy())
+    has_views = issubclass(model, MRD | SVIMRD)
+    scaled = np.split((test - mean) / scale, [2], axis=1) if has_views else (test - mean) / scale
+
+    latents = trained.predict_new_latent_variables(scaled, iterations=10)
+    np.testing.assert_array_equal(estimator.transform(test), latents.latent_mean.numpy())
+    log_scales = np.where(missing, 0.0, np.log(scale)).sum()
+    assert estimator.score(test) == pytest.approx((float(latents.bound.test_log_likelihood) - log_scales) / len(test))
+
+    with torch.no_grad():
+        predicted, _ = trained.predict_observations(latents.latent_mean, torch.zeros_like(latents.latent_mean))
+    np.testing.assert_allclose(estimator.inverse_transform(latents.latent_mean), mean + scale * predicted.numpy())
+
+    bound = trained.predict_missing_data(scaled, iterations=10).bound
+    moments = (bound.means, bound.variances) if has_views else ([bound.mean], [bound.variance])
+    filling, variance = (torch.hstack(values).numpy() for values in moments)
+    filled, std = estimator.impute(test, return_std=True)
+    np.testing.assert_allclose(filled, np.where(missing, mean + scale * filling, test))
+    np.testing.assert_allclose(std, np.where(missing, scale * np.sqrt(variance), 0.0))
     np.testing.assert_array_equal(estimator.impute(test), filled)
-    assert np.all(std[missing] > 0.0)
-    assert np.all(std[~missing] == 0.0)
-    assert np.all(np.abs(filled - train.mean(axis=0))[missing] < 5.0 * train.std(axis=0)[np.nonzero(missing)[1]])
 
 
 def test_groups(data: np.ndarray) -> None:
-    dp = make(DPGPLVM).fit(data)
-    np.testing.assert_array_equal(dp.groups_, dp.model_.assignments.detach().numpy().argmax(axis=1))
+    for model in (DPGPLVM, SVIDPGPLVM):
+        dp = make(model, iterations=1).fit(data)
+        assert len(set(dp.groups_)) > 1
+        np.testing.assert_array_equal(dp.groups_, dp.model_.assignments.detach().numpy().argmax(axis=1))
     np.testing.assert_array_equal(make(MRD).fit(data).groups_, [0, 0, 1, 1, 1, 1])
     np.testing.assert_array_equal(make().fit(data).groups_, np.zeros(D))
 
@@ -111,14 +121,14 @@ def test_estimator_does_the_restarts_and_the_moves(data: np.ndarray) -> None:
     assert make(DPGPLVM, seed=3, refine_iterations=10).fit(data).objective_ < estimator.objective_
 
 
-@pytest.mark.parametrize(("model", "steps"), [(DPGPLVM, 1500), (BayesianGPLVM, None)])
+@pytest.mark.parametrize(("model", "expected"), [(DPGPLVM, [(1500, 5)]), (SVIDPGPLVM, []), (BayesianGPLVM, [])])
 def test_default_moves_are_for_the_dp_gp_lvm(
-    model: Any, steps: int | None, data: np.ndarray, monkeypatch: pytest.MonkeyPatch
+    model: Any, expected: list[tuple[int, int]], data: np.ndarray, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls = []
-    monkeypatch.setattr("dp_gp_lvm.estimator.refine", lambda _, steps, seed: calls.append(steps))
-    make(model, refine_iterations=None).fit(data)
-    assert calls == ([] if steps is None else [steps])
+    monkeypatch.setattr("dp_gp_lvm.estimator.refine", lambda _, steps, seed: calls.append((steps, seed)))
+    make(model, refine_iterations=None, seed=5).fit(data)
+    assert calls == expected
 
 
 def test_sequences(data: np.ndarray) -> None:
@@ -126,6 +136,7 @@ def test_sequences(data: np.ndarray) -> None:
     prior = partial(GPPrior, kernel=ARDMatern32Kernel)
     estimator = make(prior=prior).fit(data[:N], inputs=times, sequence_ids=ids)
     assert estimator.model_.latent_prior.kernel_family is ARDMatern32Kernel
+    np.testing.assert_array_equal(estimator.embedding_, estimator.model_.latent_mean.detach().numpy())
     mean, std = estimator.predict([10.0, 11.0, 12.0], [0, 1, 0], return_std=True)
     assert mean.shape == std.shape == (3, D)
     np.testing.assert_array_equal(estimator.predict([10.0, 11.0, 12.0], [0, 1, 0]), mean)
@@ -175,9 +186,9 @@ def test_wrong_arguments(data: np.ndarray) -> None:
         make(latent_prior=GPPrior(times)).fit(data, inputs=times)
     with pytest.raises(ValueError, match="finite values, or NaN"):
         make(SVIBayesianGPLVM).fit(np.where(data == data[2, 1], np.inf, data))
-    # This error comes before the training.
+    options = {"callback": lambda *_: pytest.fail("The training started.")}
     with pytest.raises(TypeError, match="refine needs a DPGPLVM"):
-        make(refine_iterations=5, iterations=10**9).fit(data)
+        make(refine_iterations=5, fit_options=options).fit(data)
 
 
 def test_new_data_must_have_all_columns(data: np.ndarray) -> None:
@@ -243,13 +254,12 @@ def test_options_of_the_training(data: np.ndarray) -> None:
     options = {"optimiser": "adam", "callback": lambda seed, step, objective: seeds.append(seed)}
     estimator = make(fit_options=options).fit(data)
     assert seeds == 15 * [0] + 15 * [1]
-    assert len(estimator.restart_objectives_) == 2
+    second = make(restarts=1, seed=1, fit_options=options).fit(data)
+    assert estimator.restart_objectives_[1] == second.objective_ != estimator.restart_objectives_[0]
 
 
 def test_tools_of_scikit_learn(data: np.ndarray) -> None:
     pipeline = make_pipeline(StandardScaler(), make())
     assert pipeline.fit_transform(data[:N]).shape == (N, Q)
     assert pipeline.transform(data[N:]).shape == (5, Q)
-    search = GridSearchCV(make(restarts=1), {"num_latent_dims": [1, 2]}, cv=2).fit(data)
-    assert search.best_params_["num_latent_dims"] in (1, 2)
-    assert torch.is_tensor(search.best_estimator_.model_.x_mean)
+    GridSearchCV(make(restarts=1), {"num_latent_dims": [1, 2]}, cv=2).fit(data)

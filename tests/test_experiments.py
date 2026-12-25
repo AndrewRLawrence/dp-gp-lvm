@@ -94,8 +94,7 @@ def check_restarts(path: Path, seeds: list[int]) -> None:
     np.testing.assert_allclose(config["restart_objectives"], objectives, rtol=1e-12)
 
 
-@pytest.mark.parametrize("restarts", [1, 2])
-@pytest.mark.parametrize("case", sorted(CASES))
+@pytest.mark.parametrize(("case", "restarts"), [("synthetic-missing", 1), *((case, 2) for case in sorted(CASES))])
 def test_experiment_runs(case: str, restarts: int, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     main, arguments, num_results, legacy_seed = CASES[case]
     command = [*TINY, *arguments, "--restarts", str(restarts), "--output", str(tmp_path)]

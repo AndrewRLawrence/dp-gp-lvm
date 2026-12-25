@@ -37,7 +37,7 @@ This file records the notable changes of each version. The format follows
 - The argument `warm_up` of `fit` and `fit_restarts`: the number of steps at the start that do not change the groups.
 - `used_latent_dims`: the latent dimensions that a trained model uses, the most relevant first.
 - Missing values (`NaN`) in the test data of the models with the collapsed bound. `predict_missing_data` takes each
-  pattern of missing values, not only the first columns.
+  pattern of missing values, not only the first columns. Missing values at random need more time than missing columns.
 - `DPGPLVM` with `expectation="mixture"` also makes predictions.
 - `MissingDataBound.variance` and `ViewsMissingDataBound.variances`: the predictive variances, with the shape of the
   data. `covariance` and `covariances` give the same values as before.
@@ -74,7 +74,7 @@ same names. Change your code as follows:
   into a new model.
 - Some functions and classes that no document describes do not exist, or have a different name or different arguments:
   `mvn_log_pdf`, `log_normal_log_pdf`, `make_optimiser`, `initial_test_mean`, `fit_test_latents`, `TestLatents`,
-  `frozen`, `AdamName`, and `kernels.JITTER`.
+  `frozen`, and `AdamName`.
 - An experiment stops if a saved result has other options. Before, it kept the old result. A result of version 0.1.0a0 has
   no values for the new options, so it always stops the experiment. Use `--force` or a different `--output`.
 - In the result files of the experiments, the key `predicted_covar` is now `predicted_variance`, with the shape of the
@@ -91,7 +91,7 @@ These changes are compatible:
   uses an `N x N` matrix in place of the data, as in Damianou et al. (2016), section 3.4. Thus, do not change the training
   data in a callback of `fit`. For the same speed in your own training loop, use the context `model.constant_data()`.
 - `BayesianGPLVM` and `MRD` allow as many inducing points as observations, as `DPGPLVM`.
-- The first values of q(X\*) have a fixed seed. Thus, a second prediction of the same model gives the same result.
+- A second prediction of the same model gives the same result. Before, the first values of q(X\*) had random noise.
 - The fit of q(X\*) to test data has better starts, so the predictions can change. For data with little noise or with
   groups of observed dimensions, they are much more accurate. Each latent dimension starts at its own nearest training
   row, with the ARD weights of the dimension as the weights of the distance. Before, one training row gave the start of
@@ -122,7 +122,7 @@ These changes are compatible:
 - The objective of `DPGPLVM` stays finite if an assignment probability is exactly zero, and if a parameter of the prior
   of `α` is more than 709. Before, it became NaN.
 - The predictions work after `model.to(...)` with a different device or type. Before, they used the device and the type
-  of the constructor.
+  of the constructor. They also work inside `torch.no_grad()`.
 - A model copies its training data. Before, a model on the CPU shared the memory of a float64 tensor that you gave as
   the training data, so a later change of the tensor also changed the model.
 - `ARDRBFKernel` is accurate for inputs far from zero.

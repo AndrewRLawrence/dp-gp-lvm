@@ -83,6 +83,12 @@ class TestBoundFunctions:
         assert points.shape == (3 * N, Q)
         torch.testing.assert_close(points[N : 2 * N], mean + torch.sqrt(variance) * base[1])
 
+    def test_sample_points_with_zero_variance_have_finite_gradients(self) -> None:
+        mean, variance = torch.ones((N, Q), dtype=torch.float64), torch.zeros((N, Q), dtype=torch.float64)
+        points = sample_points(mean, variance.requires_grad_(), torch.ones((3, N, Q), dtype=torch.float64))
+        torch.testing.assert_close(points, torch.ones_like(points))
+        assert torch.isfinite(torch.autograd.grad(points.sum(), variance)[0]).all()
+
 
 class TestCollapsedOracle:
     """For an RBF kernel and Gaussian noise, the collapsed bound is the SVI bound with the best q(U)."""

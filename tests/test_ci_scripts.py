@@ -63,14 +63,14 @@ def test_badge_for_passing_reports(junit_badge: ModuleType, tmp_path: Path) -> N
 def test_badge_for_failing_reports(junit_badge: ModuleType, tmp_path: Path) -> None:
     root_suite = tmp_path / "suite.xml"
     root_suite.write_text('<testsuite tests="4" failures="1" errors="1" skipped="0"/>')
-    totals = junit_badge.count([root_suite])
-    assert junit_badge.badge(totals, reports=1)["message"] == "2 failed, 2 passed"
-    assert junit_badge.badge(totals, reports=1)["color"] == "red"
+    badge = junit_badge.badge(junit_badge.count([root_suite]))
+    assert badge["message"] == "2 failed, 2 passed"
+    assert badge["color"] == "red"
 
 
-def test_badge_without_reports(junit_badge: ModuleType, tmp_path: Path) -> None:
+def test_badge_with_a_missing_report(junit_badge: ModuleType, tmp_path: Path) -> None:
     output = tmp_path / "tests.json"
-    junit_badge.main(["--output", str(output), str(tmp_path / "missing.xml")])
+    junit_badge.main(["--output", str(output), str(write(tmp_path / "a.xml", 10)), str(tmp_path / "missing.xml")])
     assert json.loads(output.read_text())["message"] == "unknown"
 
 

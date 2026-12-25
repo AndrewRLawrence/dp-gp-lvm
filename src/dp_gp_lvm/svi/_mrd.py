@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from itertools import accumulate
 from typing import override
 
 import numpy as np
@@ -127,8 +128,8 @@ class SVIMRD(SVIModel):
     @property
     def view_slices(self) -> list[slice]:
         """The observed dimensions of each view, as slices of all observed dimensions."""
-        stops = np.cumsum(self.view_dims)
-        return [slice(int(stop - size), int(stop)) for stop, size in zip(stops, self.view_dims, strict=True)]
+        stops = accumulate(self.view_dims)
+        return [slice(stop - size, stop) for stop, size in zip(stops, self.view_dims, strict=True)]
 
     @property
     def views_train(self) -> list[torch.Tensor]:

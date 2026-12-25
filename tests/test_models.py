@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -11,7 +12,7 @@ import torch
 from helpers import copy_, gradcheck_module, kernel_columns, randomise
 from synthetic import smooth_data
 
-from dp_gp_lvm import DPGPLVM, MRD, ARDRBFKernel, BayesianGPLVM, SVIBayesianGPLVM, fit
+from dp_gp_lvm import DPGPLVM, MRD, SVIDPGPLVM, SVIMRD, ARDRBFKernel, BayesianGPLVM, SVIBayesianGPLVM, fit
 from dp_gp_lvm._bound import View
 from dp_gp_lvm._numerics import inverse_softplus, positive
 from dp_gp_lvm.distributions import log_normal_prior
@@ -102,7 +103,8 @@ class TestBayesianGPLVM:
         torch.testing.assert_close(a.x_u, b.x_u)
 
     @pytest.mark.parametrize(
-        ("q", "m", "match"), [(D, M, "latent"), (Q, N + 1, "inducing"), (0, M, "positive"), (Q, 2.0, "positive")]
+        ("q", "m", "match"),
+        [(D, M, "latent"), (Q, N + 1, "inducing"), (0, M, "positive"), (Q, 2.0, "positive"), (True, M, "positive")],
     )
     def test_invalid_arguments_raise(self, y: np.ndarray, q: int, m: int, match: str) -> None:
         with pytest.raises(ValueError, match=match):
@@ -322,3 +324,35 @@ def test_objective_does_not_save_a_tensor_for_each_pair_of_observations(name: st
         model.objective()
     assert sizes
     assert max(sizes) < n * n
+
+
+ALL_MODELS: dict[str, Callable[[np.ndarray], torch.nn.Module]] = {
+    "BayesianGPLVM": lambda y: BayesianGPLVM(y, Q, M, seed=0),
+    "MRD": lambda y: MRD([y[:, :2], y[:, 2:]], Q, M, seed=0),
+    "DPGPLVM": lambda y: DPGPLVM(y, Q, M, T, seed=0),
+    "mixture": lambda y: DPGPLVM(y, Q, M, T, expectation="mixture", seed=0),
+    "SVIBayesianGPLVM": lambda y: SVIBayesianGPLVM(y, Q, M, seed=0),
+    "SVIMRD": lambda y: SVIMRD([y[:, :2], y[:, 2:]], Q, M, seed=0),
+    "SVIDPGPLVM": lambda y: SVIDPGPLVM(y, Q, M, T, seed=0),
+}
+
+
+@pytest.mark.parametrize("name", ALL_MODELS)
+class TestAllModels:
+    def test_a_later_change_of_the_data_does_not_change_the_model(self, name: str, y: np.ndarray) -> None:
+        model = ALL_MODELS[name](y)
+        before = model().item()
+        y[:] = 0.0
+        assert model().item() == before
+
+    def test_the_gradient_works_with_vmap(self, name: str, y: np.ndarray) -> None:
+        model = ALL_MODELS[name](y)
+        gradient = torch.func.grad(lambda x_mean: torch.func.functional_call(model, {"x_mean": x_mean}, ()))
+        batch = torch.stack([model.get_parameter("x_mean").detach() + shift for shift in (0.0, 0.1, -0.2)])
+        torch.testing.assert_close(torch.func.vmap(gradient)(batch), torch.stack([gradient(x) for x in batch]))
+
+    @pytest.mark.slow
+    @pytest.mark.filterwarnings("ignore")  # PyTorch gives warnings about its own code here.
+    def test_the_objective_compiles_to_one_graph(self, name: str, y: np.ndarray) -> None:
+        model = ALL_MODELS[name](y)
+        torch.testing.assert_close(torch.compile(model, backend="aot_eager", fullgraph=True)(), model())

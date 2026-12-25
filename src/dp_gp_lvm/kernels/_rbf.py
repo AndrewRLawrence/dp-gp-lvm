@@ -165,9 +165,8 @@ class ARDRBFKernel(ElementaryKernel):
         gamma = self.ard_weights.unsqueeze(1)  # (B, 1, Q)
         log_scale = 2.0 * torch.log(self.signal_variance).unsqueeze(-1)
         limit = -2.5 * math.log(torch.finfo(gamma.dtype).eps)
-        rows = latent_mean.shape[0]
-        if latent_mean.device.type == "cpu":
-            rows = max(1, PSI_2_ELEMENTS // (gamma.shape[0] * len(first)))
+        on_cpu = latent_mean.device.type == "cpu"
+        rows = max(1, PSI_2_ELEMENTS // (gamma.shape[0] * len(first))) if on_cpu else latent_mean.shape[0]
         total = torch.zeros_like(log_scale[:, 0])
         for mean, variance in zip(latent_mean.split(rows), latent_variance.split(rows), strict=True):
             u = gamma * variance  # (B, N, Q)

@@ -266,7 +266,8 @@ Each model has these methods:
   [is not always a bound](#numerical-notes).
 - `predict_new_latent_variables(y_test)` fits q(X\*) to new data.
 - `predict_missing_data(y_observed)` fits q(X\*) to new data with missing values and predicts them. The data have all
-  `D` columns with `NaN` for a missing value, or only the first columns.
+  `D` columns with `NaN` for a missing value, or only the first columns. For the models of the paper, missing values at
+  random need more time than missing columns.
 - `predict_from_inputs(test_inputs)` predicts the data at new inputs of a `GPPrior`, without test data.
 
 `MRD` and `SVIMRD` take a list of views, with one array for each view. For an `Estimator`, give all columns and

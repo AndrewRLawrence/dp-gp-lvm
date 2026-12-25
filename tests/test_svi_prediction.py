@@ -164,12 +164,11 @@ class TestMissingData:
         data = t(y[[3, 7]].copy())
         data[0, 0] = np.nan
         initial = trained._initial_test_latents(trained.y_train, data)[0]
-        expected = trained.latent_mean.detach()[[3, 7]]
-        assert float((initial.mean.detach() - expected).abs().max()) < 0.1
+        assert torch.equal(initial.mean, trained.latent_mean[[3, 7]])
         # A row without a value in common with the training data starts at the first training point.
         empty = torch.full((1, D), np.nan, dtype=torch.float64)
         initial = trained._initial_test_latents(trained.y_train, empty)[0]
-        assert float((initial.mean - trained.latent_mean[:1]).detach().abs().max()) < 0.1
+        assert torch.equal(initial.mean, trained.latent_mean[:1])
 
 
 NEW_SAMPLES = 1024

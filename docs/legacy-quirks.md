@@ -201,9 +201,9 @@ of the training data and the test data.
   to `kernels.py` (now `kernels/_rbf.py`). The baseline code (`e494060`) did not have them, so the measurement
   script used them in their place. The values differ by about 1e-13 (relative). Without them, `cmu_swapped_legs`
   needs 12 to 22 GB of memory.
-- **The present commands** give other values. The default optimiser is now `"adam-lbfgs"`, and the fit of q(X\*) has a
-  fixed seed and a different start. The synthetic data are different samples of the same distribution. The scripts of the tag
-  give the values of this document.
+- **The present commands** give other values. The default optimiser is now `"adam-lbfgs"`, and the fit of q(X\*) has
+  different starts. The synthetic data are different samples of the same distribution. The scripts of the tag give the
+  values of this document.
 
 ### Settings
 

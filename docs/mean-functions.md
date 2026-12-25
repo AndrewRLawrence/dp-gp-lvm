@@ -79,6 +79,9 @@ exact.
 - All latent dimensions share the variances, but each latent dimension has its own weights. With `sequence_ids`, each
   sequence also has its own weights.
 - `initial=` and `fixed=` take the names `"mean_offset_variance"` and `"mean_slope_variance"`.
+- With a mean function, the model also learns the signal variance of the kernel. With a zero mean, this value is fixed at
+  1. The ratio of the variances of the kernel and of the slope is then free, so the trend can be the largest part of a
+  latent dimension.
 
 A prior for data with a trend, a season, and a smooth remainder is:
 

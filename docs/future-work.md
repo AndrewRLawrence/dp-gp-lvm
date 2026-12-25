@@ -12,6 +12,7 @@ state of the package, the idea, and the questions to answer first.
 - [Better optima for the DP groups](#better-optima-for-the-dp-groups)
 - [Mean functions](#mean-functions)
 - [The fit of a new sequence](#the-fit-of-a-new-sequence)
+- [Missing values at random](#missing-values-at-random)
 - [Long sequences](#long-sequences)
 - [References](#references)
 
@@ -158,9 +159,18 @@ For a new sequence with many missing values, the fit of q(X\*) can stop in a loc
 data sets of `experiments.hidden_groups --data synthetic --dynamic`, the MRD model with the true groups, and the test
 sequences without one half of the columns. The reference is a fit that starts at the solution for the complete data,
 which a user does not have. On three of the data sets, the lower bound was less than 3 below the reference. On the other
-two, it was 26 and 175 below the reference. There, the error of one of the four test sequences was 1.6 times that of the
-reference. More than one start is an idea to test. But a start from separate fits of the rows was not better, and a start
-at the mean of five training rows was worse.
+two, it was 27 and 188 below the reference. There, the error of one of the four test sequences was 1.6 and 1.7 times that
+of the reference. More than one start is an idea to test. But a start from separate fits of the rows was not better, and
+a start at the mean of five training rows was worse.
+
+## Missing values at random
+
+For test data, the collapsed bound has one block for all observed dimensions with values in the same rows. If the
+missing values are at random, each observed dimension is a different block, and a prediction is slow. For example,
+`Estimator.impute` of a `BayesianGPLVM` with 100 test rows and 20 columns needed 0.5 s for 4 missing columns, but 9.4 s
+for 20% missing values at random. One batch with a mark for each observed value can calculate all blocks at the same
+time. A prototype for the `BayesianGPLVM` and the `DPGPLVM` gave the same bound, and each step was 4 to 43 times faster.
+These points are open: mean functions, `MRD`, and one more argument for the psi statistics of a kernel.
 
 ## Long sequences
 

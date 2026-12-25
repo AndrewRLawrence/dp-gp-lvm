@@ -326,12 +326,12 @@ class GPPrior(LatentPrior):
     ) -> None:
         super().__init__()
         check_dtype(dtype)
-        self.register_buffer("inputs", self._as_inputs(inputs, dtype, device))
+        self.register_buffer("inputs", self._as_inputs(inputs, dtype, device).clone())
         num_points, num_input_dims = self.inputs.shape
         if sequence_ids is None:
             self.register_buffer("sequence_ids", None)
         else:
-            self.register_buffer("sequence_ids", self._as_ids(sequence_ids, num_points, device))
+            self.register_buffer("sequence_ids", self._as_ids(sequence_ids, num_points, device).clone())
         self.kernel_family = kernel
         self.mean_function_family = mean_function
         shapes = kernel.hyperparameter_shapes(num_input_dims)

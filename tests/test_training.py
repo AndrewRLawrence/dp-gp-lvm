@@ -24,6 +24,11 @@ def test_fit_reduces_the_objective(rng: np.random.Generator) -> None:
     assert [value for _, value in calls] == history
 
 
+def test_fit_rejects_an_unknown_optimiser(rng: np.random.Generator) -> None:
+    with pytest.raises(ValueError, match="optimiser must be"):
+        fit(BayesianGPLVM(smooth_data(rng), 2, 5, seed=0), 5, optimiser="sgd")  # ty: ignore[invalid-argument-type]
+
+
 def test_fit_trains_a_dirichlet_process(rng: np.random.Generator) -> None:
     dp = DirichletProcess(6, 3, rng=rng)
     history = fit(dp, 20, learning_rate=0.1, optimiser="legacy")
@@ -132,6 +137,11 @@ def test_minimise_rejects_unknown_names() -> None:
         minimise(lambda: x.sum(), [x], 5, optimiser="sgd")  # ty: ignore[invalid-argument-type]
 
 
+def test_minimise_accepts_a_parameter_with_the_layout_of_a_transposed_array() -> None:
+    weights = torch.nn.Parameter(torch.arange(6, dtype=torch.float64).reshape(2, 3).T)
+    assert minimise(lambda: ((weights - 1.0) ** 2).sum(), [weights], 20)[-1] < 1e-9
+
+
 def test_minimise_finds_the_rosenbrock_minimum() -> None:
     """Adam and then L-BFGS must find the minimum at (1, 1), and stop before the last step."""
     x = torch.tensor([-1.2, 1.0], dtype=torch.float64, requires_grad=True)
@@ -169,6 +179,25 @@ def test_minimise_stops_when_the_objective_does_not_change() -> None:
     x = torch.zeros(3, dtype=torch.float64, requires_grad=True)
     history = minimise(lambda: 1.0 + (x - x.detach()).sum(), [x], 50)
     assert history == [1.0] * (round(ADAM_FRACTION * 50) + STOP_STEPS + 1)
+
+
+def test_minimise_needs_consecutive_small_changes_to_stop() -> None:
+    """The objective changes only at each third step, so there are never three small changes in sequence."""
+    x = torch.zeros(3, dtype=torch.float64, requires_grad=True)
+    level = [1.0]
+
+    def callback(step: int, value: float) -> None:
+        level[0] = 1.0 / (1 + step // 3)
+
+    history = minimise(lambda: level[0] + (x - x.detach()).sum(), [x], 40, callback=callback)
+    assert len(history) == 40
+
+
+def test_minimise_compares_the_change_with_the_magnitude_of_the_objective() -> None:
+    """The changes of the Rosenbrock function are large, but they are small in comparison with 1e12."""
+    x = torch.tensor([-1.2, 1.0], dtype=torch.float64, requires_grad=True)
+    history = minimise(lambda: 1e12 + 100.0 * (x[1] - x[0] ** 2) ** 2 + (1.0 - x[0]) ** 2, [x], 50)
+    assert len(history) == round(ADAM_FRACTION * 50) + STOP_STEPS + 1
 
 
 def test_minimise_stops_without_a_descent_direction() -> None:
@@ -216,7 +245,7 @@ def test_minimise_rejects_a_trial_point_with_a_gradient_that_is_not_finite() -> 
 
 
 def test_minimise_shortens_a_step_after_a_cholesky_error() -> None:
-    """A failed factorisation at a line-search trial point gives an infinite objective, so the line search goes on."""
+    """A failed factorisation at a trial point gives a finite objective above all earlier values."""
     x = torch.zeros(2, dtype=torch.float64, requires_grad=True)
     calls = 0
 

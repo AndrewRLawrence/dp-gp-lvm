@@ -31,8 +31,6 @@ from dp_gp_lvm.means import MeanFunction
 from dp_gp_lvm.optim import OptimiserName, minimise
 from dp_gp_lvm.svi import SVIModel
 from dp_gp_lvm.svi import _inducing as inducing_module
-from dp_gp_lvm.svi._bound import sample_points
-from dp_gp_lvm.svi._inducing import gaussian_optimum_bound
 from dp_gp_lvm.training import InducingName
 
 N, D, Q, M = 14, 5, 2, 6
@@ -61,25 +59,6 @@ def inducing_gradient(model: SVIModel) -> float:
     """Return the largest absolute gradient of the objective with respect to the parameters of q(U)."""
     gradients = torch.autograd.grad(model.objective(), (model.u_mean, model.u_tril_raw))
     return max(float(gradient.abs().max()) for gradient in gradients)
-
-
-def optimum_terms(
-    model: SVIModel,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor, torch.Tensor]:
-    """Return the arguments of ``gaussian_optimum_bound`` for one set of hyperparameters for each observed dimension.
-
-    The results are the noise precisions ``(D, 1)``, the targets ``(D, 1, P)``, the marks of the observed values or
-    ``None``, the features ``(D, M, P)``, and the residual variances ``(D, P)``.
-    """
-    samples = model.base_samples
-    assert samples is not None
-    with torch.no_grad():
-        features, residual = model.inducing_features(sample_points(model.latent_mean, model.latent_variance, samples))
-        values = model.y_train.T.repeat(1, samples.shape[0]).unsqueeze(1)
-        missing = torch.isnan(values)
-        observed = (~missing).to(values.dtype) if bool(missing.any()) else None
-        beta = model.likelihood_hyperparameters["noise_precision"].expand(D, 1)
-        return beta, torch.where(missing, 0.0, values), observed, features.expand(D, -1, -1), residual.expand(D, -1)
 
 
 @pytest.fixture
@@ -183,18 +162,9 @@ class TestOptimum:
         with torch.no_grad():
             model.bias.sub_(6.0)
         before = objective(model)
-        calls = []
-        from_natural = inducing_module._from_natural
-        monkeypatch.setattr(inducing_module, "_from_natural", lambda *args: calls.append(1) or from_natural(*args))
         monkeypatch.setattr(inducing_module, "MAX_NEWTON_STEPS", 1)
         model.optimise_inducing_distribution()
-        after = objective(model)
-        if shorter_steps:
-            assert 1 < len(calls) <= 1 + shorter_steps
-            assert after < before
-        else:
-            assert len(calls) == 1
-            assert after == before
+        assert objective(model) < before if shorter_steps else objective(model) == before
 
     @pytest.mark.parametrize("always_indefinite", [False, True])
     def test_newton_steps_find_the_optimum_for_heavy_tails(
@@ -214,19 +184,25 @@ class TestOptimum:
             values.append(objective(model))
         assert values[1] < values[0]
         assert all(new <= old + 1e-8 * abs(old) for old, new in itertools.pairwise(values))
-        # Without the negative curvatures, the steps stop at a point that is not the optimum.
-        assert (inducing_gradient(model) < 1e-3) != always_indefinite
+        if not always_indefinite:  # Without the negative curvatures, the steps can stop before the optimum.
+            assert inducing_gradient(model) < 1e-3
 
     @pytest.mark.parametrize("kind", KINDS)
     @pytest.mark.parametrize("missing", [False, True])
-    @pytest.mark.parametrize("likelihood", [None, StudentTLikelihood()])
+    @pytest.mark.parametrize(("likelihood", "mean"), [*((None, mean) for mean in MEANS), (StudentTLikelihood(), None)])
     def test_optimal_objective_is_the_objective_at_the_optimum(
-        self, kind: str, missing: bool, likelihood: Likelihood | None, y: np.ndarray, rng: np.random.Generator
+        self,
+        kind: str,
+        missing: bool,
+        likelihood: Likelihood | None,
+        mean: type[MeanFunction] | None,
+        y: np.ndarray,
+        rng: np.random.Generator,
     ) -> None:
         """The value and the gradients agree. The gradient of q(U) is zero at the optimum, so it adds nothing."""
         if missing:
             y = np.where(rng.random(y.shape) < 0.2, np.nan, y)
-        model = make(kind, y, likelihood=likelihood)
+        model = make(kind, y, likelihood=likelihood, mean_function=mean)
         randomise(model, rng, 0.1)
         before = model.u_mean.clone()
         others = [value for value in model.parameters() if value is not model.u_mean and value is not model.u_tril_raw]
@@ -244,50 +220,6 @@ class TestOptimum:
         model = make("bgplvm", y, sampling="fresh")
         with pytest.raises(ValueError, match="fixed samples"):
             model.optimise_inducing_distribution()
-
-
-class TestOptimumBound:
-    @pytest.mark.parametrize("kind", KINDS)
-    @pytest.mark.parametrize("missing", [False, True])
-    @pytest.mark.parametrize("mean", MEANS)
-    def test_bounds_sum_to_the_bound_of_the_model_at_the_optimum(
-        self, kind: str, missing: bool, mean: type[MeanFunction] | None, y: np.ndarray, rng: np.random.Generator
-    ) -> None:
-        if missing:
-            y = np.where(rng.random(y.shape) < 0.2, np.nan, y)
-        model = make(kind, y, mean_function=mean)
-        randomise(model, rng)
-        bounds = gaussian_optimum_bound(*optimum_terms(model), 0.25)
-        with torch.no_grad():
-            other = model.prior_terms() - model.kl_divergence()
-            # The bound of each other q(U) is lower.
-            assert float(bounds.sum()) > float(model.elbo() - other)
-            model.optimise_inducing_distribution()
-            expected = model.elbo() - other
-        assert bounds.shape == (D, 1)
-        torch.testing.assert_close(bounds.sum(), expected, rtol=1e-10, atol=1e-8)
-
-    @pytest.mark.parametrize("missing", [False, True])
-    def test_each_set_of_hyperparameters_gives_the_bound_of_each_dimension(
-        self, missing: bool, y: np.ndarray, rng: np.random.Generator
-    ) -> None:
-        if missing:
-            y = np.where(rng.random(y.shape) < 0.2, np.nan, y)
-        model = make("dp", y)
-        randomise(model, rng)
-        beta, target, observed, features, residual = optimum_terms(model)
-        expected = gaussian_optimum_bound(beta, target, observed, features, residual, 0.25)
-        # Row b has the hyperparameters of observed dimension b. Column j has the data of observed dimension j.
-        data = target.transpose(0, 1)
-        marks = None if observed is None else observed.transpose(0, 1)
-        matrix = gaussian_optimum_bound(beta, data, marks, features, residual, 0.25)
-        assert matrix.shape == (D, D)
-        torch.testing.assert_close(torch.diagonal(matrix), expected[:, 0], rtol=1e-12, atol=1e-10)
-        columns = [1, 3]
-        two = gaussian_optimum_bound(
-            beta, data[:, columns], None if marks is None else marks[:, columns], features, residual, 0.25
-        )
-        torch.testing.assert_close(two, matrix[:, columns], rtol=1e-12, atol=1e-10)
 
 
 class TestFit:

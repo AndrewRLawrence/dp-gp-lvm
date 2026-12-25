@@ -12,7 +12,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from dp_gp_lvm._base import TEST_FIT_SEED, LatentVariableModel, check_positive_int, expand_test_data
+from dp_gp_lvm._base import LatentVariableModel, check_positive_int, expand_test_data
 from dp_gp_lvm._numerics import DTYPE, ArrayInput, raw_parameters
 from dp_gp_lvm.kernels import Kernel
 from dp_gp_lvm.latent_priors import JointLatents, LatentPrior
@@ -60,6 +60,10 @@ MIN_FIXED_SAMPLES = 4
 
 #: The default number of samples of each latent point in :meth:`SVIModel.evaluate`.
 EVALUATION_SAMPLES = 64
+
+
+#: The seed of the samples in a fit of test data. A second call with the same arguments thus gives the same result.
+TEST_FIT_SEED = 20190610
 
 
 #: The seed of the samples in :meth:`SVIModel.evaluate`. It is not :data:`TEST_FIT_SEED`, because the values that a fit

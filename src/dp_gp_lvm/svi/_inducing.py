@@ -63,9 +63,8 @@ def _from_natural(precision: torch.Tensor, linear: torch.Tensor) -> tuple[torch.
     1)``.
     """
     factor = torch.linalg.cholesky(precision)
-    covariance = torch.cholesky_inverse(factor)
     mean = torch.cholesky_solve(linear, factor).squeeze(-1)
-    return mean, torch.linalg.cholesky(0.5 * (covariance + transpose(covariance)))
+    return mean, torch.linalg.cholesky(torch.cholesky_inverse(factor))
 
 
 class _Bound:
@@ -195,7 +194,7 @@ def optimal_inducing_distribution(
                 f_mean, f_variance = function_moments(bound.features, bound.residual, trial_mean, trial_tril)
                 expected, gradient_mean, gradient_variance = bound.data_terms(f_mean, f_variance)
                 trial_value = expected - whitened_kl(trial_mean, trial_tril)
-                better = (trial_value >= value - ROUNDING * value.abs().clamp_min(1.0)) & ~accepted
+                better = trial_value >= value - ROUNDING * value.abs().clamp_min(1.0)
                 new_mean = torch.where(better.unsqueeze(-1), trial_mean, new_mean)
                 new_tril = torch.where(better.reshape(-1, 1, 1), trial_tril, new_tril)
                 new_value = torch.where(better, trial_value, new_value)
