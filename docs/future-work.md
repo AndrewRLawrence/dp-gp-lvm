@@ -266,8 +266,8 @@ are candidates. Read the licence before you add one to the repository.
 
 | Data | Groups | Sequences |
 |---|---|---|
-| Walks of different subjects of the [CMU database](http://mocap.cs.cmu.edu/) | The persons | Joint angles, 120 frames per second |
-| [Appliances energy prediction](https://archive.ics.uci.edu/dataset/374/appliances+energy+prediction) (CC BY 4.0) | The rooms of a house, the weather, and two columns with random values | Temperatures and humidities, 10 minutes per row, 4.5 months |
+| Motions of different subjects of the [CMU database](http://mocap.cs.cmu.edu/) (free to use) | The persons. Subjects 18 and 19, 20 and 21, 22 and 23, and 33 and 34 are pairs of persons, recorded at the same time | Joint angles, 120 frames per second |
+| [Appliances energy prediction](https://archive.ics.uci.edu/dataset/374/appliances+energy+prediction) (CC BY 4.0) | Indoor temperatures, indoor humidities, and the weather. The rooms are not the groups: the temperature of a room follows the temperatures of the other rooms, not its own humidity | 10 minutes per row, 4.5 months |
 | [Daily and sports activities](https://archive.ics.uci.edu/dataset/256/daily+and+sports+activities) (CC BY 4.0) | Five sensor units on the body, each with nine sensors | 25 rows per second, 8 persons, 19 activities |
 | [Gait in Parkinson's disease](https://physionet.org/content/gaitpdb/) (ODC-BY 1.0) | The two feet, each with eight force sensors | 100 rows per second, approximately 2 minutes for each walk |
 
