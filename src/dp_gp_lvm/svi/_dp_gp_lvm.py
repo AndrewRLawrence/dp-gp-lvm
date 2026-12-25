@@ -2,28 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import override
 
 import torch
-from torch import nn
 
-from dp_gp_lvm._base import DEFAULT_INDUCING_POINTS, DEFAULT_LATENT_DIMS, check_positive_int
-from dp_gp_lvm._numerics import DTYPE, ArrayInput, as_numpy
+from dp_gp_lvm._base import DEFAULT_INDUCING_POINTS, DEFAULT_LATENT_DIMS, check_truncation_level
+from dp_gp_lvm._numerics import DTYPE, ArrayInput, as_numpy, positive_values
 from dp_gp_lvm.dirichlet_process import DEFAULT_ALPHA_PRIOR, DEFAULT_TRUNCATION_LEVEL, DirichletProcess
 from dp_gp_lvm.kernels import ARDRBFKernel, Kernel, KernelFamily
 from dp_gp_lvm.latent_priors import LatentPrior
 from dp_gp_lvm.likelihoods import Likelihood
-from dp_gp_lvm.means import MeanFunction, positive_mean_parameters, raw_mean_parameters, total_ard_weights
-from dp_gp_lvm.svi._base import (
-    DEFAULT_SAMPLES,
-    Sampling,
-    SingleViewSVIModel,
-    log_normal_prior,
-    positive_values,
-    raw_parameters,
-)
-from dp_gp_lvm.svi._bound import function_moments, inducing_features
+from dp_gp_lvm.means import MeanFunction, raw_mean_parameters
+from dp_gp_lvm.svi._base import DEFAULT_SAMPLES, Sampling, SingleViewSVIModel
 
 
 class SVIDPGPLVM(SingleViewSVIModel):
@@ -101,10 +92,7 @@ class SVIDPGPLVM(SingleViewSVIModel):
         device: torch.device | str | None = None,
     ) -> None:
         y_np = as_numpy(y_train)
-        check_positive_int("truncation_level", truncation_level)
-        if truncation_level > min(y_np.shape):
-            msg = "The truncation level must not be more than the number of observations or observed dimensions."
-            raise ValueError(msg)
+        check_truncation_level(truncation_level, y_np.shape)
         super().__init__(
             y_np,
             num_latent_dims,
@@ -121,15 +109,14 @@ class SVIDPGPLVM(SingleViewSVIModel):
         )
         self.truncation_level = truncation_level
         self.kernel_family = kernel
-        self.x_u = nn.Parameter(self._tensor(self._inducing_init(num_inducing_points)))
+        self.x_u = self._inducing_parameter()
         self.dp = DirichletProcess(
             self.num_dims, truncation_level, alpha_prior_params, mask_size, rng=self._rng, dtype=dtype, device=device
         )
-        kernel_shapes = kernel.hyperparameter_shapes(num_latent_dims)
-        self.kernel_atoms_raw = raw_parameters(kernel_shapes, truncation_level, dtype, device)
-        self.likelihood_atoms_raw = raw_parameters(
-            self.likelihood.hyperparameter_shapes(), truncation_level, dtype, device
+        self.kernel_atoms_raw = self._initial_parameters(
+            kernel.hyperparameter_shapes(num_latent_dims), truncation_level
         )
+        self.likelihood_atoms_raw = self._initial_parameters(self.likelihood.hyperparameter_shapes(), truncation_level)
         self.mean_atoms_raw = raw_mean_parameters(mean_function, num_latent_dims, truncation_level, dtype, device)
 
     @property
@@ -147,18 +134,37 @@ class SVIDPGPLVM(SingleViewSVIModel):
         """The likelihood hyperparameters of each DP atom, each with the shape ``(T, K)``."""
         return positive_values(self.likelihood_atoms_raw)
 
+    def _build(self, values: Sequence[torch.Tensor]) -> tuple[Kernel, dict[str, torch.Tensor], MeanFunction | None]:
+        """Return the kernels, the likelihood hyperparameters, and the mean functions for ``B`` sets of hyperparameters.
+
+        ``values`` has the hyperparameters in the order of :meth:`_raw_hyperparameters`, each with ``B`` rows.
+        """
+        rest = iter(values)
+        kernel, likelihood, variances = (
+            {name: next(rest) for name in raw}
+            for raw in (self.kernel_atoms_raw, self.likelihood_atoms_raw, self.mean_atoms_raw)
+        )
+        family = self.mean_function_family
+        return self.kernel_family.build(kernel), likelihood, None if family is None else family.build(variances)
+
+    def _expected(self, atoms: Mapping[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        """Return the expected value of each hyperparameter for each observed dimension (paper eqs. 22 and 23)."""
+        phi = self.assignments
+        return {name: phi @ atom for name, atom in atoms.items()}
+
     @property
+    @override
     def kernel(self) -> Kernel:
         """The kernel of each observed dimension, with the expected hyperparameters. The batch size is ``D``."""
-        phi = self.assignments
-        return self.kernel_family.build({name: phi @ atom for name, atom in self.kernel_atoms.items()})
+        return self.kernel_family.build(self._expected(self.kernel_atoms))
 
     @property
     def mean_atoms(self) -> dict[str, torch.Tensor]:
         """The weight variances of the mean function of each DP atom, each with the shape ``(T, K)``."""
-        return positive_mean_parameters(self.mean_atoms_raw)
+        return positive_values(self.mean_atoms_raw)
 
     @property
+    @override
     def mean_function(self) -> MeanFunction | None:
         """The mean function of each observed dimension, or ``None`` for a zero mean. The batch size is ``D``.
 
@@ -166,46 +172,17 @@ class SVIDPGPLVM(SingleViewSVIModel):
         """
         if self.mean_function_family is None:
             return None
-        phi = self.assignments
-        return self.mean_function_family.build({name: phi @ atom for name, atom in self.mean_atoms.items()})
-
-    @property
-    def ard_weights(self) -> torch.Tensor:
-        """The ARD weights of each observed dimension, with the shape ``(D, Q)``, with those of the mean function."""
-        return total_ard_weights(self.kernel, self.mean_function)
-
-    @property
-    def inducing_input(self) -> torch.Tensor:
-        """The inducing inputs, with the shape ``(M, Q)``."""
-        return self.x_u
+        return self.mean_function_family.build(self._expected(self.mean_atoms))
 
     @property
     @override
     def likelihood_hyperparameters(self) -> dict[str, torch.Tensor]:
         """The expected likelihood hyperparameters of each observed dimension, each with the shape ``(D, K)``."""
-        phi = self.assignments
-        return {name: phi @ atom for name, atom in self.likelihood_atoms.items()}
+        return self._expected(self.likelihood_atoms)
 
     @override
-    def function_moments(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        return function_moments(self.kernel, self.x_u, x, self.u_mean, self.u_tril, self.mean_function)
-
-    @override
-    def inducing_features(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        return inducing_features(self.kernel, self.x_u, x, self.mean_function)
-
-    def mean_weights(self) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return the posterior means and variances of the weights of the mean function, each with the shape ``(D, K)``.
-
-        The order of the weights is the order of the basis functions: for :class:`~dp_gp_lvm.LinearMean`, the offset
-        and then the slopes. The offset does not include the bias.
-        """
-        return self._weight_moments(self.mean_function)
-
-    def hyperprior_log_likelihood(self) -> torch.Tensor:
-        """Return the standard log-normal log density of all DP atoms (paper eq. 9)."""
-        prior = log_normal_prior(self.kernel_atoms) + log_normal_prior(self.likelihood_atoms)
-        return prior if self.mean_function_family is None else prior + log_normal_prior(self.mean_atoms)
+    def _raw_hyperparameters(self) -> list[torch.Tensor]:
+        return [*self.kernel_atoms_raw.values(), *self.likelihood_atoms_raw.values(), *self.mean_atoms_raw.values()]
 
     @override
     def prior_terms(self) -> torch.Tensor:

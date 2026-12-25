@@ -19,7 +19,7 @@ import numpy as np
 import torch
 from torch.nn import functional
 
-from dp_gp_lvm._numerics import column_scale, gauss_hermite
+from dp_gp_lvm._numerics import LOG_2PI, column_scale, gauss_hermite
 
 __all__ = [
     "UNIT_INTERVAL_MARGIN",
@@ -42,7 +42,6 @@ MIN_VARIANCE = 1.0e-12
 #: The distance from 0 and from 1 that keeps a probability or a proportion in the open interval.
 UNIT_INTERVAL_MARGIN = 1.0e-6
 
-_LOG_2PI = math.log(2.0 * math.pi)
 
 type Hyperparameters = Mapping[str, torch.Tensor]
 
@@ -79,6 +78,9 @@ class Likelihood(ABC):
     #: If true, the values for the PCA start are scaled to zero mean and unit variance for each observed dimension.
     standardise_start: bool = True
 
+    #: The smallest and the largest value that the data can have.
+    data_range: tuple[float, float] = (-math.inf, math.inf)
+
     def __init__(self, num_quadrature_points: int = GAUSS_HERMITE_POINTS) -> None:
         if num_quadrature_points <= 0:
             msg = f"The number of quadrature points must be positive. The value is {num_quadrature_points}."
@@ -114,9 +116,15 @@ class Likelihood(ABC):
 
         The function maps the data ``(N, D)`` to the real line and replaces each missing value with the mean of its
         observed dimension. If :attr:`standardise_start` is true, it scales each dimension to zero mean and unit
-        variance. Each observed dimension must have an observed value.
+        variance. Each observed dimension must have an observed value. The function raises a ``ValueError`` if a value
+        is not in the :attr:`data_range`.
         """
-        values = self.to_real_line(np.asarray(y, dtype=np.float64))
+        y = np.asarray(y, dtype=np.float64)
+        low, high = self.data_range
+        if np.nanmin(y) < low or np.nanmax(y) > high:
+            msg = f"The data of a {type(self).__name__} must have values from {low:g} to {high:g}."
+            raise ValueError(msg)
+        values = self.to_real_line(y)
         values = np.where(np.isnan(values), np.nanmean(values, axis=0), values)
         if not self.standardise_start:
             return values
@@ -205,7 +213,7 @@ class GaussianLikelihood(Likelihood):
     @override
     def log_prob(self, y: torch.Tensor, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
         beta = hyperparameters["noise_precision"]
-        return 0.5 * (torch.log(beta) - _LOG_2PI - beta * (y - f) ** 2)
+        return 0.5 * (torch.log(beta) - LOG_2PI - beta * (y - f) ** 2)
 
     @override
     def conditional_mean(self, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
@@ -221,7 +229,7 @@ class GaussianLikelihood(Likelihood):
     ) -> torch.Tensor:
         """Return ``log N(y | f_mean, β⁻¹) - β f_variance / 2`` (closed form)."""
         beta = hyperparameters["noise_precision"]
-        return 0.5 * (torch.log(beta) - _LOG_2PI - beta * ((y - f_mean) ** 2 + f_variance))
+        return 0.5 * (torch.log(beta) - LOG_2PI - beta * ((y - f_mean) ** 2 + f_variance))
 
     @override
     def predictive_moments(
@@ -237,7 +245,7 @@ class GaussianLikelihood(Likelihood):
     ) -> torch.Tensor:
         """Return ``log N(y | f_mean, f_variance + β⁻¹)`` (closed form)."""
         variance = f_variance + torch.reciprocal(hyperparameters["noise_precision"])
-        return -0.5 * (torch.log(variance) + _LOG_2PI + (y - f_mean) ** 2 / variance)
+        return -0.5 * (torch.log(variance) + LOG_2PI + (y - f_mean) ** 2 / variance)
 
 
 class StudentTLikelihood(Likelihood):
@@ -350,6 +358,8 @@ class BernoulliLikelihood(Likelihood):
     The observed values are 0 or 1. The likelihood has no hyperparameters.
     """
 
+    data_range = (0.0, 1.0)
+
     @override
     def log_prob(self, y: torch.Tensor, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
         del hyperparameters
@@ -387,6 +397,8 @@ class PoissonLikelihood(Likelihood):
     The observed values are integers that are not negative. The likelihood has no hyperparameters. The expected log
     probability has a closed form.
     """
+
+    data_range = (0.0, math.inf)
 
     @override
     def log_prob(self, y: torch.Tensor, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
@@ -446,6 +458,7 @@ class BetaLikelihood(Likelihood):
     """
 
     fill_value = 0.5
+    data_range = (0.0, 1.0)
 
     @override
     def hyperparameter_shapes(self) -> dict[str, tuple[int, ...]]:

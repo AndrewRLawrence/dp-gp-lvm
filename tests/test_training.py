@@ -11,7 +11,7 @@ import torch
 from synthetic import smooth_data, two_group_data
 
 from dp_gp_lvm import DPGPLVM, BayesianGPLVM, DirichletProcess, fit, fit_restarts
-from dp_gp_lvm.optim import ADAM_FRACTION, STOP_STEPS, LegacyAdam, OptimiserName, make_optimiser, minimise
+from dp_gp_lvm.optim import ADAM_FRACTION, STOP_STEPS, LegacyAdam, OptimiserName, minimise
 
 
 def test_fit_reduces_the_objective(rng: np.random.Generator) -> None:
@@ -98,9 +98,9 @@ def test_state_dict_round_trip(rng: np.random.Generator) -> None:
 def test_legacy_adam_matches_torch_adam_closely() -> None:
     target = torch.tensor([1.0, -2.0, 3.0], dtype=torch.float64)
     results = []
-    for name in ("adam", "legacy"):
+    for optimiser_class in (torch.optim.Adam, LegacyAdam):
         x = torch.zeros(3, dtype=torch.float64, requires_grad=True)
-        optimiser = make_optimiser([x], 0.1, name)
+        optimiser = optimiser_class([x], lr=0.1)
         for _ in range(50):
             optimiser.zero_grad()
             ((x - target) ** 2).sum().backward()
@@ -124,11 +124,6 @@ def test_legacy_adam_closure_and_missing_gradients() -> None:
     assert used.detach().gt(0).all()
     torch.testing.assert_close(unused.detach(), torch.ones(2, dtype=torch.float64))
     assert optimiser.step() is None
-
-
-def test_make_optimiser_rejects_unknown_names() -> None:
-    with pytest.raises(ValueError, match="optimiser"):
-        make_optimiser([torch.zeros(1, requires_grad=True)], 0.1, "sgd")  # ty: ignore[invalid-argument-type]
 
 
 def test_minimise_rejects_unknown_names() -> None:

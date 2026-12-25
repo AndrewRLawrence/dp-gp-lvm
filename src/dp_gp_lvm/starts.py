@@ -14,18 +14,11 @@ import numpy as np
 import torch
 
 from dp_gp_lvm._base import check_positive_int
-from dp_gp_lvm._numerics import positive
-from dp_gp_lvm.distributions import log_normal_log_pdf
+from dp_gp_lvm._numerics import inverse_positive, positive
+from dp_gp_lvm.distributions import log_normal_prior
 from dp_gp_lvm.dp_gp_lvm import DPGPLVM
 from dp_gp_lvm.optim import minimise
-from dp_gp_lvm.refinement import (
-    SPLIT_ARD_OFFSET,
-    _ard_weights,
-    _atoms,
-    _DimensionBounds,
-    _inverse_positive,
-    ward_clusters,
-)
+from dp_gp_lvm.refinement import SPLIT_ARD_OFFSET, _ard_weights, _DimensionBounds, ward_clusters
 
 #: The default number of steps of :func:`cluster_start`.
 START_ITERATIONS = 500
@@ -106,10 +99,10 @@ def cluster_start(
     check_positive_int("iterations", iterations)
     check_positive_int("max_groups", max_groups)
     dp = model.dp
-    atoms = _atoms(model)
+    atoms = model._raw_hyperparameters()
     with torch.no_grad():
         phi = torch.softmax(dp.phi_logits, dim=-1)
-        raw = [_inverse_positive(phi @ positive(value)).clone() for value in atoms]
+        raw = [inverse_positive(phi @ value) for value in model._hyperparameters()]
     for value in raw:
         value.requires_grad_(True)
     bounds = _DimensionBounds(model, held=False)
@@ -133,27 +126,12 @@ def cluster_start(
 
 
 def _separate_objective(model: DPGPLVM, bounds: _DimensionBounds, raw: list[torch.Tensor]) -> torch.Tensor:
-    """Return the objective of the first part of :func:`cluster_start`.
+    """Return the objective of the first part of :func:`cluster_start`, as a scalar.
 
-    Parameters
-    ----------
-    model : DPGPLVM
-        The model.
-    bounds : _DimensionBounds
-        The lower bounds of the observed dimensions, with q(X) and the inducing inputs of the model at each call.
-    raw : list of torch.Tensor
-        The raw hyperparameters of each assignment: ARD weights ``(B, Q)``, signal variances ``(B, 1)``, and noise
-        precisions ``(B, 1)``. With a mean function, the raw weight variances follow. ``B`` is ``D`` divided by the
-        mask size.
-
-    Returns
-    -------
-    torch.Tensor
-        The objective as a scalar. It is the objective of a DP-GP-LVM with ``B`` DP components and one assignment in
-        each component, without the terms of the Dirichlet process.
+    ``raw`` has the raw hyperparameters of each of the ``B`` assignments. The result is the objective of a DP-GP-LVM
+    with ``B`` DP components and one assignment in each component, without the terms of the Dirichlet process.
     """
     values = [positive(value) for value in raw]
-    prior = torch.stack([log_normal_log_pdf(value).sum() for value in values]).sum()
     per_dimension = [value.repeat_interleave(model.dp.mask_size, dim=0) for value in values]
     dims = torch.arange(bounds.y.shape[1], device=bounds.y.device)
-    return model.kl_divergence() - bounds.pairs(per_dimension, dims).sum() - prior
+    return model.kl_divergence() - bounds.pairs(per_dimension, dims).sum() - log_normal_prior(values)

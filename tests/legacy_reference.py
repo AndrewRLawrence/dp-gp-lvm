@@ -17,13 +17,12 @@ from dataclasses import dataclass
 import torch
 
 from dp_gp_lvm import DPGPLVM, MRD, BayesianGPLVM, DirichletProcess
-from dp_gp_lvm._bound import cholesky_a, predictive_operators, whiten
-from dp_gp_lvm._numerics import ArrayInput, batch_eye, solve_lower, transpose
+from dp_gp_lvm._bound import cholesky_a, inverse_lower, whiten
+from dp_gp_lvm._numerics import ArrayInput, batch_eye, jittered_cholesky, solve_lower, transpose
 from dp_gp_lvm._numerics import trace as batch_trace
 from dp_gp_lvm.dirichlet_process import _exclusive_reverse_cumsum
 from dp_gp_lvm.distributions import beta_entropy, gamma_entropy, kl_standard_normal, multinomial_entropy
 from dp_gp_lvm.kernels import ARDRBFKernel
-from dp_gp_lvm.prediction import MissingDataBound, ViewsMissingDataBound
 
 _LOG_2PI = math.log(2.0 * math.pi)
 
@@ -34,6 +33,24 @@ class NewDataBound:
 
     lower_bound: torch.Tensor
     test_log_likelihood: torch.Tensor | None
+
+
+@dataclass(frozen=True)
+class MissingDataBound:
+    """The legacy predictive distribution. The covariance is not that of one test point (item 2)."""
+
+    lower_bound: torch.Tensor
+    mean: torch.Tensor
+    covariance: torch.Tensor
+
+
+@dataclass(frozen=True)
+class ViewsMissingDataBound:
+    """The legacy predictive distribution of each unobserved view of an MRD."""
+
+    lower_bound: torch.Tensor
+    means: list[torch.Tensor]
+    covariances: list[torch.Tensor]
 
 
 @dataclass(frozen=True)
@@ -60,6 +77,15 @@ class SummedStats:
     l_uu_inv_psi_1_t: torch.Tensor
 
 
+def predictive_operators(l_uu: torch.Tensor, l_a: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return ``(K_uu + βΨ2)⁻¹`` and ``K_uu⁻¹ - (K_uu + βΨ2)⁻¹``, through the inverse Cholesky factors."""
+    l_uu_inv, l_a_inv = inverse_lower(l_uu), inverse_lower(l_a)
+    a_inv = transpose(l_a_inv) @ l_a_inv
+    batch, size, _ = l_a.shape
+    posterior = (transpose(l_uu_inv) @ a_inv) @ l_uu_inv
+    return posterior, (transpose(l_uu_inv) @ (batch_eye(size, batch, l_a) - a_inv)) @ l_uu_inv
+
+
 # The Bayesian GP-LVM and MRD (legacy gplvm.py)
 
 
@@ -71,9 +97,9 @@ def view_state(
     psi_0 = kernel.psi_0(x_u, mean, var)
     psi_1 = kernel.psi_1(x_u, mean, var)
     psi_2 = kernel.psi_2(x_u, mean, var)
-    l_uu = torch.linalg.cholesky(kernel.covariance_matrix(x_u, include_jitter=True))
+    l_uu = jittered_cholesky(kernel.covariance_matrix(x_u))
     whitened = whiten(l_uu, psi_2)
-    l_a = cholesky_a(beta_b11, whitened)
+    l_a = cholesky_a(beta, whitened)
     log_det_l_a = torch.log(torch.diagonal(l_a, dim1=-2, dim2=-1)).sum()
     c = solve_lower(l_a, solve_lower(l_uu, transpose(psi_1)))
     c_t_c = (transpose(c) @ c).squeeze(0)
@@ -104,7 +130,7 @@ def separate_test_free_energy(state: State, stats: SummedStats, y: torch.Tensor)
     num_test, num_dims = y.shape
     beta = state.beta
     whitened = whiten(state.l_uu, stats.psi_2)
-    l_a = cholesky_a(state.beta_b11, whitened)
+    l_a = cholesky_a(state.beta, whitened)
     log_det_l_a = torch.log(torch.diagonal(l_a, dim1=-2, dim2=-1)).sum()
     c = solve_lower(l_a, stats.l_uu_inv_psi_1_t)
     c_t_c = (transpose(c) @ c).squeeze(0)
@@ -210,9 +236,9 @@ def dp_gp_lvm_state(model: DPGPLVM) -> State:
     psi_0 = kernel.psi_0(model.x_u, mean, var)
     psi_1 = kernel.psi_1(model.x_u, mean, var)
     psi_2 = kernel.psi_2(model.x_u, mean, var)
-    l_uu = torch.linalg.cholesky(kernel.covariance_matrix(model.x_u, include_jitter=True))
+    l_uu = jittered_cholesky(kernel.covariance_matrix(model.x_u))
     whitened = whiten(l_uu, psi_2)
-    l_a = cholesky_a(beta_d11, whitened)
+    l_a = cholesky_a(beta, whitened)
     log_det_l_a = torch.log(torch.diagonal(l_a, dim1=-2, dim2=-1)).sum()
     c = solve_lower(l_a, solve_lower(l_uu, transpose(psi_1)))
     c_t_c = transpose(c) @ c
@@ -238,7 +264,7 @@ def _dp_gp_lvm_new_data_bound(model: DPGPLVM, y_test: ArrayInput, test_mean: tor
     psi_1 = kernel.psi_1(model.x_u, test_mean, test_variance)
     psi_2 = kernel.psi_2(model.x_u, test_mean, test_variance)
     whitened = whiten(state.l_uu, psi_2)
-    l_a = cholesky_a(state.beta_b11, whitened)
+    l_a = cholesky_a(state.beta, whitened)
     log_det_l_a = torch.log(torch.diagonal(l_a, dim1=-2, dim2=-1)).sum()
     c = solve_lower(l_a, solve_lower(state.l_uu, transpose(psi_1)))
     c_t_c = transpose(c) @ c
@@ -272,7 +298,7 @@ def _dp_gp_lvm_missing_data_bound(
     psi_1 = kernel.psi_1(model.x_u, test_mean, test_variance)
     psi_2 = kernel.psi_2(model.x_u, test_mean, test_variance)
     whitened_observed = whiten(state.l_uu, psi_2)[:num_observed]
-    l_a = cholesky_a(beta_observed.unsqueeze(-1), whitened_observed)
+    l_a = cholesky_a(beta_observed, whitened_observed)
     log_det_l_a = torch.log(torch.diagonal(l_a, dim1=-2, dim2=-1)).sum()
     l_uu_inv_psi_1_t = solve_lower(state.l_uu, transpose(psi_1))
     c = solve_lower(l_a, l_uu_inv_psi_1_t[:num_observed])

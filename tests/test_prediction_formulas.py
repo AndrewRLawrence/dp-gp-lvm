@@ -99,6 +99,67 @@ def test_lower_bound_is_the_bound_of_the_augmented_data(
     np.testing.assert_allclose(bound.lower_bound.item(), expected, rtol=1e-9)
 
 
+@pytest.mark.parametrize("name", ["bgplvm", "mrd", "dp_gp_lvm"])
+def test_each_test_point_can_have_different_missing_values(
+    data: tuple[np.ndarray, np.ndarray],
+    test_latents: tuple[torch.Tensor, torch.Tensor],
+    rng: np.random.Generator,
+    name: str,
+) -> None:
+    """Each observed dimension has one bound on the training points and on the test points at which it has a value."""
+    y_train, y_test = data
+    missing = np.array([[0, 1, 0, 1, 1], [0, 1, 0, 0, 1], [1, 0, 0, 1, 1], [0, 0, 0, 1, 1]], dtype=bool)
+    y_test = np.where(missing, np.nan, y_test)
+    model = make_model(name, y_train, rng)
+    y: Any = [y_test[:, :D_OBS], y_test[:, D_OBS:]] if name == "mrd" else y_test
+    with torch.no_grad():
+        bound: Any = model.missing_data_bound(y, *test_latents)
+        assert model.new_data_bound(y, *test_latents).lower_bound == bound.lower_bound
+        mean, variance = model.predict_observations(*test_latents)
+    latents = tuple(value.numpy() for value in test_latents)
+    expected = oracles.augmented_bound(y_train, *numpy_latents(model), y_test, *latents, kernel_columns(model))
+    np.testing.assert_allclose(bound.lower_bound.item(), expected, rtol=1e-9)
+    # With all columns in the test data, the model predicts all columns.
+    means, variances = (bound.means, bound.variances) if name == "mrd" else ([bound.mean], [bound.variance])
+    torch.testing.assert_close(torch.hstack(means), mean, rtol=0.0, atol=0.0)
+    torch.testing.assert_close(torch.hstack(variances), variance, rtol=0.0, atol=0.0)
+
+
+@with_each_mean
+def test_mixture_predictions_are_moments_of_the_mixture_of_the_atoms(
+    data: tuple[np.ndarray, np.ndarray],
+    test_latents: tuple[torch.Tensor, torch.Tensor],
+    rng: np.random.Generator,
+    mean_function: MeanFamily,
+) -> None:
+    """The bound is ``Σ_d Σ_t φ_dt F_d(θ_t)``, and the prediction of dimension ``d`` is a mixture with weights φ_d."""
+    y_train, y_test = data
+    model = DPGPLVM(y_train, Q, M, T, expectation="mixture", mean_function=mean_function, seed=0)
+    randomise(model, rng)
+    with torch.no_grad():
+        bound = model.missing_data_bound(y_test[:, :D_OBS], *test_latents)
+        predicted_mean, predicted_variance = model.predict_observations(*test_latents)
+    phi, x_u = model.assignments.detach().numpy(), model.x_u.detach().numpy()
+    gamma, alpha, beta = (atoms.detach().numpy() for atoms in model.dp_atoms)
+    v = [None] * T if model.mean_function is None else model.mean_function.weight_variances.detach().numpy()
+    latents, test = numpy_latents(model), tuple(value.numpy() for value in test_latents)
+    kl = oracles.kl_standard_normal(*latents) + oracles.kl_standard_normal(*test)
+    expected, moments = -kl, []
+    for t in range(T):
+        kernel = (x_u, gamma[t], alpha[t, 0], beta[t, 0], v[t])
+        for d in range(D):
+            y = np.concatenate([y_train[:, d], y_test[:, d] if d < D_OBS else []])[:, None]
+            points = [np.vstack(values)[: len(y)] for values in zip(latents, test, strict=True)]
+            expected += phi[d, t] * oracles.free_energy(y, *points, *kernel)
+        moments.append(oracles.predictive_moments(y_train, *latents, *kernel, *test))
+    np.testing.assert_allclose(bound.lower_bound.item(), expected, rtol=1e-9)
+    mean = sum(phi[:, t] * moments[t][0] for t in range(T))
+    second = sum(phi[:, t] * (moments[t][1] + moments[t][0] ** 2) for t in range(T))
+    np.testing.assert_allclose(predicted_mean.numpy(), mean, rtol=1e-8, atol=1e-10)
+    np.testing.assert_allclose(predicted_variance.numpy(), second - mean**2, rtol=1e-8, atol=1e-10)
+    torch.testing.assert_close(bound.mean, predicted_mean[:, D_OBS:], rtol=0.0, atol=0.0)
+
+
 @with_each_mean
 def test_dp_gp_lvm_with_one_component_has_the_test_bounds_of_the_bayesian_gplvm(
     data: tuple[np.ndarray, np.ndarray],

@@ -19,34 +19,21 @@ PACKAGE_DIRECTORY = f"{Path(__file__).parent}{os.sep}"
 
 
 def leading_eigenvectors(y: np.ndarray, count: int) -> np.ndarray:
-    """Return the leading eigenvectors of ``y @ y.T``. They are also the leading left singular vectors of ``y``.
+    """Return the ``K`` leading eigenvectors of ``y @ y.T`` as columns ``(N, K)``. ``K`` is ``count``.
+
+    They are also the leading left singular vectors of the data ``(N, D)``. The largest eigenvalue is first, and each
+    sign is arbitrary.
 
     If ``D`` is less than ``N``, the function decomposes the ``D x D`` matrix ``y.T @ y``, which is faster. The product
     of ``y`` and an eigenvector ``v`` of this matrix has the direction of an eigenvector of ``y @ y.T``. If the
     eigenvalue of ``v`` is near zero, ``y @ v`` is mostly a rounding error. Thus, if the eigenvalue ``K`` is not more
-    than :data:`RANK_TOLERANCE` times the largest one, the function decomposes the ``N x N`` matrix.
-
-    This condition is a check of the numerical rank of ``y``: the rank must be ``K`` or more. A full rank is not
-    necessary. The rank is less than ``K`` if ``y`` has fewer than ``K`` independent columns. Columns that are equal or
-    nearly equal, and columns that are linear combinations of other columns, are not independent. The last eigenvectors
-    are then orthonormal, but they contain almost no information about ``y``. :func:`eigenvectors_and_rank` also gives
-    the rank.
+    than :data:`RANK_TOLERANCE` times the largest one, the function decomposes the ``N x N`` matrix. This is a check of
+    the numerical rank of ``y``, which must be ``K`` or more. If it is less, the last eigenvectors are orthonormal, but
+    they contain almost no information about ``y``. :func:`eigenvectors_and_rank` also gives the rank.
 
     The function gives the same bits in each call. With MKL, the last bits of a LAPACK result depend on the memory
     alignment of the work array. ``numpy.linalg.eigh``, ``numpy.linalg.svd``, and ``torch.linalg.svd`` do not align this
     array, so their results can change from call to call. ``torch.linalg.eigh`` aligns it.
-
-    Parameters
-    ----------
-    y : numpy.ndarray
-        The data, with the shape ``(N, D)``.
-    count : int
-        The number of eigenvectors ``K``. It must not be more than ``N``.
-
-    Returns
-    -------
-    numpy.ndarray
-        The eigenvectors as columns, with the shape ``(N, K)``. The largest eigenvalue is first. Each sign is arbitrary.
     """
     return eigenvectors_and_rank(y, count)[0]
 
@@ -75,26 +62,14 @@ def _numerical_rank(eigenvalues: torch.Tensor) -> int:
 
 
 def pca_latent_init(y: np.ndarray, num_latent_dims: int, *, warn: bool = False) -> np.ndarray:
-    """Return initial latent means from the leading eigenvectors of ``y @ y.T``.
+    """Return initial latent means ``(N, Q)`` from the leading eigenvectors of ``y @ y.T`` for data ``(N, D)``.
 
-    The legacy code used ARPACK, which gives random signs and, for small data, an unsorted order.
-    This function uses a sorted symmetric eigendecomposition and a fixed sign convention.
-    The column space is the same, so only the initial values change.
+    The mean standard deviation of the columns is one. The legacy code used ARPACK, which gives random signs and, for
+    small data, an unsorted order. This function sorts the eigenvectors and fixes their signs. The column space is the
+    same, so only the initial values change.
 
-    Parameters
-    ----------
-    y : numpy.ndarray
-        The observed data, with the shape ``(N, D)``.
-    num_latent_dims : int
-        The number of latent dimensions ``Q``. It must be less than ``min(N, D)``.
-    warn : bool
-        If true, give a warning if ``Q`` is more than the numerical rank of the data. The models use this for the
-        training data.
-
-    Returns
-    -------
-    numpy.ndarray
-        The initial latent means, with the shape ``(N, Q)``. The mean standard deviation of the columns is one.
+    With ``warn``, the function gives a warning if ``Q`` is more than the numerical rank of the data. The models use
+    this for the training data.
     """
     y = np.asarray(y, dtype=np.float64)
     if y.ndim != 2:
@@ -120,25 +95,6 @@ def pca_latent_init(y: np.ndarray, num_latent_dims: int, *, warn: bool = False) 
     signs = np.sign(x_0[np.argmax(np.abs(x_0), axis=0), np.arange(num_latent_dims)])
     x_0 = x_0 * np.where(signs == 0.0, 1.0, signs)
     return x_0 / np.mean(x_0.std(axis=0, ddof=1))
-
-
-def nearest_neighbour(x_train: np.ndarray, x_test: np.ndarray) -> np.ndarray:
-    """Return, for each test row, the index of the nearest training row in Euclidean distance.
-
-    Parameters
-    ----------
-    x_train : numpy.ndarray
-        The training rows, with the shape ``(N, K)``.
-    x_test : numpy.ndarray
-        The test rows, with the shape ``(N*, K)``.
-
-    Returns
-    -------
-    numpy.ndarray
-        The integer indices, with the shape ``(N*,)``.
-    """
-    distances = np.linalg.norm(x_train[:, np.newaxis, :] - x_test[np.newaxis, :, :], axis=-1)
-    return np.argmin(distances, axis=0)
 
 
 def nearest_observed_neighbour(x_train: np.ndarray, x_test: np.ndarray) -> np.ndarray:

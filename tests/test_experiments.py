@@ -401,6 +401,19 @@ def test_model_seed_sets_the_first_restart_seed(tmp_path: Path) -> None:
     check_restarts(path, [5, 6, 7])
 
 
+def test_a_saved_result_with_other_options_stops_the_run(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A run does not show the result of other options as its own result."""
+    command = [*TINY, "--output", str(tmp_path)]
+    assert colposcopy.main(command) == 0
+    with pytest.raises(SystemExit, match=r"other options: iterations = 2, not 3\. Use --force"):
+        colposcopy.main([*command, "--iterations", "3"])
+    assert colposcopy.main([*command, "--iterations", "3", "--force"]) == 0
+    capsys.readouterr()
+    # The options of the output do not change the result.
+    assert colposcopy.main([*command, "--iterations", "3", "--log-every", "7"]) == 0
+    assert "Skip" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("value", ["0", "-1", "two"])
 def test_restarts_must_be_a_positive_integer(value: str, capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):

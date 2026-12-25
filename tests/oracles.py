@@ -203,20 +203,15 @@ def training_bound(y_train, x_mean, x_var, kernels):
 def augmented_bound(y_train, x_mean, x_var, y_test, test_mean, test_var, kernels):
     """The lower bound F(q(X, X*)) of the training data augmented with the test data.
 
-    This is Damianou et al. (2016), eq. (52). The observed columns are the first columns of y_test. They use one bound
-    on the augmented data (Y, Y*). The other columns use the training term only. If y_test has all columns, this is
-    the bound of section 4.1 for fully observed test data. kernels has one (x_u, gamma, alpha, beta, v) for each
-    column.
+    This is Damianou et al. (2016), section 4.1 and eq. (52). Each column uses the training points and the test points
+    at which it has a value. NaN marks a missing value. If y_test has fewer columns than y_train, the other columns
+    have no test values. kernels has one (x_u, gamma, alpha, beta, v) for each column.
     """
-    num_observed = y_test.shape[1]
-    y_aug = np.vstack([y_train[:, :num_observed], y_test])
-    mean_aug, var_aug = np.vstack([x_mean, test_mean]), np.vstack([x_var, test_var])
     total = -kl_standard_normal(x_mean, x_var) - kl_standard_normal(test_mean, test_var)
     for d, kernel in enumerate(kernels):
-        if d < num_observed:
-            total += free_energy(y_aug[:, d : d + 1], mean_aug, var_aug, *kernel)
-        else:
-            total += free_energy(y_train[:, d : d + 1], x_mean, x_var, *kernel)
+        rows = ~np.isnan(y_test[:, d]) if d < y_test.shape[1] else np.zeros(y_test.shape[0], dtype=bool)
+        y = np.concatenate([y_train[:, d], y_test[rows, min(d, y_test.shape[1] - 1)]])[:, None]
+        total += free_energy(y, np.vstack([x_mean, test_mean[rows]]), np.vstack([x_var, test_var[rows]]), *kernel)
     return total
 
 

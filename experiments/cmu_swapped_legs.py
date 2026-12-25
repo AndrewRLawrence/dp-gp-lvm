@@ -13,18 +13,16 @@ from functools import partial
 
 import numpy as np
 
-from dp_gp_lvm.plotting import plot_ard_weights, plot_assignments
 from experiments._common import (
     Defaults,
     Model,
     ResultStore,
     Settings,
+    learn_structure,
     make_model,
     parser,
-    save_figure,
     scale_data,
     settings,
-    train,
 )
 from experiments._data import cmu_swapped_legs
 
@@ -64,25 +62,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     (y,) = scale_data(run, original[:: args.frame_step])
     print(f"CMU subject 35, normal and swapped walks: N={y.shape[0]}, D={y.shape[1]}.")
     available = builders(y, run)
-    for label in args.models:
-        result = f"{label}_cmu_walking_normal_swapped"
-        if store.skip(result):
-            continue
-        trained = train(available[label], run, label)
-        arrays = trained.arrays()
-        store.save(
-            result,
-            {"model": label, **vars(run), "frame_step": args.frame_step, **trained.config()},
-            original_data=original,
-            y_train=y,
-            **arrays,
-        )
-        weights = arrays["ard_weights"].reshape(-1, run.latent_dims)
-        save_figure(store.directory / f"{result}_ard.pdf", lambda w=weights: plot_ard_weights(w))
-        if "assignments" in arrays:
-            save_figure(
-                store.directory / f"{result}_assignments.pdf", lambda a=arrays["assignments"]: plot_assignments(a)
-            )
+    learn_structure(
+        {label: available[label] for label in args.models},
+        run,
+        store,
+        "cmu_walking_normal_swapped",
+        {"frame_step": args.frame_step},
+        original_data=original,
+        y_train=y,
+    )
     return 0
 
 

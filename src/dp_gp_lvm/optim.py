@@ -19,9 +19,6 @@ import torch
 #: - ``"legacy"``: :class:`LegacyAdam` for all steps. It copies the numerics of TensorFlow 1.15.
 type OptimiserName = Literal["adam-lbfgs", "adam", "legacy"]
 
-#: The names of the Adam optimisers that :func:`make_optimiser` accepts.
-type AdamName = Literal["adam", "legacy"]
-
 #: The fraction of the steps of ``"adam-lbfgs"`` that are Adam steps. L-BFGS does the other steps. L-BFGS alone can
 #: stop on a plateau near the initial values. The Adam steps move the parameters away from it first.
 ADAM_FRACTION = 0.2
@@ -128,34 +125,11 @@ class LegacyAdam(torch.optim.Optimizer):
             group["beta2_power"] = _float32(float(np.float32(beta2_power) * np.float32(beta2)))
 
 
-def make_optimiser(
-    parameters: Iterable[torch.Tensor],
-    learning_rate: float,
-    name: AdamName = "adam",
-) -> torch.optim.Optimizer:
-    """Return an Adam optimiser.
-
-    Parameters
-    ----------
-    parameters : iterable of torch.Tensor
-        The parameters to optimise.
-    learning_rate : float
-        The learning rate.
-    name : {"adam", "legacy"}, default "adam"
-        ``"adam"`` gives :class:`torch.optim.Adam`. ``"legacy"`` gives :class:`LegacyAdam`.
-        Both use ``betas=(0.9, 0.999)`` and ``eps=1e-8``.
-
-    Returns
-    -------
-    torch.optim.Optimizer
-        The optimiser.
-    """
-    if name == "adam":
-        return torch.optim.Adam(parameters, lr=learning_rate, betas=(0.9, 0.999), eps=1e-8)
-    if name == "legacy":
-        return LegacyAdam(parameters, lr=learning_rate)
-    msg = f"The optimiser must be 'adam' or 'legacy'. The value is {name!r}."
-    raise ValueError(msg)
+def check_optimiser(name: str) -> None:
+    """Raise an error if ``name`` is not an :data:`OptimiserName`."""
+    if name not in get_args(OptimiserName.__value__):
+        msg = f"The optimiser must be 'adam-lbfgs', 'adam', or 'legacy'. The value is {name!r}."
+        raise ValueError(msg)
 
 
 class _CachedClosure:
@@ -164,20 +138,13 @@ class _CachedClosure:
     Each L-BFGS step starts with an evaluation at the point that the last line search accepted. The line search
     evaluated the objective at that point already, so the closure returns the kept result.
 
-    A trial point of the line search can be far from the current point. There, a Cholesky factorisation can fail, or
-    the objective can be infinite or NaN. Then the closure returns a value that is larger than all values so far, with
-    a zero gradient. The line search rejects the trial point and makes the step shorter. An infinite or NaN value
-    would stop the interpolation of the line search.
+    A trial point of the line search can be far from the current point. There, a Cholesky factorisation can fail, or the
+    objective can be infinite or NaN. Then the closure returns a value that is larger than all values so far, with a
+    zero gradient. The line search rejects the trial point and makes the step shorter. An infinite or NaN value would
+    stop the interpolation of the line search.
 
     The first evaluation is at the start point, not at a trial point. If it fails, the closure raises the error. If its
     value is infinite or NaN, the closure returns that value.
-
-    Parameters
-    ----------
-    objective : callable
-        A function that returns the objective as a scalar.
-    parameters : sequence of torch.Tensor
-        The parameters of the objective.
     """
 
     def __init__(self, objective: Callable[[], torch.Tensor], parameters: Sequence[torch.Tensor]) -> None:
@@ -230,11 +197,14 @@ def _adam_steps(
     parameters: Sequence[torch.Tensor],
     steps: int,
     learning_rate: float,
-    name: AdamName,
+    optimiser: OptimiserName,
     record: Callable[[float], None],
 ) -> None:
-    """Do Adam steps on the objective. Record the objective before each step."""
-    adam = make_optimiser(parameters, learning_rate, name)
+    """Do Adam steps on the objective: with :class:`LegacyAdam` for ``"legacy"``. Record the objective before each step.
+
+    The two optimisers have the default values ``betas=(0.9, 0.999)`` and ``eps=1e-8``.
+    """
+    adam = (LegacyAdam if optimiser == "legacy" else torch.optim.Adam)(parameters, lr=learning_rate)
     for _ in range(steps):
         adam.zero_grad()
         loss = objective()
@@ -337,9 +307,7 @@ def minimise(
     ValueError
         If the optimiser name is not known.
     """
-    if optimiser not in get_args(OptimiserName.__value__):
-        msg = f"The optimiser must be 'adam-lbfgs', 'adam', or 'legacy'. The value is {optimiser!r}."
-        raise ValueError(msg)
+    check_optimiser(optimiser)
     parameters = list(parameters)
     history: list[float] = []
 
@@ -351,7 +319,7 @@ def minimise(
     if optimiser == "adam-lbfgs":
         adam_steps = round(ADAM_FRACTION * iterations)
         first = parameters if adam_parameters is None else list(adam_parameters)
-        _adam_steps(objective, first, adam_steps, learning_rate, "adam", record)
+        _adam_steps(objective, first, adam_steps, learning_rate, optimiser, record)
         _lbfgs_steps(objective, parameters, iterations - adam_steps, record)
     else:
         _adam_steps(objective, parameters, iterations, learning_rate, optimiser, record)

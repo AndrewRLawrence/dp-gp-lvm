@@ -208,10 +208,15 @@ class TestOptimum:
             assert len(calls) == 1
             assert after == before
 
-    def test_newton_steps_do_not_make_the_bound_smaller_for_heavy_tails(
-        self, y: np.ndarray, rng: np.random.Generator
+    @pytest.mark.parametrize("always_indefinite", [False, True])
+    def test_newton_steps_find_the_optimum_for_heavy_tails(
+        self, always_indefinite: bool, y: np.ndarray, rng: np.random.Generator, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # The Student-t likelihood is not log-concave, so the curvature of some points is negative.
+        # The Student-t likelihood is not log-concave, so the curvature of some points is negative. The steps use these
+        # curvatures if the precision of the step is positive definite. If not, they use zero, and the bound increases.
+        if always_indefinite:
+            cholesky = torch.linalg.cholesky_ex
+            monkeypatch.setattr(torch.linalg, "cholesky_ex", lambda a: cholesky(-a))
         outliers = np.where(rng.random(y.shape) < 0.1, y + 8.0, y)
         model = make("bgplvm", outliers, likelihood=StudentTLikelihood())
         randomise(model, rng, 0.1)
@@ -221,6 +226,31 @@ class TestOptimum:
             values.append(objective(model))
         assert values[1] < values[0]
         assert all(new <= old + 1e-8 * abs(old) for old, new in itertools.pairwise(values))
+        # Without the negative curvatures, the steps stop at a point that is not the optimum.
+        assert (inducing_gradient(model) < 1e-3) != always_indefinite
+
+    @pytest.mark.parametrize("kind", KINDS)
+    @pytest.mark.parametrize("missing", [False, True])
+    @pytest.mark.parametrize("likelihood", [None, StudentTLikelihood()])
+    def test_optimal_objective_is_the_objective_at_the_optimum(
+        self, kind: str, missing: bool, likelihood: Likelihood | None, y: np.ndarray, rng: np.random.Generator
+    ) -> None:
+        """The value and the gradients agree. The gradient of q(U) is zero at the optimum, so it adds nothing."""
+        if missing:
+            y = np.where(rng.random(y.shape) < 0.2, np.nan, y)
+        model = make(kind, y, likelihood=likelihood)
+        randomise(model, rng, 0.1)
+        before = model.u_mean.clone()
+        others = [value for value in model.parameters() if value is not model.u_mean and value is not model.u_tril_raw]
+        value = model.optimal_objective()
+        gradients = torch.autograd.grad(value, others)
+        assert torch.equal(model.u_mean, before) == (likelihood is None)  # The closed form does not change q(U).
+        model.optimise_inducing_distribution()
+        expected = model.objective()
+        # The Newton steps for the Student-t likelihood stop at a relative change of 1e-7.
+        torch.testing.assert_close(value, expected, rtol=1e-10 if likelihood is None else 1e-8, atol=0.0)
+        for gradient, other in zip(gradients, torch.autograd.grad(expected, others), strict=True):
+            torch.testing.assert_close(gradient, other, rtol=1e-6, atol=1e-8 if likelihood is None else 1e-3)
 
     def test_optimum_needs_fixed_samples(self, y: np.ndarray) -> None:
         model = make("bgplvm", y, sampling="fresh")
@@ -362,8 +392,17 @@ class TestFit:
     def test_after_adam_holds_q_u_only_in_the_l_bfgs_steps(self, y: np.ndarray) -> None:
         model = make("dp", y)
         flags: list[bool] = []
-        fit(model, 10, inducing="after-adam", callback=lambda *_: flags.append(model.u_mean.requires_grad))
+        optimal: list[bool] = []
+
+        def callback(*_: object) -> None:
+            flags.append(model.u_mean.requires_grad)
+            # The objective at the optimum does not depend on q(U), so the two values are equal only at the optimum.
+            with torch.no_grad():
+                optimal.append(objective(model) == pytest.approx(float(model.optimal_objective()), rel=1e-10))
+
+        fit(model, 10, inducing="after-adam", callback=callback)
         assert flags == [True, True] + [False] * (len(flags) - 2)
+        assert optimal == [not flag for flag in flags]
         assert len(flags) > 2
         assert model.u_mean.requires_grad
         assert model.u_tril_raw.requires_grad

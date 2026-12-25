@@ -251,6 +251,23 @@ def test_gauss_hermite_integrates_polynomials() -> None:
         gauss_hermite(0)
 
 
+@pytest.mark.parametrize(
+    ("likelihood", "wrong"),
+    [
+        (BernoulliLikelihood(), -1.0),
+        (BernoulliLikelihood(), 2.0),
+        (PoissonLikelihood(), -1.0),
+        (BetaLikelihood(), 255.0),
+    ],
+)
+def test_data_out_of_the_range_of_the_likelihood_raises(likelihood: Likelihood, wrong: float) -> None:
+    y = np.array([[0.25, np.nan], [0.5, 0.75]])
+    likelihood.start_values(y)
+    y[0, 1] = wrong
+    with pytest.raises(ValueError, match=f"{type(likelihood).__name__} must have values from 0 to"):
+        likelihood.start_values(y)
+
+
 def test_start_values_and_initial_bias(rng: np.random.Generator) -> None:
     y = rng.standard_normal((6, 3))
     y[1, 2] = np.nan

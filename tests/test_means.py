@@ -6,10 +6,10 @@ import numpy as np
 import oracles
 import pytest
 import torch
-from torch.distributions import LogNormal
 
 from dp_gp_lvm import ARDRBFKernel, ConstantMean, LinearMean
-from dp_gp_lvm.means import MeanFunction, PsiMeanFunction, positive_mean_parameters, raw_mean_parameters, weight_moments
+from dp_gp_lvm._numerics import positive
+from dp_gp_lvm.means import MeanFunction, PsiMeanFunction, raw_mean_parameters, weight_moments
 
 N, M, Q, B = 4, 3, 2, 2
 
@@ -83,26 +83,23 @@ class TestMeanFunctions:
             np.testing.assert_allclose(mean.expected_basis_product(x, var).numpy(), product, rtol=1e-10, atol=1e-12)
             np.testing.assert_allclose(products[b].numpy(), kernel_product, rtol=1e-7, atol=1e-9)
 
-    def test_select_and_prior(self, family: type[PsiMeanFunction], rng: np.random.Generator) -> None:
+    def test_select(self, family: type[PsiMeanFunction], rng: np.random.Generator) -> None:
         mean = random_mean(family, rng)
         selected = mean.select(slice(1, None))
         assert isinstance(selected, family)
         torch.testing.assert_close(selected.weight_variances, mean.weight_variances[1:])
-        expected = LogNormal(t(np.array(0.0)), t(np.array(1.0))).log_prob(mean.weight_variances).sum()
-        torch.testing.assert_close(mean.prior_log_likelihood, expected)
 
     def test_raw_parameters_start_at_the_inverse_number_of_dimensions(self, family: type[PsiMeanFunction]) -> None:
         raw = raw_mean_parameters(family, Q, 3, torch.float64, None)
-        values = positive_mean_parameters(raw)
-        assert {name: tuple(v.shape) for name, v in values.items()} == {
+        assert {name: tuple(value.shape) for name, value in raw.items()} == {
             name: (3, *shape) for name, shape in family.hyperparameter_shapes(Q).items()
         }
-        for value in values.values():
-            torch.testing.assert_close(value, torch.full_like(value, 1.0 / Q))
+        for value in raw.values():
+            torch.testing.assert_close(positive(value), torch.full_like(value, 1.0 / Q))
 
 
 def test_a_zero_mean_has_no_hyperparameters() -> None:
-    assert positive_mean_parameters(None) == {}
+    assert len(raw_mean_parameters(None, Q, 3, torch.float64, None)) == 0
 
 
 def test_ard_weights_show_the_input_dimensions_that_a_mean_function_uses(

@@ -7,8 +7,7 @@ from typing import override
 
 import torch
 
-from dp_gp_lvm._numerics import JITTER
-from dp_gp_lvm.kernels._base import ElementaryKernel, _add_jitter
+from dp_gp_lvm.kernels._base import ElementaryKernel
 
 
 @dataclass(frozen=True, eq=False)
@@ -36,13 +35,9 @@ class ARDLinearKernel(ElementaryKernel):
         return {"ard_weights": (num_input_dims,)}
 
     @override
-    def covariance_matrix(
-        self, input_0: torch.Tensor, input_1: torch.Tensor | None = None, *, include_jitter: bool = False
-    ) -> torch.Tensor:
-        k = (self.ard_weights.unsqueeze(1) * input_0) @ (input_0 if input_1 is None else input_1).T
-        return _add_jitter(k) if input_1 is None and include_jitter else k
+    def covariance_matrix(self, input_0: torch.Tensor, input_1: torch.Tensor | None = None) -> torch.Tensor:
+        return (self.ard_weights.unsqueeze(1) * input_0) @ (input_0 if input_1 is None else input_1).T
 
     @override
-    def covariance_diag(self, input_0: torch.Tensor, *, include_jitter: bool = False) -> torch.Tensor:
-        k = self.ard_weights @ (input_0**2).T
-        return k + JITTER if include_jitter else k
+    def covariance_diag(self, input_0: torch.Tensor) -> torch.Tensor:
+        return self.ard_weights @ (input_0**2).T

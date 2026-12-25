@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import numpy as np
-import pytest
 import torch
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -15,7 +14,6 @@ from dp_gp_lvm.distributions import (
     kl_standard_normal,
     log_normal_log_pdf,
     multinomial_entropy,
-    mvn_log_pdf,
 )
 
 positive = st.floats(min_value=0.05, max_value=50.0, allow_nan=False, allow_infinity=False)
@@ -59,25 +57,9 @@ def test_multinomial_entropy_of_a_zero_probability(rng: np.random.Generator) -> 
     torch.testing.assert_close(gradient, torch.cat([expected, torch.zeros_like(expected[:, :1])], dim=-1))
 
 
-@pytest.mark.parametrize(("mean", "var"), [(None, None), (0.3, 2.0)])
-def test_log_normal_log_pdf_matches_scipy(rng: np.random.Generator, mean: float | None, var: float | None) -> None:
+def test_log_normal_log_pdf_matches_scipy(rng: np.random.Generator) -> None:
     x = np.exp(rng.standard_normal(10))
-    m = 0.0 if mean is None else mean
-    v = 1.0 if var is None else var
-    expected = stats.lognorm(s=np.sqrt(v), scale=np.exp(m)).logpdf(x)
-    mean_t = None if mean is None else t(np.full(10, mean))
-    var_t = None if var is None else t(np.full(10, var))
-    np.testing.assert_allclose(log_normal_log_pdf(t(x), mean_t, var_t).numpy(), expected, rtol=1e-12)
-
-
-def test_mvn_log_pdf_matches_scipy(rng: np.random.Generator) -> None:
-    a = rng.standard_normal((4, 4))
-    covariance = a @ a.T + 4.0 * np.eye(4)
-    mean = rng.standard_normal((1, 4))
-    x = rng.standard_normal((6, 4))
-    expected = stats.multivariate_normal(mean[0], covariance).logpdf(x)
-    actual = mvn_log_pdf(t(x), t(mean), t(covariance[None]))
-    np.testing.assert_allclose(actual.numpy(), expected, rtol=1e-12)
+    np.testing.assert_allclose(log_normal_log_pdf(t(x)).numpy(), stats.lognorm(s=1.0).logpdf(x), rtol=1e-12)
 
 
 def test_kl_standard_normal_matches_univariate_sum(rng: np.random.Generator) -> None:

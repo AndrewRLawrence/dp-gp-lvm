@@ -34,9 +34,10 @@ from dp_gp_lvm import (
     fit,
 )
 from dp_gp_lvm._bound import with_mean
+from dp_gp_lvm._numerics import JITTER
 from dp_gp_lvm.distributions import log_normal_log_pdf
 from dp_gp_lvm.means import MeanFunction, PsiMeanFunction, count_weights
-from dp_gp_lvm.svi._bound import function_moments, lower_triangular, whitened_kl
+from dp_gp_lvm.svi._bound import function_moments, inducing_features, lower_triangular, whitened_kl
 
 N, N_TEST, D, D_OBS, M, Q, T = 12, 5, 4, 3, 5, 2, 3
 
@@ -251,8 +252,6 @@ class TestSpecialCases:
             for k in range(T)
         )
         np.testing.assert_allclose(float(model.free_energy().detach()), expected, rtol=1e-9)
-        with pytest.raises(NotImplementedError, match="plug_in"):
-            model.mean_weights()
 
 
 def test_the_dp_atoms_hold_the_weight_variances(y: np.ndarray, rng: np.random.Generator) -> None:
@@ -425,11 +424,12 @@ class TestSVIModels:
         assert mean_function.num_weights == size - M
         x_u, x = t(rng.standard_normal((M, Q))), t(rng.standard_normal((6, Q)))
         u_mean, u_tril = t(rng.standard_normal((D, size))), lower_triangular(t(rng.standard_normal((D, size, size))))
-        mean, variance = function_moments(kernel, x_u, x, u_mean, u_tril, mean_function)
+        mean, variance = function_moments(*inducing_features(kernel, x_u, x, mean_function), u_mean, u_tril)
+        jitter = JITTER * torch.eye(M, dtype=torch.float64)
         for d in range(D):
             index = slice(0, 1) if batch == 1 else slice(d, d + 1)
             one, v = kernel.select(index), mean_function.select(index).weight_variances[0]
-            k_uu, k_fu = one.covariance_matrix(x_u, include_jitter=True)[0], one.covariance_matrix(x, x_u)[0]
+            k_uu, k_fu = one.covariance_matrix(x_u)[0] + jitter, one.covariance_matrix(x, x_u)[0]
             # The joint variables are (u, w), with the prior covariance diag(K_uu, diag(v)).
             root = torch.block_diag(torch.linalg.cholesky(k_uu), torch.diag(v.sqrt()))
             projection = torch.cat([k_fu @ torch.linalg.inv(k_uu), mean_function.basis(x)], dim=1)

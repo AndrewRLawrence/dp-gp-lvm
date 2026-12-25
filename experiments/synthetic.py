@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import argparse
 import itertools
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
 
@@ -19,22 +19,20 @@ import torch
 
 from dp_gp_lvm import ARDRBFKernel
 from dp_gp_lvm._numerics import JITTER
-from dp_gp_lvm.plotting import plot_ard_weights, plot_assignments
 from experiments._common import (
     Defaults,
     Model,
     ResultStore,
     Settings,
     block_permute,
+    learn_structure,
     make_model,
     parser,
-    save_figure,
+    predict_missing,
     settings,
     split_missing,
     standardise,
     summarise,
-    train,
-    train_and_predict,
 )
 
 NUM_INPUT_DIMS = 5
@@ -121,28 +119,17 @@ def make_data(variant: Variant, num_samples: int = 100, observation: str = "gaus
     return y, np.asarray(truth)
 
 
+def builders(y: np.ndarray, run: Settings) -> dict[str, Callable[[int], Model]]:
+    """Return the models of this experiment. Each builder takes the seed of the initial values."""
+    return {"bgplvm": partial(make_model, "bgplvm", y, run), "dp_gp_lvm": partial(make_model, "dp_gp_lvm", y, run)}
+
+
 def run_structure(name: str, y: np.ndarray, truth: np.ndarray, run: Settings, store: ResultStore) -> None:
     """Train the Bayesian GP-LVM and DP-GP-LVM on all data, and plot the learned structure."""
-    for label in ("bgplvm", "dp_gp_lvm"):
-        result = f"{label}_{name}"
-        if store.skip(result):
-            continue
-        trained = train(partial(build_model, label, y, run), run, label)
-        arrays = trained.arrays()
-        store.save(result, {"variant": name, **vars(run), **trained.config()}, y_train=y, truth=truth, **arrays)
-        save_figure(store.directory / f"{result}_ard.pdf", lambda w=arrays["ard_weights"]: plot_ard_weights(w))
-        if "assignments" in arrays:
-            groups = arrays["assignments"].argmax(axis=-1)
-            print(f"  True functions: {truth.tolist()}")
-            print(f"  DP groups:      {groups.tolist()}")
-            save_figure(
-                store.directory / f"{result}_assignments.pdf", lambda a=arrays["assignments"]: plot_assignments(a)
-            )
-
-
-def build_model(label: str, y: np.ndarray, run: Settings, seed: int) -> Model:
-    """Return a new Bayesian GP-LVM or DP-GP-LVM with the run settings."""
-    return make_model("bgplvm" if label == "bgplvm" else "dp_gp_lvm", y, run, seed)
+    learn_structure(builders(y, run), run, store, name, {"variant": name}, y_train=y, truth=truth)
+    groups = store.load(f"dp_gp_lvm_{name}")["assignments"].argmax(axis=-1)
+    print(f"  True functions: {truth.tolist()}")
+    print(f"  DP groups:      {groups.tolist()}")
 
 
 def run_missing(
@@ -157,16 +144,13 @@ def run_missing(
     """Run the missing-data protocol of supplemental section G for the Bayesian GP-LVM and DP-GP-LVM."""
     scores: dict[tuple[str, float, float], list[float]] = {}
     for seed, n, d in itertools.product(seeds, percent_samples, percent_dims):
-        y_train, observed, unobserved = split_missing(block_permute(y, seed), n, d)
-        for label in ("bgplvm", "dp_gp_lvm"):
-            result = f"{label}_{name}_missing_seed{seed}_n{n}_d{d}"
-            if not store.skip(result):
-                # The legacy runs use the split seed for the initial model values too.
-                build = partial(build_model, label, y_train, run)
-                trained, prediction = train_and_predict(build, label, run, observed, unobserved, seed)
-                config = {"variant": name, "seed": seed, "n": n, "d": d, **vars(run), **trained.config()}
-                store.save(result, config, y_train=y_train, **trained.arrays(), **prediction)
-            scores.setdefault((label, n, d), []).append(float(store.load(result)["gt_log_likelihood"]))
+        parts = split_missing(block_permute(y, seed), n, d)
+        config = {"variant": name, "seed": seed, "n": n, "d": d}
+        result = f"{name}_missing_seed{seed}_n{n}_d{d}"
+        # The legacy runs use the split seed for the initial model values too.
+        values = predict_missing(builders(parts[0], run), run, store, result, config, *parts, default_seed=seed)
+        for label, value in values.items():
+            scores.setdefault((label, n, d), []).append(value)
     print("\nGround-truth log-likelihood (mean ± standard error over seeds):")
     for (label, n, d), values in sorted(scores.items()):
         print(f"  {label:10s} samples observed {n:.0%}, dims observed {d:.0%}: {summarise(values)}")

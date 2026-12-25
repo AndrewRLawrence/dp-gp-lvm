@@ -18,10 +18,20 @@ functions :math:`\phi(x)`. The weights determine the mean function, so :math:`k(
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from typing import NamedTuple
+
 import numpy as np
 import torch
 
-from dp_gp_lvm._numerics import inverse_softplus, positive, solve_lower, transpose
+from dp_gp_lvm._numerics import (
+    inverse_positive,
+    inverse_softplus,
+    jittered_cholesky,
+    positive,
+    solve_lower,
+    transpose,
+)
 from dp_gp_lvm.kernels import Kernel
 from dp_gp_lvm.means import MeanFunction
 
@@ -44,8 +54,7 @@ def lower_triangular(raw: torch.Tensor) -> torch.Tensor:
 def raw_from_lower_triangular(tril: torch.Tensor) -> torch.Tensor:
     """Return the raw matrices ``(..., M, M)`` that :func:`lower_triangular` maps to ``tril``."""
     diagonal = torch.diagonal(tril, dim1=-2, dim2=-1)
-    raw_diagonal = diagonal + torch.log(-torch.expm1(-diagonal))
-    return torch.tril(tril, diagonal=-1) + torch.diag_embed(raw_diagonal)
+    return torch.tril(tril, diagonal=-1) + torch.diag_embed(inverse_positive(diagonal))
 
 
 def initial_tril_raw(num_dims: int, num_inducing: int) -> np.ndarray:
@@ -69,79 +78,66 @@ def inducing_features(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     r"""Return the two quantities that give the function moments at some latent points for each q(U).
 
-    With the results ``a`` and ``c``, the function value of observed dimension ``d`` at a latent point has the mean
-    :math:`a^\top m_d` and the variance :math:`c + a^\top S_d a`.
+    ``x_u`` has the shape ``(M, Q)``, and the latent points ``x`` have the shape ``(P, Q)``. The results are:
 
-    Parameters
-    ----------
-    kernel : Kernel
-        The kernel batch, with the batch size ``B``.
-    x_u : torch.Tensor
-        The inducing inputs, with the shape ``(M, Q)``.
-    x : torch.Tensor
-        The latent points, with the shape ``(P, Q)``.
-    mean_function : MeanFunction, optional
-        The mean function batch, with the batch size of the kernel and ``K`` basis functions. The default is a zero
-        mean.
+    - The vectors :math:`a = L^{-1} k(X_u, x)`, with the shape ``(B, M, P)``. A mean function adds its ``K`` scaled
+      basis functions as more rows: ``(B, M + K, P)``.
+    - The variances :math:`c = k(x, x) - k(x, X_u) K_{uu}^{-1} k(X_u, x)`, with the shape ``(B, P)``.
 
-    Returns
-    -------
-    tuple of torch.Tensor
-        The vectors ``a``, with the shape ``(B, M, P)``: :math:`L^{-1} k(X_u, x)`. With a mean function, the scaled
-        basis functions are ``K`` more rows, and the shape is ``(B, M + K, P)``. The variances
-        :math:`c = k(x, x) - k(x, X_u) K_{uu}^{-1} k(X_u, x)`, with the shape ``(B, P)``.
+    The function value of observed dimension ``d`` then has the mean :math:`a^\top m_d` and the variance
+    :math:`c + a^\top S_d a`.
     """
-    a, features = _whitened_features(kernel, x_u, x, mean_function)
-    return features, kernel.covariance_diag(x) - (a**2).sum(dim=1)
-
-
-def _whitened_features(
-    kernel: Kernel, x_u: torch.Tensor, x: torch.Tensor, mean_function: MeanFunction | None
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Return :math:`L^{-1} k(X_u, x)`, and the same with the scaled basis functions of the mean function."""
-    l_uu = torch.linalg.cholesky(kernel.covariance_matrix(x_u, include_jitter=True))
+    l_uu = jittered_cholesky(kernel.covariance_matrix(x_u))
     a = solve_lower(l_uu, kernel.covariance_matrix(x_u, x))
-    return a, a if mean_function is None else torch.cat([a, mean_function.scaled_basis(x)], dim=1)
+    residual = kernel.covariance_diag(x) - (a**2).sum(dim=1)
+    return a if mean_function is None else torch.cat([a, mean_function.scaled_basis(x)], dim=1), residual
 
 
 def function_moments(
-    kernel: Kernel,
-    x_u: torch.Tensor,
-    x: torch.Tensor,
-    u_mean: torch.Tensor,
-    u_tril: torch.Tensor,
-    mean_function: MeanFunction | None = None,
+    features: torch.Tensor, residual: torch.Tensor, u_mean: torch.Tensor, u_tril: torch.Tensor
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Return the mean and the variance of the function value of each observed dimension at each latent point.
+    """Return the means and the variances of the function values of ``D`` observed dimensions, each ``(D, P)``.
 
-    Parameters
-    ----------
-    kernel : Kernel
-        The kernel batch. The batch size is ``D``, or 1 if all observed dimensions share one kernel.
-    x_u : torch.Tensor
-        The inducing inputs, with the shape ``(M, Q)``.
-    x : torch.Tensor
-        The latent points, with the shape ``(P, Q)``.
-    u_mean : torch.Tensor
-        The means ``m_d`` of the whitened q(U), with the shape ``(D, M)``, or ``(D, M + K)`` with a mean function.
-    u_tril : torch.Tensor
-        The Cholesky factors of the covariances ``S_d`` of the whitened q(U), with the shape ``(D, M, M)``, or
-        ``(D, M + K, M + K)`` with a mean function.
-    mean_function : MeanFunction, optional
-        The mean function batch, with the batch size of the kernel and ``K`` basis functions. The default is a zero
-        mean.
-
-    Returns
-    -------
-    tuple of torch.Tensor
-        The means and the variances, each with the shape ``(D, P)``.
+    ``features`` and ``residual`` are the results of :func:`inducing_features` for ``D`` kernels, or for one shared
+    kernel. ``u_mean`` has the means of the whitened q(U), with the shape ``(D, M)``, and ``u_tril`` has the Cholesky
+    factors of its covariances, with the shape ``(D, M, M)``. With a mean function, ``M`` is ``M + K``.
     """
-    a, features = _whitened_features(kernel, x_u, x, mean_function)
     mean = (u_mean.unsqueeze(1) @ features).squeeze(1)
-    projected = transpose(u_tril) @ features
-    # This order of the operations is the order of the gradient terms. A different order changes the rounding.
-    variance = kernel.covariance_diag(x) - (a**2).sum(dim=1) + (projected**2).sum(dim=1)
-    return mean, variance
+    return mean, residual + ((transpose(u_tril) @ features) ** 2).sum(dim=1)
+
+
+@dataclass(frozen=True)
+class View:
+    """The observed dimensions ``dims``, and the kernel, the inducing inputs, and the mean function that they use.
+
+    The batch size of the kernel is the number of these observed dimensions, or one if they share the kernel.
+    """
+
+    dims: slice
+    kernel: Kernel
+    inducing_input: torch.Tensor
+    mean_function: MeanFunction | None
+
+    def features(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return the result of :func:`inducing_features` at the latent points ``x``, with the shape ``(P, Q)``."""
+        return inducing_features(self.kernel, self.inducing_input, x, self.mean_function)
+
+
+class ViewFeatures(NamedTuple):
+    """The observed dimensions of a view, and the result of :func:`inducing_features` for its kernel."""
+
+    dims: slice
+    features: torch.Tensor
+    residual: torch.Tensor
+
+
+def joined_features(views: list[ViewFeatures]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return the features and the residual variances of all observed dimensions, or those of the only view."""
+    if len(views) == 1:
+        return views[0].features, views[0].residual
+    sizes = [dims.stop - dims.start for dims, _, _ in views]
+    features = [a.expand(size, -1, -1) for (_, a, _), size in zip(views, sizes, strict=True)]
+    return torch.cat(features), torch.cat([c.expand(size, -1) for (_, _, c), size in zip(views, sizes, strict=True)])
 
 
 def whitened_kl(u_mean: torch.Tensor, u_tril: torch.Tensor) -> torch.Tensor:

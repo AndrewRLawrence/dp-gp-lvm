@@ -14,11 +14,18 @@ from dp_gp_lvm import DPGPLVM, MRD, SVIDPGPLVM, SVIMRD, BayesianGPLVM, SVIBayesi
 from dp_gp_lvm._init import (
     eigenvectors_and_rank,
     leading_eigenvectors,
-    nearest_neighbour,
     nearest_observed_neighbour,
     pca_latent_init,
 )
-from dp_gp_lvm._numerics import as_numpy, as_tensor, column_scale, inverse_softplus, positive
+from dp_gp_lvm._numerics import (
+    as_numpy,
+    as_tensor,
+    column_scale,
+    inverse_softplus,
+    positive,
+    positive_values,
+    raw_parameters,
+)
 
 
 def test_inverse_softplus_inverts_softplus() -> None:
@@ -28,9 +35,23 @@ def test_inverse_softplus_inverts_softplus() -> None:
     assert inverse_softplus(2.0).shape == ()
 
 
-def test_inverse_softplus_rejects_non_positive_values() -> None:
+def test_inverse_softplus_is_exact_for_small_and_large_values() -> None:
+    """``log(exp(x) - 1)`` overflows for ``x > 709`` and loses all digits for ``x < 1e-16``."""
+    values = np.array([1e-300, 1e-20, 1e-8, 1.0, 40.0, 710.0, 1e6])
+    np.testing.assert_allclose(positive(torch.as_tensor(inverse_softplus(values))).numpy(), values, rtol=1e-13)
+
+
+@pytest.mark.parametrize("value", [0.0, -1.0, np.nan, [1.0, 0.0]])
+def test_inverse_softplus_rejects_non_positive_values(value: float | list[float]) -> None:
     with pytest.raises(ValueError, match="positive"):
-        inverse_softplus(0.0)
+        inverse_softplus(value)
+
+
+def test_raw_parameters_have_the_given_value_and_one_row_for_each_batch_entry() -> None:
+    values = positive_values(raw_parameters({"ard_weights": (2,), "signal_variance": (1,)}, 3, 0.25))
+    assert [tuple(values[name].shape) for name in ("ard_weights", "signal_variance")] == [(3, 2), (3, 1)]
+    for value in values.values():
+        torch.testing.assert_close(value, torch.full_like(value, 0.25))
 
 
 def test_array_conversions() -> None:
@@ -163,7 +184,7 @@ def test_pca_rejects_invalid_inputs(shape: tuple[int, ...], q: int) -> None:
 
 def test_nearest_neighbour_returns_the_first_of_ties() -> None:
     train = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 0.0]])
-    np.testing.assert_array_equal(nearest_neighbour(train, np.array([[0.9, 0.0], [0.1, 0.0]])), [1, 0])
+    np.testing.assert_array_equal(nearest_observed_neighbour(train, np.array([[0.9, 0.0], [0.1, 0.0]])), [1, 0])
 
 
 def test_nearest_observed_neighbour_agrees_with_explicit_distances(rng: np.random.Generator) -> None:
@@ -185,5 +206,6 @@ def test_nearest_observed_neighbour_agrees_with_explicit_distances(rng: np.rando
 
 def test_nearest_observed_neighbour_without_missing_values_is_the_nearest_neighbour(rng: np.random.Generator) -> None:
     train, test = rng.standard_normal((40, 5)), rng.standard_normal((12, 5))
-    np.testing.assert_array_equal(nearest_observed_neighbour(train, test), nearest_neighbour(train, test))
+    distances = ((test[:, None] - train) ** 2).sum(axis=-1)
+    np.testing.assert_array_equal(nearest_observed_neighbour(train, test), distances.argmin(axis=1))
     np.testing.assert_array_equal(nearest_observed_neighbour(train, train[[5, 17]]), [5, 17])

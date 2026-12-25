@@ -21,7 +21,7 @@ from dp_gp_lvm import (
     ProductKernel,
     SumKernel,
 )
-from dp_gp_lvm._numerics import JITTER
+from dp_gp_lvm._numerics import jittered_cholesky
 from dp_gp_lvm.kernels import ElementaryKernel, Kernel, KernelCombination
 from dp_gp_lvm.kernels._base import _safe_sqrt
 
@@ -92,24 +92,6 @@ def test_covariance_matches_oracle(
 
 
 @pytest.mark.parametrize(("family", "name", "extra"), FAMILIES, ids=IDS)
-def test_jitter_changes_only_the_diagonal_of_a_square_matrix(
-    family: type[ElementaryKernel],
-    name: str,
-    extra: str | None,
-    x: torch.Tensor,
-    x1: torch.Tensor,
-    rng: np.random.Generator,
-) -> None:
-    kernel = family.build(random_values(family, rng))
-    eye = torch.eye(N, dtype=torch.float64)
-    torch.testing.assert_close(
-        kernel.covariance_matrix(x, include_jitter=True), kernel.covariance_matrix(x) + JITTER * eye
-    )
-    torch.testing.assert_close(kernel.covariance_diag(x, include_jitter=True), kernel.covariance_diag(x) + JITTER)
-    torch.testing.assert_close(kernel.covariance_matrix(x, x1, include_jitter=True), kernel.covariance_matrix(x, x1))
-
-
-@pytest.mark.parametrize(("family", "name", "extra"), FAMILIES, ids=IDS)
 def test_zero_ard_weight_removes_the_input_dimension(
     family: type[ElementaryKernel], name: str, extra: str | None, x: torch.Tensor, rng: np.random.Generator
 ) -> None:
@@ -124,15 +106,19 @@ def test_zero_ard_weight_removes_the_input_dimension(
     )
 
 
-@pytest.mark.parametrize(
-    "family", [ARDRBFKernel, ARDMatern12Kernel, ARDMatern32Kernel, ARDMatern52Kernel, ARDRationalQuadraticKernel]
-)
-def test_a_common_offset_does_not_change_a_stationary_kernel(family: type[ElementaryKernel]) -> None:
+@pytest.mark.parametrize(("family", "name", "extra"), FAMILIES, ids=IDS)
+def test_a_common_offset_does_not_change_a_stationary_kernel(
+    family: type[ElementaryKernel], name: str, extra: str | None
+) -> None:
     """The inputs are 20 times, one minute apart. The offset is a Unix time in seconds, so it is much larger."""
+    if family is ARDLinearKernel:
+        pytest.skip("The linear kernel is not stationary.")
     values = {
         name: torch.ones((1, *shape), dtype=torch.float64) for name, shape in family.hyperparameter_shapes(1).items()
     }
     values["ard_weights"] = torch.full((1, 1), 1e-4, dtype=torch.float64)
+    if family is ARDPeriodicKernel:
+        values |= {"ard_weights": torch.ones((1, 1), dtype=torch.float64), "period": 700.0 * values["period"]}
     kernel = family.build(values)
     times = 60.0 * torch.arange(20, dtype=torch.float64).unsqueeze(-1)
 
@@ -193,8 +179,7 @@ def test_equal_inputs_give_a_symmetric_matrix_with_exact_ones(family: type[Eleme
     values["signal_variance"] = torch.ones(1, 1, dtype=torch.float64)
     k = family.build(values).covariance_matrix(x)[0]
     torch.testing.assert_close(k, torch.ones(5, 5, dtype=torch.float64), rtol=0.0, atol=0.0)
-    factor = torch.linalg.cholesky(family.build(values).covariance_matrix(x, include_jitter=True)[0])
-    assert torch.isfinite(factor).all()
+    assert torch.isfinite(jittered_cholesky(k[None])).all()
 
 
 def test_safe_sqrt_has_a_zero_gradient_at_zero() -> None:
@@ -273,11 +258,6 @@ class TestCombinations:
                 torch.testing.assert_close(kernel.covariance_matrix(*args), expected)
             expected_diag = operator(first.covariance_diag(x), second.covariance_diag(x))
             torch.testing.assert_close(kernel.covariance_diag(x), expected_diag)
-            eye = torch.eye(N, dtype=torch.float64)
-            torch.testing.assert_close(
-                kernel.covariance_matrix(x, include_jitter=True), kernel.covariance_matrix(x) + JITTER * eye
-            )
-            torch.testing.assert_close(kernel.covariance_diag(x, include_jitter=True), expected_diag + JITTER)
             torch.testing.assert_close(kernel.ard_weights, first.ard_weights + second.ard_weights)
             assert kernel.batch_size == B
 
@@ -326,7 +306,7 @@ class TestCombinations:
         torch.testing.assert_close(kernel.covariance_matrix(x), expected)
         assert set(kernel.hyperparameters) == set(values)
 
-    def test_select_and_prior(self, x: torch.Tensor, rng: np.random.Generator) -> None:
+    def test_select(self, x: torch.Tensor, rng: np.random.Generator) -> None:
         first = ARDMatern12Kernel.build(random_values(ARDMatern12Kernel, rng))
         second = ARDRationalQuadraticKernel.build(random_values(ARDRationalQuadraticKernel, rng))
         kernel = SumKernel([first, second])
@@ -334,9 +314,6 @@ class TestCombinations:
         assert isinstance(last, SumKernel)
         assert last.batch_size == B - 1
         torch.testing.assert_close(last.covariance_matrix(x), kernel.covariance_matrix(x)[1:])
-        torch.testing.assert_close(
-            kernel.prior_log_likelihood, first.prior_log_likelihood + second.prior_log_likelihood
-        )
 
     def test_empty_combination_raises(self) -> None:
         with pytest.raises(ValueError, match="at least one kernel"):

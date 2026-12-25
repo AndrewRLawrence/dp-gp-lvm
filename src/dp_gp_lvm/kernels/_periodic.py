@@ -8,8 +8,8 @@ from typing import override
 
 import torch
 
-from dp_gp_lvm._numerics import JITTER, transpose
-from dp_gp_lvm.kernels._base import ElementaryKernel, _add_jitter
+from dp_gp_lvm._numerics import transpose
+from dp_gp_lvm.kernels._base import ElementaryKernel, _centred
 
 
 @dataclass(frozen=True, eq=False)
@@ -41,14 +41,13 @@ class ARDPeriodicKernel(ElementaryKernel):
         return {"ard_weights": (num_input_dims,), "signal_variance": (1,), "period": (num_input_dims,)}
 
     @override
-    def covariance_matrix(
-        self, input_0: torch.Tensor, input_1: torch.Tensor | None = None, *, include_jitter: bool = False
-    ) -> torch.Tensor:
+    def covariance_matrix(self, input_0: torch.Tensor, input_1: torch.Tensor | None = None) -> torch.Tensor:
         """Return the covariance matrix without a ``(B, N0, N1, Q)`` tensor.
 
         The identity ``-2 sin²(θ) = cos(2θ) - 1`` and the cosine of a difference give the exponent as two matrix
         products.
         """
+        input_0, input_1 = _centred(input_0, input_1)
         gamma = self.ard_weights.unsqueeze(1)
         frequency = 2.0 * math.pi / self.period.unsqueeze(1)
         angle_0 = frequency * input_0
@@ -58,11 +57,9 @@ class ARDPeriodicKernel(ElementaryKernel):
             + (gamma * torch.sin(angle_0)) @ transpose(torch.sin(angle_1))
             - self.ard_weights.sum(dim=-1, keepdim=True).unsqueeze(-1)
         )
-        k = self.signal_variance.unsqueeze(-1) * torch.exp(exponent)
-        return _add_jitter(k) if input_1 is None and include_jitter else k
+        return self.signal_variance.unsqueeze(-1) * torch.exp(exponent)
 
     @override
-    def covariance_diag(self, input_0: torch.Tensor, *, include_jitter: bool = False) -> torch.Tensor:
+    def covariance_diag(self, input_0: torch.Tensor) -> torch.Tensor:
         ones = torch.ones((1, input_0.shape[0]), dtype=input_0.dtype, device=input_0.device)
-        k = self.signal_variance * ones
-        return k + JITTER if include_jitter else k
+        return self.signal_variance * ones

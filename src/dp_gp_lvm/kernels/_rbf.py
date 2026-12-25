@@ -7,8 +7,12 @@ from typing import override
 
 import torch
 
-from dp_gp_lvm._numerics import JITTER, transpose
-from dp_gp_lvm.kernels._base import ElementaryKernel, _add_jitter, _centred
+from dp_gp_lvm._numerics import transpose
+from dp_gp_lvm.kernels._base import ElementaryKernel, _centred
+
+#: The number of elements of the largest temporary array of :meth:`ARDRBFKernel.psi_2` on a CPU. If an array is larger
+#: than the cache of the CPU, the function is approximately two times slower.
+PSI_2_ELEMENTS = 2**18
 
 
 @dataclass(frozen=True, eq=False)
@@ -34,23 +38,19 @@ class ARDRBFKernel(ElementaryKernel):
         return {"ard_weights": (num_input_dims,), "signal_variance": (1,)}
 
     @override
-    def covariance_matrix(
-        self, input_0: torch.Tensor, input_1: torch.Tensor | None = None, *, include_jitter: bool = False
-    ) -> torch.Tensor:
+    def covariance_matrix(self, input_0: torch.Tensor, input_1: torch.Tensor | None = None) -> torch.Tensor:
         input_0, input_1 = _centred(input_0, input_1)
         sqrt_gamma = torch.sqrt(self.ard_weights.unsqueeze(1))
         x_gamma = sqrt_gamma * input_0.unsqueeze(0)
         z_gamma = x_gamma if input_1 is None else sqrt_gamma * input_1.unsqueeze(0)
         xx = -0.5 * (x_gamma**2).sum(dim=-1, keepdim=True)
         zz = xx if input_1 is None else -0.5 * (z_gamma**2).sum(dim=-1, keepdim=True)
-        k = self.signal_variance.unsqueeze(-1) * torch.exp(xx + transpose(zz) + x_gamma @ transpose(z_gamma))
-        return _add_jitter(k) if input_1 is None and include_jitter else k
+        return self.signal_variance.unsqueeze(-1) * torch.exp(xx + transpose(zz) + x_gamma @ transpose(z_gamma))
 
     @override
-    def covariance_diag(self, input_0: torch.Tensor, *, include_jitter: bool = False) -> torch.Tensor:
+    def covariance_diag(self, input_0: torch.Tensor) -> torch.Tensor:
         ones = torch.ones((1, input_0.shape[0]), dtype=input_0.dtype, device=input_0.device)
-        k = self.signal_variance * ones
-        return k + JITTER if include_jitter else k
+        return self.signal_variance * ones
 
     def psi_0(
         self, inducing_input: torch.Tensor, latent_mean: torch.Tensor, latent_variance: torch.Tensor
@@ -128,26 +128,32 @@ class ARDRBFKernel(ElementaryKernel):
 
         Notes
         -----
-        The function puts the pairs of inducing inputs on one axis of length ``M * M``. A batched matrix product then
-        calculates the sum over the latent dimensions. The squared distances ``(N, Q, M * M)`` do not depend on the
-        kernel batch. Thus, the intermediate tensors have the shapes ``(N, B, Q)``, ``(N, Q, M * M)``, and
-        ``(N, B, M * M)``. The legacy code made a ``(B, N, M, M, Q)`` tensor. Each term is the same. Only the order
-        of the operations is different.
+        The matrix is symmetric, so the function calculates only the ``P = M (M + 1) / 2`` different pairs of inducing
+        inputs. The pairs are one axis, and a batched matrix product calculates the sum over the latent dimensions.
+        The squared distances do not depend on the kernel batch. Thus, the intermediate tensors have the shapes
+        ``(N, B, Q)``, ``(N, Q, P)``, and ``(N, B, P)``. The legacy code made a ``(B, N, M, M, Q)`` tensor. Each term
+        is the same. On a CPU, the function does some latent points at a time. See :data:`PSI_2_ELEMENTS`.
         """
-        gamma = self.ard_weights
-        num_kernels, num_latent_dims = gamma.shape
-        num_inducing = inducing_input.shape[0]
-        gamma_1bq = gamma.unsqueeze(0)
-        denominator = 2.0 * gamma_1bq * latent_variance.unsqueeze(1) + 1.0  # (N, B, Q)
-        x_u_m1q, x_u_1mq = inducing_input.unsqueeze(1), inducing_input.unsqueeze(0)
-        pair_distance = (0.25 * (x_u_m1q - x_u_1mq) ** 2).reshape(-1, num_latent_dims).T  # (Q, M * M)
-        x_u_bar = (0.5 * (x_u_m1q + x_u_1mq)).reshape(-1, num_latent_dims).T  # (Q, M * M)
-        mean_distance = (latent_mean.unsqueeze(-1) - x_u_bar) ** 2  # (N, Q, M * M)
-        log_scale = 2.0 * torch.log(self.signal_variance.T) - 0.5 * torch.log(denominator).sum(dim=-1)  # (N, B)
-        log_psi_2 = torch.baddbmm(-(gamma @ pair_distance), gamma_1bq / denominator, mean_distance, alpha=-1.0)
-        # The in-place addition keeps only one (N, B, M * M) tensor in memory before the exponential.
-        log_psi_2 += log_scale.unsqueeze(-1)
-        return torch.exp(log_psi_2).sum(dim=0).reshape(num_kernels, num_inducing, num_inducing)
+        gamma, num_inducing = self.ard_weights, inducing_input.shape[0]
+        first, second = torch.triu_indices(num_inducing, num_inducing, device=inducing_input.device)
+        centre = (0.5 * (inducing_input[first] + inducing_input[second])).T  # (Q, P)
+        pair_distance = (0.25 * (inducing_input[first] - inducing_input[second]) ** 2).T  # (Q, P)
+        pair_terms = 2.0 * torch.log(self.signal_variance) - gamma @ pair_distance  # (B, P)
+        rows = latent_mean.shape[0]
+        if latent_mean.device.type == "cpu":
+            rows = max(1, PSI_2_ELEMENTS // (max(gamma.shape) * len(first)))
+        total = torch.zeros_like(pair_terms)
+        for mean, variance in zip(latent_mean.split(rows), latent_variance.split(rows), strict=True):
+            denominator = 2.0 * gamma * variance.unsqueeze(1) + 1.0  # (N, B, Q)
+            mean_distance = (mean.unsqueeze(-1) - centre) ** 2  # (N, Q, P)
+            log_scale = -0.5 * torch.log(denominator).sum(dim=-1, keepdim=True)  # (N, B, 1)
+            log_psi_2 = torch.baddbmm(log_scale, gamma / denominator, mean_distance, alpha=-1.0)
+            # The in-place addition keeps only one (N, B, P) tensor in memory before the exponential.
+            log_psi_2 += pair_terms
+            total = total + torch.exp(log_psi_2).sum(dim=0)
+        pair_of = torch.empty((num_inducing, num_inducing), dtype=torch.long, device=inducing_input.device)
+        pair_of[first, second] = pair_of[second, first] = torch.arange(len(first), device=inducing_input.device)
+        return total[:, pair_of]
 
     def psi_1_times_input(
         self, inducing_input: torch.Tensor, latent_mean: torch.Tensor, latent_variance: torch.Tensor

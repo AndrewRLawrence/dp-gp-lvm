@@ -11,11 +11,11 @@ import torch
 from helpers import copy_, kernel_columns, matching_dp_gp_lvm, randomise
 from synthetic import smooth_data
 
-from dp_gp_lvm import DPGPLVM, MRD, ARDRBFKernel, BayesianGPLVM, fit
+from dp_gp_lvm import DPGPLVM, MRD, ARDRBFKernel, BayesianGPLVM, SVIBayesianGPLVM, fit
+from dp_gp_lvm._bound import View
 from dp_gp_lvm._numerics import positive
-from dp_gp_lvm.distributions import log_normal_log_pdf
+from dp_gp_lvm.distributions import log_normal_prior
 from dp_gp_lvm.dp_gp_lvm import Expectation
-from dp_gp_lvm.gplvm import _data_factor, _view_state
 
 N, D, M, Q, T = 20, 6, 5, 3, 4
 
@@ -39,7 +39,7 @@ class TestBayesianGPLVM:
             kernel.signal_variance.detach().item(),
             model.noise_precision.detach().item(),
         )
-        np.testing.assert_allclose(model._state().f_hat.detach().item(), expected, rtol=1e-9)
+        np.testing.assert_allclose(model.free_energy().detach().item(), expected, rtol=1e-9)
 
     def test_objective_is_negative_elbo_plus_hyperprior(self, y: np.ndarray) -> None:
         model = BayesianGPLVM(y, Q, M, seed=0)
@@ -53,7 +53,8 @@ class TestBayesianGPLVM:
         var = torch.full((N, Q), 1e-12, dtype=torch.float64)
         gamma, alpha, beta = np.array([[0.8, 0.5, 1.2]]), np.array([[1.3]]), np.array([[20.0]])
         kernel = ARDRBFKernel(*(torch.as_tensor(v, dtype=torch.float64) for v in (gamma, alpha)))
-        f_hat = _view_state(kernel, torch.as_tensor(beta), mean, mean, var, _data_factor(torch.as_tensor(y))).f_hat
+        view = View.build(kernel, torch.as_tensor(beta), mean)
+        f_hat = view.bounds(view.statistics(mean, var, torch.as_tensor(y))).sum()
         expected = oracles.gp_log_marginal_likelihood(y, mean.numpy(), gamma[0], 1.3, 20.0)
         np.testing.assert_allclose(float(f_hat), expected, rtol=1e-6)
 
@@ -62,7 +63,8 @@ class TestBayesianGPLVM:
         var = torch.full((N, Q), 1e-12, dtype=torch.float64)
         kernel = ARDRBFKernel(*(torch.ones(1, k, dtype=torch.float64) for k in (Q, 1)))
         beta = torch.ones(1, 1, dtype=torch.float64)
-        f_hat = _view_state(kernel, beta, mean[:M], mean, var, _data_factor(torch.as_tensor(y))).f_hat
+        view = View.build(kernel, beta, mean[:M])
+        f_hat = view.bounds(view.statistics(mean, var, torch.as_tensor(y))).sum()
         exact = oracles.gp_log_marginal_likelihood(y, mean.numpy(), np.ones(Q), 1.0, 1.0)
         assert float(f_hat) < exact
 
@@ -88,7 +90,7 @@ class TestBayesianGPLVM:
         torch.testing.assert_close(a.x_u, b.x_u)
 
     @pytest.mark.parametrize(
-        ("q", "m", "match"), [(D, M, "latent"), (Q, N, "inducing"), (0, M, "positive"), (Q, 2.0, "positive")]
+        ("q", "m", "match"), [(D, M, "latent"), (Q, N + 1, "inducing"), (0, M, "positive"), (Q, 2.0, "positive")]
     )
     def test_invalid_arguments_raise(self, y: np.ndarray, q: int, m: int, match: str) -> None:
         with pytest.raises(ValueError, match=match):
@@ -111,8 +113,7 @@ class TestMRD:
         mrd = MRD([y[:, :2], y[:, 2:]], Q, M, seed=0)
         assert mrd.number_of_views == 2
         assert [v.shape[1] for v in mrd.views_train] == [2, 4]
-        priors = sum(k.prior_log_likelihood for k in mrd.kernels)
-        priors = priors + sum(log_normal_log_pdf(beta).sum() for beta in mrd.noise_precision)
+        priors = log_normal_prior([*(v for k in mrd.kernels for v in k.hyperparameters.values()), *mrd.noise_precision])
         torch.testing.assert_close(mrd.hyperprior_log_likelihood(), priors)
         torch.testing.assert_close(mrd.objective(), -(mrd.elbo() + priors))
         assert len(mrd.ard_weights) == len(mrd.signal_variance) == len(mrd.noise_precision) == 2
@@ -124,7 +125,7 @@ class TestMRD:
             ([], Q, M, "at least one view"),
             ("unequal", Q, M, "same number of observations"),
             ("split", D, M, "latent"),
-            ("split", Q, N, "inducing"),
+            ("split", Q, N + 1, "inducing"),
         ],
     )
     def test_invalid_arguments_raise(self, y: np.ndarray, views: object, q: int, m: int, match: str) -> None:
@@ -157,7 +158,7 @@ class TestDPGPLVM:
         bgplvm = BayesianGPLVM(y, Q, M, seed=0)
         randomise(bgplvm, rng)
         model = matching_dp_gp_lvm(bgplvm, y, expectation=expectation)
-        torch.testing.assert_close(model.free_energy(), bgplvm._state().f_hat, rtol=1e-12, atol=1e-10)
+        torch.testing.assert_close(model.free_energy(), bgplvm.free_energy(), rtol=1e-12, atol=1e-10)
         torch.testing.assert_close(model.hyperprior_log_likelihood(), bgplvm.hyperprior_log_likelihood())
         torch.testing.assert_close(model.objective() - model.dp.objective(), bgplvm.objective(), rtol=1e-12, atol=1e-10)
 
@@ -272,6 +273,17 @@ class TestDPGPLVM:
         arguments: dict[str, Any] = {"num_latent_dims": Q, "num_inducing_points": M, "truncation_level": T, **kwargs}
         with pytest.raises(ValueError, match=match):
             DPGPLVM(y, **arguments)
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf])
+def test_training_data_without_finite_values_raise(y: np.ndarray, value: float) -> None:
+    y[1, 2] = value
+    builders = [lambda: BayesianGPLVM(y, Q, M), lambda: MRD([y[:, :2], y[:, 2:]], Q, M), lambda: DPGPLVM(y, Q, M, T)]
+    if np.isinf(value):  # The SVI models use NaN for a missing value.
+        builders.append(lambda: SVIBayesianGPLVM(y, Q, M))
+    for build in builders:
+        with pytest.raises(ValueError, match=r"finite values\. .* use an SVI model"):
+            build()
 
 
 @pytest.mark.parametrize("name", ["bgplvm", "mrd", "dp_gp_lvm", "dp_gp_lvm_mixture"])

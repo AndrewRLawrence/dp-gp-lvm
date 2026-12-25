@@ -13,10 +13,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import partial
 
-import torch
-
 from dp_gp_lvm.optim import OptimiserName
-from dp_gp_lvm.training import InducingName, Trainable, fit
+from dp_gp_lvm.training import InducingName, Trainable, final_objective, fit
 
 
 @dataclass(frozen=True)
@@ -145,9 +143,7 @@ def fit_restarts[M: Trainable](
                 callback=step_callback,
             )
         )
-        final_objective = getattr(model, "evaluate", model.objective)
-        with torch.no_grad():
-            objectives.append(float(final_objective()))
+        objectives.append(final_objective(model))
         if best is None or _rank(objectives[index]) < _rank(objectives[best_index]):
             best, best_index = model, index
         del model  # Release a model that is not the best before the next restart builds a new model.

@@ -20,10 +20,12 @@ def test_elbo_matches_oracle(rng: np.random.Generator) -> None:
     np.testing.assert_allclose((dp()).detach().item(), -expected, rtol=1e-12)
 
 
-def test_q_alpha_starts_at_the_prior(rng: np.random.Generator) -> None:
-    dp = DirichletProcess(4, 3, (2.5, 0.5), rng=rng)
-    w_1, w_2 = dp.q_alpha
-    np.testing.assert_allclose([w_1.detach().item(), w_2.detach().item()], [2.5, 0.5])
+@pytest.mark.parametrize("prior", [(2.5, 0.5), (1000.0, 1e-3)])
+def test_q_alpha_starts_at_the_prior(prior: tuple[float, float], rng: np.random.Generator) -> None:
+    """Also a large shape must give finite values: ``exp(1000)`` overflows."""
+    dp = DirichletProcess(4, 3, prior, rng=rng)
+    np.testing.assert_allclose([value.detach().item() for value in dp.q_alpha], prior)
+    assert torch.isfinite(dp.objective())
 
 
 def test_assignments_are_probabilities(rng: np.random.Generator) -> None:

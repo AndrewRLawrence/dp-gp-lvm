@@ -14,15 +14,15 @@ import torch
 from golden import assign, dp_gp_lvm_parameters, load, make_bgplvm, make_dp, make_dp_gp_lvm, make_mrd, meta
 
 from dp_gp_lvm import DPGPLVM, ARDRBFKernel, fit
-from dp_gp_lvm._init import nearest_neighbour, pca_latent_init
+from dp_gp_lvm._init import nearest_observed_neighbour, pca_latent_init
 from dp_gp_lvm._numerics import JITTER, positive
 from dp_gp_lvm.distributions import (
     beta_entropy,
     gamma_entropy,
     kl_standard_normal,
     log_normal_log_pdf,
+    log_normal_prior,
     multinomial_entropy,
-    mvn_log_pdf,
 )
 from dp_gp_lvm.prediction import TestLatents, frozen, optimise_test_latents
 
@@ -82,10 +82,7 @@ class TestKernelAndDistributions:
         noise = torch.reciprocal(t(arrays["in.beta"])).unsqueeze(-1) * torch.eye(x.shape[0], dtype=torch.float64)
         close(kernel.covariance_matrix(x), arrays["out.k_xx"])
         close(kernel.covariance_matrix(x) + noise, arrays["out.k_xx_noise"])
-        close(kernel.covariance_matrix(x, include_jitter=True), arrays["out.k_xx_jitter"])
-        close(kernel.covariance_matrix(x, include_jitter=True) + noise, arrays["out.k_xx_noise_jitter"])
         close(kernel.covariance_matrix(x, x1), arrays["out.k_x_x1"])
-        close(kernel.covariance_matrix(x, x1, include_jitter=True), arrays["out.k_x_x1_noise_jitter"])
 
     def test_covariance_diagonals(self, arrays: dict[str, np.ndarray], kernel: ARDRBFKernel) -> None:
         x = t(arrays["in.x"])
@@ -98,21 +95,19 @@ class TestKernelAndDistributions:
         close(kernel.psi_0(x_u, mean, var), arrays["out.psi_0"])
         close(kernel.psi_1(x_u, mean, var), arrays["out.psi_1"])
         close(kernel.psi_2(x_u, mean, var), arrays["out.psi_2"])
-        hyperprior = kernel.prior_log_likelihood + log_normal_log_pdf(t(arrays["in.beta"])).sum()
-        close(hyperprior, arrays["out.hyperprior"])
+        hyperparameters = [*kernel.hyperparameters.values(), t(arrays["in.beta"])]
+        close(log_normal_prior(hyperparameters), arrays["out.hyperprior"])
 
     def test_distributions(self, arrays: dict[str, np.ndarray]) -> None:
         close(beta_entropy(t(arrays["in.beta_a"]), t(arrays["in.beta_b"])), arrays["out.beta_entropy"])
         close(gamma_entropy(t(arrays["in.gamma_shape"]), t(arrays["in.gamma_rate"])), arrays["out.gamma_entropy"])
         close(multinomial_entropy(t(arrays["in.probs"])), arrays["out.multinomial_entropy"])
         close(log_normal_log_pdf(t(arrays["in.log_normal_x"])), arrays["out.log_normal_log_pdf"])
-        mvn = mvn_log_pdf(t(arrays["in.mvn_x"]), t(arrays["in.mvn_mean"]), t(arrays["in.mvn_covariance"]))
-        close(mvn, arrays["out.mvn_log_pdf"])
         kl = kl_standard_normal(t(arrays["in.x_mean"]), t(arrays["in.x_var"]))
         close(kl, arrays["out.kl_standard_prior"])
 
     def test_nearest_neighbour(self, arrays: dict[str, np.ndarray]) -> None:
-        indices = nearest_neighbour(arrays["in.nn_train"], arrays["in.nn_test"])
+        indices = nearest_observed_neighbour(arrays["in.nn_train"], arrays["in.nn_test"])
         np.testing.assert_array_equal(indices, arrays["out.nearest_neighbour"])
 
     def test_pca_spans_the_legacy_subspace(self, arrays: dict[str, np.ndarray]) -> None:
@@ -257,7 +252,7 @@ def test_prediction_gradients(case: str, prefix: str) -> None:
     with torch.no_grad():
         latents.variance_raw.copy_(t(arrays[f"{prefix}.var.x_test_covar_raw"]))
     bound_fn = _bound_function(prefix)
-    with frozen(model):
+    with frozen(model.parameters()):
         (-bound_fn(model, y_test, latents.mean, latents.variance).lower_bound).backward()
     close(latents.mean.grad, arrays[f"{prefix}.grad.x_test_mean"], rtol=1e-8, atol=1e-9)
     close(latents.variance_raw.grad, arrays[f"{prefix}.grad.x_test_covar_raw"], rtol=1e-8, atol=1e-9)
@@ -274,7 +269,7 @@ def test_prediction_trajectory(case: str, prefix: str) -> None:
         latents.variance_raw.copy_(t(arrays[f"{prefix}.var.x_test_covar_raw"]))
     bound_fn = _bound_function(prefix)
     expected = arrays[f"{prefix}.adam.lower_bounds"]
-    with frozen(model):
+    with frozen(model.parameters()):
         history = optimise_test_latents(
             lambda m, v: bound_fn(model, y_test, m, v).lower_bound,
             latents,

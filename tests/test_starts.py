@@ -10,8 +10,8 @@ from test_refinement import TRUE_GROUPS, D, M, N, Q, same_partition, two_clear_g
 
 from dp_gp_lvm import DPGPLVM, BayesianGPLVM, GPPrior, LinearMean, cluster_start, fit
 from dp_gp_lvm import starts as module
-from dp_gp_lvm._numerics import positive
-from dp_gp_lvm.refinement import _atoms, _DimensionBounds, _groups, _inverse_positive
+from dp_gp_lvm._numerics import inverse_positive, positive
+from dp_gp_lvm.refinement import _DimensionBounds, _groups
 from dp_gp_lvm.starts import START_LOGIT, START_LOGIT_SCALE, _separate_objective
 
 T = 4
@@ -35,7 +35,7 @@ def test_first_part_has_the_objective_of_a_model_with_one_group_for_each_dimensi
     with torch.no_grad():
         for name in ("x_mean", "x_covar_raw", "x_u"):
             getattr(model, name).copy_(getattr(twin, name))
-        raw = [value.detach().clone() for value in _atoms(twin)]
+        raw = [value.detach().clone() for value in twin._raw_hyperparameters()]
         result = _separate_objective(model, _DimensionBounds(model, held=False), raw)
     torch.testing.assert_close(result, expected, rtol=1e-10, atol=1e-8)
 
@@ -82,7 +82,7 @@ def test_atoms_are_the_means_of_the_clusters_and_the_largest_cluster_is_first(
     monkeypatch.setattr(module, "minimise", record)
     model = cluster_start(DPGPLVM(y, Q, M, T, seed=0), 10)
     np.testing.assert_array_equal(_groups(model), [2, 0, 0, 1, 0, 1, 0, 0])
-    for atom, value in zip(_atoms(model), fitted[0], strict=True):
+    for atom, value in zip(model._raw_hyperparameters(), fitted[0], strict=True):
         for group, cluster in enumerate((1, 2, 0)):
             torch.testing.assert_close(
                 atom[group].detach(), value.detach()[torch.as_tensor(clusters == cluster)].mean(0)
@@ -96,7 +96,7 @@ def test_first_hyperparameters_are_the_expected_values_of_the_assignments(
     randomise(model, np.random.default_rng(3))
     with torch.no_grad():
         phi = torch.softmax(model.dp.phi_logits, dim=-1)
-        expected = [phi @ positive(atoms) for atoms in _atoms(model)]
+        expected = [phi @ atoms for atoms in model._hyperparameters()]
     first: list[torch.Tensor] = []
 
     def no_steps(objective, parameters, *args, **kwargs):
@@ -107,7 +107,7 @@ def test_first_hyperparameters_are_the_expected_values_of_the_assignments(
     cluster_start(model, 10)
     for value, target in zip(first, expected, strict=True):
         torch.testing.assert_close(positive(value), target)
-        torch.testing.assert_close(_inverse_positive(target), value)
+        torch.testing.assert_close(inverse_positive(target), value)
 
 
 @pytest.mark.parametrize(("truncation_level", "max_groups", "num_groups"), [(2, 4, 2), (6, 3, 3), (6, 9, 4)])
@@ -139,7 +139,7 @@ def test_cluster_start_works_with_a_mean_function(y: np.ndarray) -> None:
     cluster_start(model, 20, callback=lambda step, value: history.append(value))
     assert history[-1] < history[0]
     groups = sorted(set(_groups(model).tolist()))
-    assert len(_atoms(model)) == 5
+    assert len(model._raw_hyperparameters()) == 5
     for name, value in model.mean_atoms_raw.items():
         # Each group has the mean of the fitted weight variances of its cluster. The other DP atoms do not change.
         assert not torch.equal(value.detach()[groups], before[name][groups])

@@ -19,7 +19,6 @@ from dp_gp_lvm import (
     fit,
 )
 from dp_gp_lvm.distributions import kl_standard_normal
-from dp_gp_lvm.gplvm import _view_moments
 from dp_gp_lvm.prediction import InputPrediction, MissingDataBound, ViewsInputPrediction, ViewsMissingDataBound
 from dp_gp_lvm.svi import TEST_FIT_SAMPLES, SVIModel
 
@@ -65,9 +64,7 @@ class TestPredictObservations:
         test_mean = t(rng.standard_normal((N_TEST, Q)))
         test_variance = t(np.exp(rng.standard_normal((N_TEST, Q)) - 1.0))
         with torch.no_grad():
-            expected_mean, expected_variance = _view_moments(
-                collapsed._state(), collapsed.x_u, test_mean, test_variance, collapsed.y_train
-            )
+            expected_mean, expected_variance = collapsed.predict_observations(test_mean, test_variance)
             mean, variance = model.predict_observations(test_mean, test_variance, num_samples=8192)
         assert mean.shape == variance.shape == (N_TEST, D)
         torch.testing.assert_close(mean, expected_mean, rtol=0.0, atol=0.03)
@@ -162,12 +159,13 @@ class TestMissingData:
     def test_initial_test_means_use_the_observed_values(self, y: np.ndarray, trained: SVIBayesianGPLVM) -> None:
         data = t(y[[3, 7]].copy())
         data[0, 0] = np.nan
-        initial = trained._initial_test_free_mean(data)
+        initial = trained._initial_test_free_mean(trained.y_train, data)
         expected = trained.latent_mean.detach()[[3, 7]]
         assert float((initial - expected).abs().max()) < 0.1
         # A row without a value in common with the training data starts at the first training point.
         empty = torch.full((1, D), np.nan, dtype=torch.float64)
-        assert float((trained._initial_test_free_mean(empty) - trained.latent_mean.detach()[:1]).abs().max()) < 0.1
+        initial = trained._initial_test_free_mean(trained.y_train, empty)
+        assert float((initial - trained.latent_mean.detach()[:1]).abs().max()) < 0.1
 
 
 NEW_SAMPLES = 1024
@@ -238,7 +236,7 @@ class TestReportedBounds:
         result = model.predict_new_latent_variables(y_test, iterations=0, test_inputs=test_times)
         assert result.history == []
         with torch.no_grad():
-            latents = model._initial_test_latents(model._initial_test_free_mean(y_test))
+            latents = model._initial_test_latents(model._initial_test_free_mean(y_train, y_test))
             joint = model._joint_latents(latents.free_mean, latents.free_variance, test_inputs=test_times)
             assert float((joint.train_variance - model.latent_variance).abs().max()) > 1e-4
             train_samples, test_samples = new_samples(model, N, 4321), new_samples(model, N_TEST, 8765)
@@ -313,8 +311,12 @@ class TestOtherModels:
         new = model.predict_new_latent_variables([y[:N_TEST, :2], y[:N_TEST, 2:]], iterations=30)
         assert new.latent_mean.shape == (N_TEST, Q)
         assert torch.isfinite(new.bound.test_log_likelihood)
-        with pytest.raises(ValueError, match="fewer test views"):
-            model.predict_missing_data([y[:N_TEST, :2], y[:N_TEST, 2:]], iterations=2)
+        # With all views, the model predicts all views. Here, the first view has the values of ``result``.
+        both = model.predict_missing_data([y[:N_TEST, :2], np.full((N_TEST, D - 2), np.nan)], iterations=30)
+        assert [mean.shape for mean in both.bound.means] == [(N_TEST, 2), (N_TEST, D - 2)]
+        torch.testing.assert_close(both.bound.means[1], result.bound.means[0], rtol=0.0, atol=0.0)
+        with pytest.raises(ValueError, match="one or more test views"):
+            model.predict_missing_data([], iterations=2)
         with pytest.raises(ValueError, match="number of test views"):
             model.predict_new_latent_variables([y[:N_TEST, :2]], iterations=2)
         with pytest.raises(ValueError, match="same number of dimensions"):

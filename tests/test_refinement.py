@@ -31,6 +31,7 @@ from dp_gp_lvm import (
 )
 from dp_gp_lvm import refinement as module
 from dp_gp_lvm._numerics import inverse_softplus, positive
+from dp_gp_lvm.distributions import log_normal_prior
 from dp_gp_lvm.means import MeanFunction, PsiMeanFunction
 from dp_gp_lvm.refinement import (
     GROUP_LOGIT,
@@ -170,7 +171,7 @@ class TestDimensionBounds:
         bounds = _DimensionBounds(model)
         with torch.no_grad():
             phi = model.assignments
-            values = [phi @ positive(atoms) for atoms in module._atoms(model)]
+            values = [phi @ atoms for atoms in model._hyperparameters()]
             pairs = bounds.pairs(values, torch.arange(D))
             diagonal = torch.diagonal(bounds.matrix(values))
             expected = model.free_energy()
@@ -184,7 +185,7 @@ class TestDimensionBounds:
         model = DPGPLVM(y, Q, M, T, expectation="mixture", mean_function=mean, seed=0)
         randomise(model, rng)
         with torch.no_grad():
-            matrix = _DimensionBounds(model).matrix([positive(atoms) for atoms in module._atoms(model)])
+            matrix = _DimensionBounds(model).matrix(model._hyperparameters())
             expected = model.free_energy()
             torch.testing.assert_close((model.assignments.T * matrix).sum(), expected, rtol=1e-10, atol=1e-8)
 
@@ -193,11 +194,11 @@ class TestDimensionBounds:
         dims = torch.arange(D)
         with torch.no_grad():
             phi = trained.assignments
-            start = [phi @ positive(atoms) for atoms in module._atoms(trained)]
+            start = [phi @ atoms for atoms in trained._hyperparameters()]
         fitted = [positive(raw) for raw in bounds.local_fit(dims)]
 
         def target(values: list[torch.Tensor]) -> float:
-            prior = sum(float(module.log_normal_log_pdf(value).sum()) for value in values)
+            prior = float(log_normal_prior(values))
             with torch.no_grad():
                 return float(bounds.pairs(values, dims).sum()) + prior
 
@@ -220,7 +221,7 @@ class TestSVIDimensionBounds:
         bounds = _SVIDimensionBounds(model)
         with torch.no_grad():
             phi = model.assignments
-            values = [phi @ positive(atoms) for atoms in module._atoms(model)]
+            values = [phi @ atoms for atoms in model._hyperparameters()]
             pairs = bounds.pairs(values, torch.arange(D))
             diagonal = torch.diagonal(bounds.matrix(values))
             model.optimise_inducing_distribution()
@@ -233,7 +234,7 @@ class TestSVIDimensionBounds:
         randomise(model, rng)
         assert model.bias is not None
         with torch.no_grad():
-            values = [model.assignments @ positive(atoms) for atoms in module._atoms(model)]
+            values = [model.assignments @ atoms for atoms in model._hyperparameters()]
             pairs = _SVIDimensionBounds(model).pairs(values, torch.arange(D))
             model.optimise_inducing_distribution()
             expected = model.elbo() + model.kl_divergence() - model.prior_terms()
@@ -243,7 +244,7 @@ class TestSVIDimensionBounds:
         model = svi(y)
         bounds = _SVIDimensionBounds(model)
         with torch.no_grad():
-            values = [positive(atoms) for atoms in module._atoms(model)]
+            values = model._hyperparameters()
             expected = bounds.matrix(values)
             randomise(model, rng)
             assert torch.equal(bounds.matrix(values), expected)
@@ -273,11 +274,11 @@ class TestSVIDimensionBounds:
         dims = torch.arange(D)
         with torch.no_grad():
             phi = svi_trained.assignments
-            start = [phi @ positive(atoms) for atoms in module._atoms(svi_trained)]
+            start = [phi @ atoms for atoms in svi_trained._hyperparameters()]
         fitted = [positive(raw) for raw in bounds.local_fit(dims)]
 
         def target(values: list[torch.Tensor]) -> float:
-            prior = sum(float(module.log_normal_log_pdf(value).sum()) for value in values)
+            prior = float(log_normal_prior(values))
             with torch.no_grad():
                 return float(bounds.pairs(values, dims).sum()) + prior
 
@@ -303,12 +304,12 @@ class TestMoves:
 
     def test_split_divides_one_group(self, trained: DPGPLVM) -> None:
         _set_groups(trained, np.zeros(D, dtype=np.int64))
-        atoms = [value.detach().clone() for value in module._atoms(trained)]
+        atoms = [value.detach().clone() for value in trained._raw_hyperparameters()]
         assert _propose(trained, "split", np.random.default_rng(0))
         groups = _groups(trained)
         assert sorted(np.bincount(groups)[np.unique(groups)].tolist()) == [D // 2, D // 2]
         assert same_partition(groups, TRUE_GROUPS)
-        changed = [not torch.equal(new, old) for new, old in zip(module._atoms(trained), atoms, strict=True)]
+        changed = [not torch.equal(new, old) for new, old in zip(trained._raw_hyperparameters(), atoms, strict=True)]
         assert all(changed)
 
     def test_split_needs_a_group_with_two_dimensions_and_a_free_component(self, y: np.ndarray) -> None:
@@ -421,7 +422,7 @@ class TestMoves:
             # The new group has its own weight variances of the mean function.
             groups = sorted(set(_groups(model).tolist()))
             assert len(groups) == 3
-            assert module._atoms(model)[-1].shape == (T, Q)
+            assert model._raw_hyperparameters()[-1].shape == (T, Q)
 
 
 class TestSVIMoves:
@@ -446,7 +447,7 @@ class TestSVIMoves:
         # of one of them, and the entropy of the assignment in addition.
         monkeypatch.setattr(module, "_stick_terms", lambda model: torch.zeros(T, dtype=torch.float64))
         with torch.no_grad():
-            for atoms in module._atoms(svi_trained):
+            for atoms in svi_trained._raw_hyperparameters():
                 atoms[2] = atoms[0]
             svi_trained.dp.phi_logits[0] = torch.tensor([12.0, 0.0, 12.1, 0.0], dtype=torch.float64)
         before = state_of(svi_trained)
@@ -468,11 +469,11 @@ class TestSVIMoves:
 
     def test_split_divides_one_group(self, svi_trained: SVIDPGPLVM) -> None:
         _set_groups(svi_trained, np.zeros(D, dtype=np.int64))
-        atoms = [value.detach().clone() for value in module._atoms(svi_trained)]
+        atoms = [value.detach().clone() for value in svi_trained._raw_hyperparameters()]
         assert _propose(svi_trained, "split", np.random.default_rng(0))
         assert same_partition(_groups(svi_trained), TRUE_GROUPS)
-        changed = [not torch.equal(new, old) for new, old in zip(module._atoms(svi_trained), atoms, strict=True)]
-        assert all(changed)
+        new_atoms = svi_trained._raw_hyperparameters()
+        assert not any(torch.equal(new, old) for new, old in zip(new_atoms, atoms, strict=True))
 
     def test_split_moves_only_the_assignments_of_one_group(self, y: np.ndarray) -> None:
         model = svi(y)
@@ -488,8 +489,9 @@ class TestSVIMoves:
         assert sorted(set(logits[:7].flatten().tolist())) == [0.0, GROUP_LOGIT]
         assert len(set(_groups(model)[:7].tolist())) == 2
 
-    def test_rotate_turns_two_latent_dimensions(self, y: np.ndarray) -> None:
+    def test_rotate_turns_two_latent_dimensions(self, y: np.ndarray, rng: np.random.Generator) -> None:
         model = SVIDPGPLVM(y, 3, M, T, seed=0, num_samples=4)
+        copy_(model.kernel_atoms_raw["ard_weights"], torch.as_tensor(rng.standard_normal((T, 3))))
         before = state_of(model)
         assert _propose(model, "rotate", np.random.default_rng(0))
         changed = [bool((model.x_mean[:, q] != before["x_mean"][:, q]).any()) for q in range(3)]
@@ -524,9 +526,11 @@ class TestSVIMoves:
 
     @pytest.mark.parametrize("name", ["rotate", "reset"])
     def test_latent_moves_change_the_ard_weights_of_each_kernel_of_a_combination(
-        self, name: MoveName, y: np.ndarray
+        self, name: MoveName, y: np.ndarray, rng: np.random.Generator
     ) -> None:
         model = svi(y, kernel=SumKernel.of(ARDRBFKernel, ARDLinearKernel))
+        for key in ("k0_ard_weights", "k1_ard_weights"):
+            copy_(model.kernel_atoms_raw[key], torch.as_tensor(rng.standard_normal((T, Q))))
         before = state_of(model)
         assert [tuple(atoms.shape) for atoms in module._ard_atoms(model)] == [(T, Q), (T, Q)]
         assert _propose(model, name, np.random.default_rng(0))
@@ -810,13 +814,13 @@ class TestSVIRefine:
         fit(model, 10, inducing="gradient")
         assert inducing_gradient(model) > 1e-3
         calls: list[bool] = []
-        optimise = model.optimise_inducing_distribution
+        objective = model.optimal_objective
 
-        def counted() -> None:
+        def counted() -> torch.Tensor:
             calls.append(model.u_mean.requires_grad)
-            optimise()
+            return objective()
 
-        monkeypatch.setattr(model, "optimise_inducing_distribution", counted)
+        monkeypatch.setattr(model, "optimal_objective", counted)
         # A move that changes nothing: the trial is only training.
         monkeypatch.setattr(module, "_propose", lambda *args: True)
         result = refine(model, 10, moves=["rotate"], seed=0)

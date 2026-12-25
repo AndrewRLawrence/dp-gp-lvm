@@ -8,6 +8,7 @@ import torch
 from synthetic import smooth_data
 
 from dp_gp_lvm import DPGPLVM, MRD, BayesianGPLVM, LatentPrediction, MissingDataPrediction
+from dp_gp_lvm._init import pca_latent_init
 from dp_gp_lvm.optim import OptimiserName
 from dp_gp_lvm.prediction import TestLatents, frozen
 
@@ -21,10 +22,14 @@ def data(rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
 
 
 def models(y: np.ndarray) -> list[BayesianGPLVM | DPGPLVM]:
-    return [BayesianGPLVM(y, Q, M, seed=0), DPGPLVM(y, Q, M, T, seed=0)]
+    return [
+        BayesianGPLVM(y, Q, M, seed=0),
+        DPGPLVM(y, Q, M, T, seed=0),
+        DPGPLVM(y, Q, M, T, expectation="mixture", seed=0),
+    ]
 
 
-@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize("index", [0, 1, 2])
 @pytest.mark.parametrize("optimiser", ["adam-lbfgs", "adam", "legacy"])
 def test_predict_missing_data(data: tuple[np.ndarray, np.ndarray], index: int, optimiser: OptimiserName) -> None:
     y_train, y_test = data
@@ -44,7 +49,7 @@ def test_predict_missing_data(data: tuple[np.ndarray, np.ndarray], index: int, o
     assert all(p.requires_grad for p in model.parameters())
 
 
-@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize("index", [0, 1, 2])
 @pytest.mark.parametrize("use_pca", [False, True])
 def test_predict_new_latent_variables(data: tuple[np.ndarray, np.ndarray], index: int, use_pca: bool) -> None:
     y_train, y_test = data
@@ -68,18 +73,43 @@ def test_mrd_predictions(data: tuple[np.ndarray, np.ndarray]) -> None:
     assert [c.shape for c in covariances] == [(D - D_OBS, N_TEST, N_TEST)]
 
 
+@pytest.mark.parametrize("index", [0, 1, 2])
+def test_the_two_forms_of_missing_data_give_the_same_result(data: tuple[np.ndarray, np.ndarray], index: int) -> None:
+    """The first columns, or all columns with NaN. A prediction has a fixed seed, so a second call is the same too."""
+    y_train, y_test = data
+    model = models(y_train)[index]
+    state = model._rng.bit_generator.state
+    first = model.predict_missing_data(y_test[:, :D_OBS], iterations=10)
+    with_nan = y_test.copy()
+    with_nan[:, D_OBS:] = np.nan
+    second = model.predict_missing_data(with_nan, iterations=10)
+    assert first.history == second.history
+    torch.testing.assert_close(first.bound.mean, second.bound.mean[:, D_OBS:], rtol=0.0, atol=0.0)
+    torch.testing.assert_close(first.bound.variance, second.bound.variance[:, D_OBS:], rtol=0.0, atol=0.0)
+    assert model._rng.bit_generator.state == state
+
+
 def test_initial_test_mean_starts_at_the_nearest_neighbour(data: tuple[np.ndarray, np.ndarray]) -> None:
     y_train, _ = data
     model = BayesianGPLVM(y_train, Q, M, seed=0)
-    y = torch.as_tensor(y_train[:3])
-    initial = model.initial_test_mean(model.y_train, y, use_pca=False)
+    initial = model._initial_test_free_mean(model.y_train, model.y_train[:3])
     torch.testing.assert_close(initial, model.x_mean.detach()[:3], atol=0.05, rtol=0.0)
+
+
+def test_pca_start_uses_the_columns_without_missing_values(data: tuple[np.ndarray, np.ndarray]) -> None:
+    y_train, y_test = data
+    model = BayesianGPLVM(y_train, Q, M, seed=0)
+    y = torch.as_tensor(y_test.copy())
+    y[0, 1] = torch.nan
+    initial = model._initial_test_free_mean(model.y_train, y, use_pca=True)
+    expected = pca_latent_init(y_test[:, [0, 2, 3, 4, 5]], Q)
+    np.testing.assert_allclose(initial.numpy(), expected, rtol=1e-12)
 
 
 def test_frozen_restores_gradient_flags(data: tuple[np.ndarray, np.ndarray]) -> None:
     model = BayesianGPLVM(data[0], Q, M, seed=0)
     model.x_u.requires_grad_(False)
-    with frozen(model):
+    with frozen(model.parameters()):
         assert not any(p.requires_grad for p in model.parameters())
     assert not model.x_u.requires_grad
     assert model.x_mean.requires_grad
@@ -90,28 +120,26 @@ def test_test_latents_start_at_unit_variance() -> None:
     torch.testing.assert_close(latents.variance, torch.ones(3, 2, dtype=torch.float64))
 
 
-def test_invalid_missing_data_inputs_raise(data: tuple[np.ndarray, np.ndarray]) -> None:
+def test_invalid_test_data_raise(data: tuple[np.ndarray, np.ndarray]) -> None:
     y_train, y_test = data
     for model in models(y_train):
-        with pytest.raises(ValueError, match="observed test dimensions"):
-            model.missing_data_bound(y_test, torch.zeros(N_TEST, Q), torch.ones(N_TEST, Q))
+        with pytest.raises(ValueError, match="with not more than 6 columns"):
+            model.predict_missing_data(np.zeros((N_TEST, D + 1)), iterations=1)
+        with pytest.raises(ValueError, match="with 6 columns"):
+            model.predict_new_latent_variables(y_test[:, :D_OBS], iterations=1)
+        with pytest.raises(ValueError, match="observed value"):
+            model.predict_missing_data(np.full((N_TEST, D), np.nan), iterations=1)
 
 
 def test_invalid_mrd_views_raise(data: tuple[np.ndarray, np.ndarray]) -> None:
     y_train, y_test = data
     mrd = MRD([y_train[:, :D_OBS], y_train[:, D_OBS:]], Q, M, seed=0)
     mean, var = torch.zeros(N_TEST, Q, dtype=torch.float64), torch.ones(N_TEST, Q, dtype=torch.float64)
-    with pytest.raises(ValueError, match="fewer test views"):
-        mrd.missing_data_bound([y_test[:, :D_OBS], y_test[:, D_OBS:]], mean, var)
+    with pytest.raises(ValueError, match="one or more test views"):
+        mrd.missing_data_bound([], mean, var)
     with pytest.raises(ValueError, match="same as the number of training views"):
         mrd.new_data_bound([y_test[:, :D_OBS]], mean, var)
     with pytest.raises(ValueError, match="same number of test points"):
         mrd.new_data_bound([y_test[:, :D_OBS], y_test[:-1, D_OBS:]], mean, var)
     with pytest.raises(ValueError, match="same number of dimensions"):
         mrd.new_data_bound([y_test[:, :2], y_test[:, 2:]], mean, var)
-
-
-def test_mixture_prediction_is_not_available(data: tuple[np.ndarray, np.ndarray]) -> None:
-    model = DPGPLVM(data[0], Q, M, T, expectation="mixture", seed=0)
-    with pytest.raises(NotImplementedError, match="plug_in"):
-        model.predict_new_latent_variables(data[1], iterations=1)

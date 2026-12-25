@@ -190,7 +190,7 @@ class TestDPGPLVM:
         model = SVIDPGPLVM(y, Q, M, T, sampling="fixed", seed=0)
         randomise(model, rng)
         expected = (
-            model._expected_log_likelihood(*model._draw())
+            model._expected_log_likelihood(model.latent_mean, model.latent_variance, *model._draw())
             - whitened_kl(model.u_mean, model.u_tril)
             - model.kl_divergence()
             + model.hyperprior_log_likelihood()
