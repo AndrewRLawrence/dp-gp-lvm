@@ -318,11 +318,10 @@ in this repository. [data/README.md][data-readme] gives the source and the licen
   largest experiment needs approximately 1 GB. If the memory is not sufficient, use fewer inducing points, or a
   `batch_size` for an SVI model.
 - A `GPPrior` adds a cost of `O(Q N³)` to each evaluation, for `N` rows in the longest sequence.
-- The value of `elbo()` for `DPGPLVM` and `SVIDPGPLVM` is not always a lower bound of the log evidence. The reason is
-  that these models use the expected hyperparameters of each observed dimension
-  ([derivation and measurements][expected-bound]). Thus, do not compare it with the value of a different model, for
-  example `BayesianGPLVM`. To get a lower bound for a trained `DPGPLVM`, load its `state_dict` into a model with
-  `expectation="mixture"`.
+- The value of `elbo()` for `DPGPLVM` and `SVIDPGPLVM` is not always a lower bound. The reason is that these models use
+  the expected hyperparameters of each observed dimension ([derivation and measurements][expected-bound]). Thus, do not
+  compare it with the value of a different model, for example `BayesianGPLVM`. To get a lower bound for a trained
+  `DPGPLVM`, load its `state_dict` into a model with `expectation="mixture"`.
 - The default optimiser does Adam steps, then L-BFGS steps. L-BFGS stops when the objective converges, so the history
   can be shorter than `iterations`. `optimiser="adam"` does Adam steps only. `optimiser="legacy"` copies the Adam
   numerics of TensorFlow 1.15. From the same initial values, the runs are almost the same as the legacy runs.
@@ -345,13 +344,12 @@ uv run pre-commit run --all-files && uv run pytest -m "not slow and not experime
 The legacy version used TensorFlow 1.15. The git tag `legacy-tf1` keeps it. This version uses PyTorch. Parity tests
 compare its objectives, gradients, predictions, and training runs with golden values from the legacy code. Version
 0.1.0a0 fixes seven legacy behaviours that are bugs, for example in the predictive variance.
-[docs/legacy-quirks.md][legacy-quirks] compares each one with the papers and measures the effect of each fix. It also
-gives the errata of the papers.
+[docs/legacy-quirks.md][legacy-quirks] compares each one with the papers and measures the effect of each fix.
 
 ## Citation
 
 If you use this code, please cite the paper. GitHub also shows a "Cite this repository" button from
-[CITATION.cff][citation].
+[CITATION.cff][citation]. [The errata][errata] correct the known errors in the paper and in its supplemental material.
 
 ```bibtex
 @InProceedings{dp_gp_lvm,
@@ -382,6 +380,7 @@ The code has the [MIT license][license]. The data sets have their own licences. 
 [contributing]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/CONTRIBUTING.md
 [data-limits]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/training-methods.md#data-with-less-information
 [data-readme]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/data/README.md
+[errata]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/errata/dp-gp-lvm-errata.pdf
 [expected-bound]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/legacy-quirks.md#the-expected-gp-bound
 [experiments]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/experiments/README.md
 [future-work]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/future-work.md

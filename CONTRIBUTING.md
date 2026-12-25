@@ -56,7 +56,7 @@ uv sync --no-group cpu --group cuda
 | `experiments/`, `data/` | The experiments of the paper and the thesis, and their data sets. |
 | `tests/` | The tests and the legacy golden values. |
 | `scripts/` | The golden-value generator and the CI scripts. |
-| `docs/` | The equations, the results of the tests of the methods, the legacy behaviours, and the future work. |
+| `docs/` | The equations, the results of the tests of the methods, the legacy behaviours, the errata, and the future work. |
 
 In the package, `_base.py` has the parts that all models share, `_collapsed.py` and `_bound.py` have the collapsed lower
 bound of the paper, and `svi/` has the models with stochastic variational inference. `estimator.py` only calls the other

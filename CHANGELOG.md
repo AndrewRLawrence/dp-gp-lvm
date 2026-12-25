@@ -53,7 +53,7 @@ This file records the notable changes of each version. The format follows
   experiments have new options for the extensions ([experiments/README.md](experiments/README.md)).
 - [docs/training-methods.md](docs/training-methods.md): the training methods, the tests that compare them, and their
   results. [docs/future-work.md](docs/future-work.md) gives the ideas that stay open.
-- [docs/legacy-quirks.md](docs/legacy-quirks.md#errata-of-the-papers) gives the errata of the papers.
+- [The errata](docs/errata/dp-gp-lvm-errata.pdf) of the paper and of its supplemental material, with the LaTeX source.
 
 ### Changed
 
@@ -116,7 +116,7 @@ These changes are compatible:
 - `fit` does not return a model with `NaN` parameters. Before, an L-BFGS step could accept a point with a finite
   objective and a `NaN` gradient.
 - The documentation of `DPGPLVM` no longer calls each value of `elbo()` a lower bound. With the default
-  `expectation="plug_in"`, the value can be above the log evidence. The computed values do not change.
+  `expectation="plug_in"`, the value can be above `log p(Y, Θ, β)`. The computed values do not change.
 - `experiments.synthetic` gives the same data on each computer, except for rounding errors. Before, a rounding error
   could change the samples by up to 2.4 standard deviations. The samples are different from before, but their
   distribution is the same. Thus, the results of `experiments.synthetic` change. Use `--force` to replace old results.

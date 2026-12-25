@@ -340,39 +340,29 @@ Lower is better. Each objective column uses one definition of the DP terms for b
 
 ## Errata of the papers
 
-These errors are in the text of the papers, not in this package. Two independent derivations of each numbered equation
-of [P] and of its supplemental material found no other errors in the equations. Only the first error in the table has
-an effect on the results of [P].
+These errors are in the text of the papers. [The errata of [P]](errata/dp-gp-lvm-errata.pdf) are in a separate
+document, which also covers the supplemental material. Independent derivations of each numbered equation of [P] found no
+other errors in the equations.
 
-### Errata of [P]
-
-| Place | Printed | Correct |
-|---|---|---|
-| Eq. (17) with eqs. (22) and (23), and supplemental eq. (13) | The expected GP bound is the free energy at the expected hyperparameters: `Σ_d F_d(Σ_t φ_dt θ_t, Σ_t φ_dt β_t)`. | `Σ_d Σ_t φ_dt F_d(θ_t, β_t)`. See [The expected GP bound](#the-expected-gp-bound). |
-| Supplemental eqs. (40) and (41) | `log [Ψ2]_jj' = Σ_n {...}` | `[Ψ2]_jj' = Σ_n exp{...}`, by supplemental eq. (39). |
-| Supplemental eq. (45) | `T` terms in the entropy `H[q(V)]` | `T − 1` terms, by eq. (20). The last stick has the fixed length `v_T = 1`. |
-| Supplemental eqs. (30) and (31) | `Σ_d F_d` with one `β`, one `L_A`, and one `C` | This is correct only if all observed dimensions share one kernel and one noise precision. For the DP-GP-LVM, sum supplemental eqs. (28) and (29) over `d`. |
-| Supplemental eqs. (2) to (4) | `p(Y, F, X, U, X_u, ...)` | `p(Y, F, X, U, ... \| X_u)`. The inducing inputs have no prior. |
-| Section 3.2, before eq. (12) | `log p(Y, Θ, β)` is the marginal log-likelihood of the data. | It is the log joint density of the data and the hyperparameters. |
-| Section 3.2, before eq. (16) | The factorisation `p(F \| U, X) p(U \| X_u)` needs the assumption that `U` is a sufficient statistic. | The factorisation is the product rule, so it is always correct. The assumption is in `q(F, U, X) = p(F \| U, X) q(U) q(X)`. |
-| Section 3.2, Optimization | `{F, X, Z, V, α}` are the variational parameters. | They are the latent variables. The variational parameters are those of their distributions, and `X_u`. |
-| Section 3.2, Optimization | `w₁` and `w₂` are the shape and the scale of the gamma distribution over `α`. | They are the shape and the **rate**: supplemental eqs. (43) and (44) use `E[α] = w₁ / w₂`, and eq. (47) is the entropy for the rate `w₂`. With the value 1 of the paper, there is no difference. |
-| Fig. 1(e), (f), and (h) | "New observations", and one function value `f_{n,t}` for each group | New views, and one function value `f_{n,d}` for each observed dimension. A group shares the prior, not the function. |
-| Caption of supplemental Fig. 6 | A row shows the latent dimensions of an observed dimension. The indices of the latent dimensions do not matter, because the DP is interchangeable. | A column shows them. The order of the latent dimensions does not matter, because `p(X)` is the same for each one. |
+This package has the correct equations, but by default `DPGPLVM` uses the printed formula of the first erratum of [P].
+`SVIDPGPLVM` always uses the same approximation ([the SVI bound](svi-bound.md#the-dirichlet-process)). This is the only
+erratum about a formula that the experiments of [P] used. The next section describes it.
 
 ### The expected GP bound
 
 Eq. (17) gives the expected value of the GP bound over `q(Z)`. It uses the free energy at the expected hyperparameters
-of eqs. (22) and (23). This is exact if each observed dimension has all its probability in one group. In other cases,
-it is an approximation and can be above the log evidence. The legacy code and `DPGPLVM` with `expectation="plug_in"`
-compute eq. (17). With `expectation="mixture"`, `DPGPLVM` computes the correct expected value, which is always a lower
-bound. It needs one distribution `q(u_d | z_d)` for each component. Supplemental eqs. (7) and (8) have one `q(u_d)` for
-all components. The bound of that distribution is a third formula, and it is never higher than the mixture bound.
+of eqs. (22) and (23). This is exact if each observed dimension has all its probability in one group. In other cases, it
+is an approximation, and the complete bound (14) can be above `log p(Y, Θ, β)`. The experiments of the legacy code and
+`DPGPLVM` with `expectation="plug_in"` compute eq. (17). With `expectation="mixture"`, `DPGPLVM` computes the correct
+expected value, which is always a lower bound. It needs one distribution `q(u_d | z_d)` for each component. Supplemental
+eqs. (7), (8), and (12) have one `q(u_d)` for all components. The bound of that distribution is a third formula, and it
+is never higher than the mixture bound.
 
 The difference is not small after usual training, and it grows with the number of observed dimensions:
 
-- With two observations, numerical integration gives the exact log evidence. Eq. (17) was below it for `D = 4`, 4 to 24
-  nats above it for `D = 30`, and 50 to 57 nats above it for `D = 60`. The mixture bound was always below it.
+- With two observations, numerical integration gives the exact value of `log p(Y, Θ, β)`. The bound with eq. (17) was
+  below it for `D = 4`, 4 to 24 nats above it for `D = 30`, and 50 to 57 nats above it for `D = 60`. The mixture bound
+  was always below it.
 - On eight synthetic data sets (N = 60, D = 12, T = 5), eq. (17) was 33 to 902 nats above the correct value.
 - Supplemental Fig. 6(b) shows 56 different columns of ARD weights for the 60 observed dimensions. The script of the
   legacy code uses `T = 20`. Thus, the published result also has observed dimensions with more than one group. The
@@ -403,9 +393,6 @@ The legacy code and this package do the same in each of these points, except for
   | Parameters of the stick lengths | Samples from a standard log-normal distribution | The softplus of standard normal samples |
   | Optimiser | Gradient descent with momentum | Adam. This package adds L-BFGS steps after Adam. |
 
-- **Linear functions.** Section 2 of [P] says that the model explicitly covers a function that is linear in a latent
-  dimension. No equation has a term for this case. The RBF kernel can only approximate it. In this package,
-  `mean_function=LinearMean` adds the term.
 - **The data of Fig. 3.** The figure has 20 observed dimensions and `T = 20`. The legacy code has no script for
   this data. `experiments.synthetic --variant two-func` has the same two groups, with 30 observed dimensions and
   `T = 15`, as in the legacy script for missing data.

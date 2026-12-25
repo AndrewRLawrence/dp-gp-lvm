@@ -140,12 +140,12 @@ the likelihood. Each observed dimension uses the expected hyperparameters of its
 θ̄_d = Σ_t φ_dt θ_t,      η̄_d = Σ_t φ_dt η_t.
 ```
 
-These expected hyperparameters are an approximation. The variational bound contains the expected value of the
-likelihood and KL terms over the components, `Σ_t φ_dt L_d(θ_t, η_t)`. The model uses `L_d(θ̄_d, η̄_d)`. The two values
-are equal if each observed dimension has all its probability in one group. In other cases, the value of `elbo()` can
-be above the log evidence, so it is not always a lower bound. The paper has this approximation too: eq. 17 uses the
-expected hyperparameters in place of the expected value. `DPGPLVM` with its default `expectation="plug_in"` computes
-eq. 17. `DPGPLVM` with `expectation="mixture"` uses the expected value, which is always a lower bound.
+These expected hyperparameters are an approximation. The variational bound contains the expected value of the likelihood
+and KL terms over the components, `Σ_t φ_dt L_d(θ_t, η_t)`. The model uses `L_d(θ̄_d, η̄_d)`. The two values are equal
+if each observed dimension has all its probability in one group. In other cases, the value of `elbo()` is not always a
+lower bound. The paper has this approximation too: eq. 17 uses the expected hyperparameters in place of the expected
+value. `DPGPLVM` with its default `expectation="plug_in"` computes eq. 17. `DPGPLVM` with `expectation="mixture"` uses
+the expected value, which is always a lower bound.
 
 The base distribution is the standard log-normal distribution of the paper (eq. 9) for each hyperparameter.
 
