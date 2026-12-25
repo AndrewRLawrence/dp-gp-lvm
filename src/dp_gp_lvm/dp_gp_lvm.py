@@ -167,6 +167,10 @@ class DPGPLVM(SingleViewModel):
         return self._current()[2]
 
     @override
+    def _dimension_weights(self) -> torch.Tensor:
+        return self.assignments @ self.ard_weights if self.expectation == "mixture" else self.ard_weights
+
+    @override
     def _views(self) -> list[View]:
         kernel, noise_precision, mean_function = self._current()
         kernel = with_mean(kernel, mean_function)

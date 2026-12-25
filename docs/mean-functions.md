@@ -102,11 +102,12 @@ K̃_uu = blockdiag(K_uu, I)        Ψ̃1 = [Ψ1, E[Φ]]        Ψ̃2 = [Ψ2, C; 
 ψ̃0 = ψ0 + Σ_n E[φ(x_n)ᵀ φ(x_n)]        C = Σ_n E[k(X_u, x_n) φ(x_n)ᵀ]
 ```
 
-The formula of the bound (paper eq. 18, and supplemental section B) does not change. For the linear mean, the
-expectations need one new result. With the ARD weights `γ` and the inducing input `z`:
+The formula of the bound (paper eq. 18, and supplemental section B) does not change. The package calculates `Ψ̃2` as
+`Ψ̃1ᵀ Ψ̃1` plus the covariances under `q(X)`, because this is accurate for data with little noise. For the linear mean, the
+covariances need one new result. With the ARD weights `γ` and the inducing input `z`:
 
 ```text
-E[k(z, x_n) x_nq] = Ψ1_n(z) · (μ_nq + γ_q s_nq z_q) / (1 + γ_q s_nq).
+Cov[k(z, x_n), x_nq] = Ψ1_n(z) · γ_q s_nq (z_q − μ_nq) / (1 + γ_q s_nq).
 ```
 
 Two properties follow:
@@ -148,7 +149,7 @@ A mean function with free weights, or a neural network as a mean function, has t
   dimensions an observed dimension uses.
 - The forecast has no uncertainty of the slope.
 
-A polynomial mean function is not in the package. Outside the range of the training data, it goes away from the data
+A polynomial mean function is not in the package. Outside the range of the training data, it diverges from the data
 faster than a line. For the 12 walks of the [results](#results), the least-squares line of each column with a trend
 gives an error of 0.821. A least-squares polynomial gives 0.965 for degree 2 and 1.216 for degree 3. Inside the range of
 the data, the RBF kernel already gives a smooth curve.
@@ -189,7 +190,7 @@ under `q(X)`. For these models, make a subclass of `dp_gp_lvm.means.PsiMeanFunct
 
 ## Results
 
-The design of this study was fixed before the first result. A small pilot study chose the design, and the study uses
+We fixed the design of this study before the first result. A small pilot study chose the design, and the study uses
 different frames, a longer forecast, new synthetic data, and new seeds. Some large effects of the pilot study were not
 in the results of this study. Thus, do not trust the result of a small number of runs.
 
@@ -320,8 +321,8 @@ were:
 - **Default restarts, then moves.** The same method with the default start only.
 
 The methods and their settings came from the data sets of the earlier tests (data seeds 2001 to 2020). The rule for a
-pass is the rule of [the earlier test of `refine`](training-methods.md#the-test-at-equal-cost), and it was written
-before the test. The objective includes the hyperpriors, because each method selects its models with it. Without the
+pass is the rule of [the earlier test of `refine`](training-methods.md#the-test-at-equal-cost). We wrote it before the
+test. The objective includes the hyperpriors, because each method selects its models with it. Without the
 hyperpriors, the differences of the primary method are larger: 97 lower with a linear mean (37 of 40 data sets) and 105
 lower with a zero mean (31 of 40). The reference is the start at the true groups of the table above, with 2 seeds. It
 does not have the same cost.
@@ -353,8 +354,8 @@ objective of the reference.
 - The primary method finds the true groups much more frequently. With a linear mean, the adjusted Rand index increases
   from 0.21 to 0.67. Plain restarts did not find the true groups in any of their 160 results with a linear mean.
 - The moves also help without `cluster_start`: 27 lower than the better plain restarts with a linear mean (28 of 40 data
-  sets), and 21 lower with a zero mean (31 of 40). `cluster_start` adds 25 and 49 in the mean. But with a zero mean, 10
-  data sets give 91% of this gain.
+  sets), and 21 lower with a zero mean (31 of 40). `cluster_start` adds 25 and 49 in the mean (32 of 40 and 23 of 40 data
+  sets). But with a zero mean, 10 data sets give 91% of this gain.
 - A linear mean continues to give worse groups than a zero mean: 0.67 against 0.83. About one half of the results
   without the true groups are local optima (24 of 45 with a linear mean, 11 of 24 with a zero mean). Most of the others
   have a lower objective than the best known run with the true groups. Thus, the model possibly prefers other groups on

@@ -177,6 +177,29 @@ def test_predictive_density_is_accurate_if_the_noise_is_much_narrower_than_q_f(
     assert float(actual) == pytest.approx(expected, rel=1e-4, abs=1e-3)
 
 
+def test_mixed_likelihood_needs_all_observed_dimensions() -> None:
+    with pytest.raises(ValueError, match="The groups have 3 observed dimensions, but the data has 4"):
+        MixedLikelihood([GaussianLikelihood()], [range(3)]).start_values(np.zeros((5, 4)))
+
+
+@pytest.mark.parametrize(("degrees_of_freedom", "scale"), [(1e3, 0.01), (1e6, 0.01), (1e6, 1.0)])
+def test_student_t_density_with_many_degrees_of_freedom(degrees_of_freedom: float, scale: float) -> None:
+    """The noise is then almost Gaussian."""
+    deviation = np.sqrt(0.1 + scale**2)
+    y = deviation * t(np.array([0.0, 1.0, 3.0, 5.0]))
+    likelihood, values = StudentTLikelihood(degrees_of_freedom), {"scale": t([scale])}
+    density = likelihood.predictive_log_prob(y, torch.zeros_like(y), torch.full_like(y, 0.1), values)
+    np.testing.assert_allclose(density.numpy(), stats.norm.logpdf(y.numpy(), scale=deviation), atol=1e-3)
+
+
+@pytest.mark.parametrize("y", [0.0, 3.0])
+def test_poisson_density_with_a_very_large_and_uncertain_rate(y: float) -> None:
+    f = np.linspace(-60.0, 140.0, 200001)
+    log_density = stats.poisson.logpmf(y, np.exp(f)) + stats.norm.logpdf(f, 40.0, 10.0)
+    actual = PoissonLikelihood().predictive_log_prob(t([y]), t([40.0]), t([100.0]), {})
+    assert float(actual) == pytest.approx(special.logsumexp(log_density) + np.log(f[1] - f[0]), abs=0.01)
+
+
 @pytest.mark.parametrize(("likelihood", "name", "parameter", "ys"), CASES, ids=IDS)
 def test_missing_values_give_zero_and_finite_gradients(
     likelihood: Likelihood, name: str, parameter: str | None, ys: list[float]

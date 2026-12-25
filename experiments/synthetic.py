@@ -126,7 +126,8 @@ def builders(y: np.ndarray, run: Settings) -> dict[str, Callable[[int], Model]]:
 
 def run_structure(name: str, y: np.ndarray, truth: np.ndarray, run: Settings, store: ResultStore) -> None:
     """Train the Bayesian GP-LVM and DP-GP-LVM on all data, and plot the learned structure."""
-    learn_structure(builders(y, run), run, store, name, {"variant": name}, y_train=y, truth=truth)
+    config = {"variant": name, "num_samples": len(y)}
+    learn_structure(builders(y, run), run, store, name, config, y_train=y, truth=truth)
     groups = store.load(f"dp_gp_lvm_{name}")["assignments"].argmax(axis=-1)
     print(f"  True functions: {truth.tolist()}")
     print(f"  DP groups:      {groups.tolist()}")
@@ -145,7 +146,7 @@ def run_missing(
     scores: dict[tuple[str, float, float], list[float]] = {}
     for seed, n, d in itertools.product(seeds, percent_samples, percent_dims):
         parts = split_missing(block_permute(y, seed), n, d)
-        config = {"variant": name, "seed": seed, "n": n, "d": d}
+        config = {"variant": name, "num_samples": len(y), "seed": seed, "n": n, "d": d}
         result = f"{name}_missing_seed{seed}_n{n}_d{d}"
         # The legacy runs use the split seed for the initial model values too.
         values = predict_missing(builders(parts[0], run), run, store, result, config, *parts, default_seed=seed)

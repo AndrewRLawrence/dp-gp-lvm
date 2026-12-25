@@ -2,13 +2,15 @@
 
 :class:`Estimator` only calls the other functions of the package. The trained model is its attribute ``model_``, so you
 can also use each method of the model. The package does not need scikit-learn, but the estimator works with its tools,
-for example ``clone``, ``Pipeline``, and ``GridSearchCV``.
+for example ``clone``, ``Pipeline``, and ``GridSearchCV``. These tools do not give the ``inputs`` of new rows to the
+estimator, so do not use them for a model with ``inputs``.
 """
 
 from __future__ import annotations
 
+import copy
 import inspect
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Literal, Self, overload
 
 import numpy as np
@@ -17,11 +19,13 @@ import torch
 from dp_gp_lvm._base import LatentVariableModel
 from dp_gp_lvm._numerics import ArrayInput, as_numpy, column_scale
 from dp_gp_lvm.dp_gp_lvm import DPGPLVM
+from dp_gp_lvm.gplvm import MRD
 from dp_gp_lvm.latent_priors import GPPrior, LatentPrior
+from dp_gp_lvm.likelihoods import Likelihood, MixedLikelihood
 from dp_gp_lvm.prediction import LatentPrediction
-from dp_gp_lvm.refinement import refine
+from dp_gp_lvm.refinement import check_refinable, refine
 from dp_gp_lvm.restarts import fit_restarts
-from dp_gp_lvm.svi import SVIDPGPLVM
+from dp_gp_lvm.svi import SVIDPGPLVM, SVIMRD
 from dp_gp_lvm.training import final_objective
 
 #: The default number of steps of ``refine`` for a :class:`~dp_gp_lvm.DPGPLVM`.
@@ -40,24 +44,26 @@ class Estimator:
         The class of the model: one of the six models of this package.
     iterations : int, default 600
         The maximum number of training steps of each restart.
-    learning_rate : float, default 0.05
-        The Adam learning rate.
     restarts : int, default 3
         The number of models to train, with the seeds ``seed``, ``seed + 1``, and so on. The estimator keeps the model
         with the lowest objective. See :func:`~dp_gp_lvm.fit_restarts`.
+    fit_options : mapping, optional
+        More arguments of :func:`~dp_gp_lvm.fit_restarts`, for example ``{"warm_up": 400}``.
     refine_iterations : int, optional
         The maximum number of steps of :func:`~dp_gp_lvm.refine` for the best model. The default is 1500 for a
-        :class:`~dp_gp_lvm.DPGPLVM` and zero for all other models.
+        :class:`~dp_gp_lvm.DPGPLVM` and zero for all other models. For an :class:`~dp_gp_lvm.SVIDPGPLVM`, it is better
+        to call :func:`~dp_gp_lvm.refine` after each restart. See docs/training-methods.md.
     test_iterations : int, default 1000
-        The maximum number of steps of each fit of new data.
+        The maximum number of steps of a fit of new data.
     standardise : bool, default True
-        If true, scale each column to zero mean and unit variance. Use false for data that a likelihood needs as it is:
-        counts, binary values, and proportions.
+        If true, scale each column with real values to zero mean and unit variance. The estimator does not scale the
+        counts, the binary values, and the proportions that a likelihood needs as they are.
     seed : int, default 0
         The first seed.
     prior : callable, default GPPrior
         A function that takes the inputs and ``sequence_ids`` of :meth:`fit` and returns the prior on the latent space.
-        Use :func:`functools.partial` to change it, for example ``partial(GPPrior, kernel=ARDMatern32Kernel)``.
+        Use :func:`functools.partial` to change it, for example ``partial(GPPrior, kernel=ARDMatern32Kernel)``. Without
+        inputs, the prior is the standard normal prior.
     view_sizes : sequence of int, optional
         The number of columns of each view. :class:`~dp_gp_lvm.MRD` and :class:`~dp_gp_lvm.SVIMRD` need it.
     **model_options
@@ -68,11 +74,14 @@ class Estimator:
     model_ : LatentVariableModel
         The trained model. Its data has the scale of the model.
     groups_ : numpy.ndarray
-        The group of each column, with the shape ``(D,)``: the DP group, or the view for a model with ``view_sizes``.
+        The group of each column, with the shape ``(D,)``: the DP group with the highest probability, or the view for a
+        model with ``view_sizes``. The probabilities of the DP groups are ``model_.assignments``.
     embedding_ : numpy.ndarray
         The latent means of the training data, with the shape ``(N, Q)``.
     objective_ : float
         The final objective of the model. A lower value is better.
+    restart_objectives_ : tuple of float
+        The final objective of each restart, before :func:`~dp_gp_lvm.refine`.
     mean_, scale_ : numpy.ndarray
         The offset and the scale of each column, each with the shape ``(D,)``.
     n_features_in_ : int
@@ -94,8 +103,8 @@ class Estimator:
         model: Callable[..., LatentVariableModel] = DPGPLVM,
         *,
         iterations: int = 600,
-        learning_rate: float = 0.05,
         restarts: int = 3,
+        fit_options: Mapping[str, Any] | None = None,
         refine_iterations: int | None = None,
         test_iterations: int = 1000,
         standardise: bool = True,
@@ -106,8 +115,8 @@ class Estimator:
     ) -> None:
         self.model = model
         self.iterations = iterations
-        self.learning_rate = learning_rate
         self.restarts = restarts
+        self.fit_options = fit_options
         self.refine_iterations = refine_iterations
         self.test_iterations = test_iterations
         self.standardise = standardise
@@ -118,21 +127,25 @@ class Estimator:
 
     def __repr__(self) -> str:
         """Return the arguments of the estimator."""
-        return f"Estimator({', '.join(f'{name}={value!r}' for name, value in self.get_params().items())})"
+        return f"{type(self).__name__}({', '.join(f'{name}={value!r}' for name, value in self.get_params().items())})"
+
+    def _names(self) -> list[str]:
+        """Return the names of the arguments of the estimator, and of those that a subclass adds."""
+        parameters = inspect.signature(Estimator).parameters | inspect.signature(type(self)).parameters
+        return [name for name, parameter in parameters.items() if parameter.kind is not parameter.VAR_KEYWORD]
 
     def get_params(self, deep: bool = True) -> dict[str, Any]:
         """Return the arguments of the estimator and of the model, by name. ``deep`` has no effect."""
         del deep
-        names = [name for name in inspect.signature(Estimator).parameters if name != "model_options"]
-        return {name: getattr(self, name) for name in names} | self.model_options
+        return {name: getattr(self, name) for name in self._names()} | self.model_options
 
     def set_params(self, **params: Any) -> Self:  # noqa: ANN401
         """Change arguments of the estimator or of the model, and return the estimator."""
         for name, value in params.items():
-            if name in inspect.signature(Estimator).parameters:
+            if name in self._names():
                 setattr(self, name, value)
             else:
-                self.model_options[name] = value
+                self.model_options = self.model_options | {name: value}
         return self
 
     def fit(
@@ -154,7 +167,7 @@ class Estimator:
         inputs : array_like, optional
             The input of each row, for example its time. The model then has a :class:`~dp_gp_lvm.GPPrior`.
         sequence_ids : array_like, optional
-            The sequence of each row, if the data has more than one sequence.
+            The sequence of each row, if the data has more than one sequence. It needs ``inputs``.
 
         Returns
         -------
@@ -162,25 +175,38 @@ class Estimator:
             The same object.
         """
         del y
-        values = as_numpy(data)
-        sizes = [values.shape[-1]] if self.view_sizes is None else list(self.view_sizes)
-        if values.ndim != 2 or sum(sizes) != values.shape[1]:
-            msg = f"The data must have the shape (N, D) with D = {sum(sizes)}, got {values.shape}."
+        if isinstance(self.model, type) and issubclass(self.model, MRD | SVIMRD) != (self.view_sizes is not None):
+            msg = "MRD and SVIMRD need view_sizes. The other models do not take it."
             raise ValueError(msg)
-        self.n_features_in_ = values.shape[1]
-        self.mean_, self.scale_ = np.zeros(values.shape[1]), np.ones(values.shape[1])
-        if self.standardise:
-            self.mean_, self.scale_ = np.nanmean(values, axis=0), column_scale(values)
+        if inputs is None and sequence_ids is not None:
+            msg = "The sequence ids need the inputs of the rows. Give inputs too."
+            raise ValueError(msg)
+        if inputs is not None and "latent_prior" in self.model_options:
+            msg = "Give inputs to fit, or a latent_prior to the model, but not both."
+            raise ValueError(msg)
+        for name in [name for name in vars(self) if name.endswith("_")]:
+            delattr(self, name)  # If this fit fails, the old model must not make predictions with the new scale.
+        sizes = np.shape(data)[-1:] if self.view_sizes is None else tuple(self.view_sizes)
+        self.n_features_in_ = sum(sizes)
+        values = self._checked(data)
+        scaled_columns = self.standardise & _real_columns(self.model_options.get("likelihood"), self.n_features_in_)
+        self.mean_ = np.where(scaled_columns, np.nanmean(values, axis=0), 0.0)
+        self.scale_ = np.where(scaled_columns, column_scale(values), 1.0)
         scaled = self._scaled(values)
 
         def build(seed: int) -> LatentVariableModel:
-            options = dict(self.model_options)
+            options = copy.deepcopy(self.model_options)  # The training changes a prior, so each model needs its own.
             if inputs is not None:
                 options["latent_prior"] = self.prior(inputs, sequence_ids=sequence_ids)
-            return self.model(scaled, seed=seed, **options)
+            model = self.model(scaled, seed=seed, **options)
+            if self.refine_iterations:
+                check_refinable(model)
+            return model
 
         seeds = range(self.seed, self.seed + self.restarts)
-        model: Any = fit_restarts(build, seeds, self.iterations, self.learning_rate).model
+        restarts = fit_restarts(build, seeds, self.iterations, **(self.fit_options or {}))
+        self.restart_objectives_ = restarts.objectives
+        model: Any = restarts.model
         steps = self.refine_iterations
         if steps is None:
             steps = REFINE_ITERATIONS if isinstance(model, DPGPLVM) else 0
@@ -206,7 +232,7 @@ class Estimator:
 
         ``inputs`` and ``sequence_ids`` are those of the new rows. Give them if you gave them to :meth:`fit`.
         """
-        return _array(self._latents(as_numpy(data), inputs, sequence_ids).latent_mean)
+        return _array(self._latents(self._checked(data), inputs, sequence_ids).latent_mean)
 
     def inverse_transform(self, latent_means: ArrayInput) -> np.ndarray:
         """Return the predicted data ``(N*, D)`` at latent points ``(N*, Q)``."""
@@ -248,7 +274,7 @@ class Estimator:
         ``inputs`` and ``sequence_ids`` are those of the new rows. With ``return_std``, the function also returns the
         predictive standard deviation of each value, which is zero for a value that is in ``data``.
         """
-        values = as_numpy(data)
+        values = self._checked(data)
         bound = self.model_.predict_missing_data(
             self._scaled(values), iterations=self.test_iterations, test_inputs=inputs, test_sequence_ids=sequence_ids
         ).bound
@@ -292,10 +318,21 @@ class Estimator:
         ``GridSearchCV`` uses it to select the arguments.
         """
         del y
-        values = as_numpy(data)
+        values = self._checked(data)
         log_likelihood = float(self._latents(values, inputs, sequence_ids).bound.test_log_likelihood)
         log_scales = np.where(np.isnan(values), 0.0, np.log(self.scale_)).sum()
         return (log_likelihood - float(log_scales)) / values.shape[0]
+
+    def _checked(self, data: ArrayInput) -> np.ndarray:
+        """Return data as an array, after a check of its shape and its values."""
+        values = as_numpy(data)
+        if values.ndim != 2 or values.shape[1] != self.n_features_in_:
+            msg = f"The data must have the shape (N, D) with D = {self.n_features_in_}. The shape is {values.shape}."
+            raise ValueError(msg)
+        if np.isinf(values).any():
+            msg = "The data must have finite values, or NaN for a missing value."
+            raise ValueError(msg)
+        return values
 
     def _scaled(self, values: np.ndarray) -> np.ndarray | list[np.ndarray]:
         """Return data with the scale of the model: one array, or one array for each view."""
@@ -328,6 +365,16 @@ class Estimator:
             transformer_tags=TransformerTags(),
             input_tags=InputTags(allow_nan=True),
         )
+
+
+def _real_columns(likelihood: Likelihood | None, num_dims: int) -> np.ndarray:
+    """Return a Boolean mask of the columns whose likelihood takes all real values."""
+    if isinstance(likelihood, MixedLikelihood):
+        real = np.zeros(num_dims, dtype=bool)
+        for part, columns in zip(likelihood.likelihoods, likelihood.columns, strict=True):
+            real[list(columns)] = _real_columns(part, len(columns))
+        return real
+    return np.full(num_dims, likelihood is None or likelihood.data_range == Likelihood.data_range)
 
 
 def _array(values: torch.Tensor) -> np.ndarray:

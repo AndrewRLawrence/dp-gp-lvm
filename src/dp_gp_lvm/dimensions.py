@@ -60,11 +60,7 @@ def used_latent_dims(
         msg = f"The threshold must be zero or more, and less than one. The value is {threshold}."
         raise ValueError(msg)
     with torch.no_grad():
-        weights = model.ard_weights
-        if isinstance(weights, list):
-            weights = torch.cat(weights)
-        elif isinstance(model, DPGPLVM) and model.expectation == "mixture":
-            weights = model.assignments @ weights  # Ignore the DP components that have no observed dimensions.
+        weights = model._dimension_weights()
         posterior = model._posterior()
         variance = posterior.mean.var(dim=0, correction=0)
         relevance = as_numpy(weights.max(dim=0).values * variance)

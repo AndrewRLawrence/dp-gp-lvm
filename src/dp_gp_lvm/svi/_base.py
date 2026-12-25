@@ -53,8 +53,8 @@ DEFAULT_SAMPLES = 8
 
 
 #: A model with fixed samples gives a warning if it has fewer samples than this. With 1 to 3 fixed samples, the
-#: optimiser fits the samples: in 6 tests, the lower bound for other samples was 0.4 to 211 nats lower for each
-#: observed value.
+#: optimiser fits the samples, and the model is not useful with other samples. The section "Samples and optimisers" of
+#: docs/svi-bound.md gives the effect of this number.
 MIN_FIXED_SAMPLES = 4
 
 
@@ -71,9 +71,8 @@ EVALUATION_SEED = 20190609
 TEST_EVALUATION_SEED = EVALUATION_SEED + 2
 
 
-#: The smallest default number of fixed samples of each latent point in a fit of test data. In 6 tests, the test
-#: log-likelihood of a fit with 8 samples was 9 to 282 nats lower than that of a fit with 256 samples. With 32
-#: samples, it was 1.1 to 1.8 nats lower.
+#: The smallest default number of fixed samples of each latent point in a fit of test data. The section "Prediction" of
+#: docs/svi-bound.md gives the effect of this number.
 TEST_FIT_SAMPLES = 32
 
 
@@ -84,8 +83,9 @@ INITIAL_HYPERPARAMETER = 1.0
 class SVIModel(LatentVariableModel):
     """The base class for the latent variable models with the doubly stochastic lower bound.
 
-    A subclass gives the kernels of the observed dimensions with :meth:`_views`, and the hyperparameters of the
-    likelihood. The other steps of the lower bound and of the predictions are in this class.
+    A subclass implements :meth:`_views`, :meth:`_dimension_weights`, :meth:`_raw_hyperparameters`, and
+    :attr:`likelihood_hyperparameters`. The other steps of the lower bound and of the predictions are in this class.
+    For a model with one data array, use the base class :class:`SingleViewSVIModel`.
 
     Parameters
     ----------
@@ -112,8 +112,8 @@ class SVIModel(LatentVariableModel):
     sampling : {"fixed", "fresh"}, optional
         ``"fixed"`` keeps the samples, so the objective is deterministic. L-BFGS and the comparison of restarts then
         work as for the collapsed models. The optimiser fits the fixed samples, so the objective in the training
-        history is too low: use :meth:`evaluate` to report or to compare models. With fewer than 4 fixed samples,
-        the model is not useful with other samples, and the class gives a warning.
+        history is too low: use :meth:`evaluate` to report a model or to compare its restarts. With fewer than 4 fixed
+        samples, the model is not useful with other samples, and the class gives a warning.
         ``"fresh"`` draws new samples for each evaluation of the objective. Use it with an Adam optimiser.
         The default is ``"fixed"``, or ``"fresh"`` with a mini-batch.
     seed : int, optional
@@ -203,12 +203,12 @@ class SVIModel(LatentVariableModel):
 
     def _initial_parameters(self, shapes: Mapping[str, tuple[int, ...]], batch: int = 1) -> nn.ParameterDict:
         """Return the raw hyperparameters of ``B`` kernels or likelihoods at :data:`INITIAL_HYPERPARAMETER`."""
-        return raw_parameters(shapes, batch, INITIAL_HYPERPARAMETER, dtype=self._dtype, device=self._device)
+        return raw_parameters(shapes, batch, INITIAL_HYPERPARAMETER, dtype=self.x_mean.dtype, device=self.x_mean.device)
 
     def _standard_normal(self, num_samples: int, num_points: int, generator: torch.Generator) -> torch.Tensor:
         """Return standard normal samples with the shape ``(S, N, Q)``."""
         shape = (num_samples, num_points, self.num_latent_dims)
-        return torch.randn(shape, generator=generator, dtype=self._dtype).to(self._device)
+        return torch.randn(shape, generator=generator, dtype=self.x_mean.dtype).to(self.x_mean.device)
 
     @property
     def stochastic(self) -> bool:
@@ -300,8 +300,8 @@ class SVIModel(LatentVariableModel):
 
         For a Gaussian likelihood, the optimum has a closed form. For each other likelihood, Newton steps find it,
         and the lower bound is not smaller than before. With a mean function, q(U) includes its weights.
-        :func:`~dp_gp_lvm.fit` calls this method before an evaluation of the objective if its option ``inducing`` is
-        ``"after-adam"`` or ``"optimal"``.
+        :func:`~dp_gp_lvm.fit` calls this method after the last step if its option ``inducing`` is ``"after-adam"`` or
+        ``"optimal"``.
 
         Raises
         ------
@@ -363,7 +363,7 @@ class SVIModel(LatentVariableModel):
         """Return the data term minus KL(q(U) || p(U)) at the optimum of q(U), for a Gaussian likelihood."""
         target, observed = self._targets(num_samples)
         beta = self.likelihood_hyperparameters["noise_precision"].expand(self.num_dims, 1)
-        total = torch.zeros((), dtype=self._dtype, device=self._device)
+        total = self.x_mean.new_zeros(())
         for dims, a, c in features:
             # A view has one set of hyperparameters for all its observed dimensions, or one set for each of them.
             batch, position = a.shape[0], 0 if a.shape[0] == 1 else 1
@@ -382,7 +382,7 @@ class SVIModel(LatentVariableModel):
             return None, self.base_samples
         if self.batch_size is None:
             return None, self._standard_normal(self.num_samples, self.num_data, self._generator)
-        index = torch.randperm(self.num_data, generator=self._generator)[: self.batch_size].to(self._device)
+        index = torch.randperm(self.num_data, generator=self._generator)[: self.batch_size].to(self.x_mean.device)
         return index, self._standard_normal(self.num_samples, self.batch_size, self._generator)
 
     def _expected_log_likelihood(
@@ -435,7 +435,7 @@ class SVIModel(LatentVariableModel):
         seed: int = EVALUATION_SEED,
     ) -> torch.Tensor:
         """Return :meth:`_data_term` for many samples, which are the same in each call."""
-        total = torch.zeros((), dtype=self._dtype, device=self._device)
+        total = self.x_mean.new_zeros(())
         for samples in self._evaluation_samples(num_samples, y.shape[0], seed):
             total = total + samples.shape[0] * self._data_term(y, mean, variance, samples)
         return total / num_samples
@@ -511,9 +511,10 @@ class SVIModel(LatentVariableModel):
         tuple of torch.Tensor
             The predictive means and variances, each with the shape ``(N*, D)``.
         """
+        self._check_latent_points(latent_mean, latent_variance)
         num_points = latent_mean.shape[0]
         hyperparameters = self.likelihood_hyperparameters
-        first = torch.zeros((self.num_dims, num_points), dtype=self._dtype, device=self._device)
+        first = self.x_mean.new_zeros((self.num_dims, num_points))
         second = torch.zeros_like(first)
         for samples in self._evaluation_samples(num_samples, num_points):
             f_mean, f_variance = self._biased_function_moments(sample_points(latent_mean, latent_variance, samples))
@@ -552,6 +553,7 @@ class SVIModel(LatentVariableModel):
         torch.Tensor
             The log predictive density of each value, with the shape ``(N*, D)``. It is zero for a ``NaN``.
         """
+        self._check_latent_points(latent_mean, latent_variance)
         data = self._tensor(y)
         num_points = latent_mean.shape[0]
         hyperparameters = self.likelihood_hyperparameters
@@ -615,7 +617,11 @@ class SVIModel(LatentVariableModel):
 
 
 class SingleViewSVIModel(SVIModel):
-    """The base class for the SVI models with one data array. It has the prediction methods of these models."""
+    """The base class for the SVI models with one data array. It has the prediction methods of these models.
+
+    A subclass implements :attr:`kernel`, :attr:`mean_function`, :attr:`likelihood_hyperparameters`, and
+    :meth:`_raw_hyperparameters`. It also makes the inducing inputs ``x_u`` with :meth:`_inducing_parameter`.
+    """
 
     x_u: nn.Parameter
 
@@ -633,6 +639,10 @@ class SingleViewSVIModel(SVIModel):
     def ard_weights(self) -> torch.Tensor:
         """The ARD weights of each kernel, with the shape ``(B, Q)``. They include the weights of the mean function."""
         return total_ard_weights(self.kernel, self.mean_function)
+
+    @override
+    def _dimension_weights(self) -> torch.Tensor:
+        return self.ard_weights.expand(self.num_dims, -1)
 
     @property
     def inducing_input(self) -> torch.Tensor:
@@ -673,7 +683,7 @@ class SingleViewSVIModel(SVIModel):
         y_test : array_like
             The test data, with the shape ``(N*, D)``. ``NaN`` marks a missing value.
         iterations : int, default 1000
-            The maximum number of optimiser steps from each of the two starts. The result has the higher lower bound.
+            The maximum number of optimiser steps.
         learning_rate : float, default 0.05
             The Adam learning rate.
         optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
@@ -713,7 +723,7 @@ class SingleViewSVIModel(SVIModel):
             other ``D - Do`` dimensions. Or give all dimensions with the shape ``(N*, D)`` and ``NaN`` for each
             missing value: the model predicts all ``D`` dimensions.
         iterations : int, default 1000
-            The maximum number of optimiser steps from each of the two starts. The result has the higher lower bound.
+            The maximum number of optimiser steps.
         learning_rate : float, default 0.05
             The Adam learning rate.
         optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"

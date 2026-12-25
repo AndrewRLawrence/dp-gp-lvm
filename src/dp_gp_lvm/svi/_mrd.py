@@ -163,6 +163,11 @@ class SVIMRD(SVIModel):
         """The ARD weights of each view, each with the shape ``(1, Q)``. They include those of the mean function."""
         return [total_ard_weights(k, m) for k, m in zip(self.kernels, self.mean_functions, strict=True)]
 
+    @override
+    def _dimension_weights(self) -> torch.Tensor:
+        pairs = zip(self.ard_weights, self.view_dims, strict=True)
+        return torch.cat([weights.expand(size, -1) for weights, size in pairs])
+
     @property
     def inducing_input(self) -> list[torch.Tensor]:
         """The inducing inputs of each view, each with the shape ``(M, Q)``."""
@@ -217,7 +222,7 @@ class SVIMRD(SVIModel):
         views_test : sequence of array_like
             One test array for each view, each with the shape ``(N*, Dv)``. ``NaN`` marks a missing value.
         iterations : int, default 1000
-            The maximum number of optimiser steps from each of the two starts. The result has the higher lower bound.
+            The maximum number of optimiser steps.
         learning_rate : float, default 0.05
             The Adam learning rate.
         optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
@@ -256,7 +261,7 @@ class SVIMRD(SVIModel):
             The test arrays of the first ``Vo`` views, each with the shape ``(N*, Dv)``: the model predicts the other
             views. Or all views, with ``NaN`` for each missing value: the model predicts all views.
         iterations : int, default 1000
-            The maximum number of optimiser steps from each of the two starts. The result has the higher lower bound.
+            The maximum number of optimiser steps.
         learning_rate : float, default 0.05
             The Adam learning rate.
         optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"

@@ -265,7 +265,7 @@ def test_type_other_than_float64_gives_a_warning(y: np.ndarray) -> None:
     assert [warning.filename for warning in record] == [__file__]
 
 
-# The names in the state dicts of version 0.1.0a0. For the DP-GP-LVM, the mask size is 2.
+# The names in the state dicts of version 0.1.0a0. The DP-GP-LVM has a mask only if the mask size is more than 1.
 LATENT_NAMES = {"x_mean", "x_covar_raw"}
 DP_NAMES = {"phi_logits", "phi_mask", "q_v_a_raw", "q_v_b_raw", "q_alpha_w1_raw", "q_alpha_w2_raw", "alpha_prior"}
 VIEW_NAMES = {"view_train_{0}", "x_us.{0}", *(f"kernels_raw.{{0}}.{i}" for i in range(3))}
@@ -275,6 +275,7 @@ STATE_NAMES = {
     "dp_gp_lvm": {"x_u", "y_train", *(f"{name}_atoms_raw" for name in ("gamma", "sig_var", "beta"))}
     | {f"dp.{name}" for name in DP_NAMES},
 }
+STATE_NAMES["dp_gp_lvm_without_mask"] = STATE_NAMES["dp_gp_lvm"] - {"dp.phi_mask"}
 
 
 @pytest.mark.parametrize("name", STATE_NAMES)
@@ -284,6 +285,7 @@ def test_state_dict_has_the_names_of_the_first_release(name: str, y: np.ndarray)
         "bgplvm": lambda: BayesianGPLVM(y, Q, M, seed=0),
         "mrd": lambda: MRD([y[:, :1], y[:, 1:]], Q, M, seed=0),
         "dp_gp_lvm": lambda: DPGPLVM(y, Q, M, T, mask_size=2, seed=0),
+        "dp_gp_lvm_without_mask": lambda: DPGPLVM(y, Q, M, T, seed=0),
     }[name]()
     assert set(model.state_dict()) == LATENT_NAMES | STATE_NAMES[name]
 
@@ -295,7 +297,7 @@ def test_training_data_without_finite_values_raise(y: np.ndarray, value: float) 
     if np.isinf(value):  # The SVI models use NaN for a missing value.
         builders.append(lambda: SVIBayesianGPLVM(y, Q, M))
     for build in builders:
-        with pytest.raises(ValueError, match=r"finite values\. .* use an SVI model"):
+        with pytest.raises(ValueError, match=r"training data must have finite values\. Only the SVI models"):
             build()
 
 

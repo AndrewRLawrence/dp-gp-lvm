@@ -192,7 +192,7 @@ of the training data and the test data.
 - **Check.** For a 30-step run, the script gives exactly the same log-likelihoods, q(X\*), and covariances as
   `experiments.synthetic --missing`, for the legacy code and for the fixed code. In all 140 missing-data test cases, the
   legacy reference gives exactly the covariance of the baseline run.
-- **Metric.** The ground-truth log-likelihood of the unobserved data (`experiments._common.gaussian_log_likelihood`),
+- **Metric.** The ground-truth log-likelihood of the unobserved data (the key `gt_log_likelihood` of the result files),
   as mean ± standard error over the seeds. For the synthetic data, each seed contributes the sum over the six
   (Ñ, D̃) settings. For oi-VAE, the metric is the test log-likelihood `F(q(X, X*)) − F(q(X))`, over the 9 training
   sequences.
@@ -201,13 +201,9 @@ of the training data and the test data.
   to `kernels.py` (now `kernels/_rbf.py`). The baseline code (`e494060`) did not have them, so the measurement
   script used them in their place. The values differ by about 1e-13 (relative). Without them, `cmu_swapped_legs`
   needs 12 to 22 GB of memory.
-- **The current `main`.** After PR #4 and PR #5, the experiment commands give exactly the same values as these
-  measurements, with the default `--restarts 1`. A 30-step check shows this. So the measurements need no rerun.
-- **The synthetic data.** These measurements use the data of the legacy code, which it draws with
-  `RandomState.multivariate_normal`. Later versions of `experiments.synthetic` use a Cholesky factor, so the
-  `synthetic` commands now train on different samples from the same distribution. They do not give the values of the
-  synthetic rows. A different CPU type could also change the legacy data, because its draw uses an SVD. The other
-  commands do not change.
+- **The present commands** give other values. The default optimiser is now `"adam-lbfgs"`, and the fit of q(X\*) has a
+  fixed seed and a different start. The synthetic data are different samples of the same distribution. The scripts of the tag
+  give the values of this document.
 
 ### Settings
 
@@ -358,11 +354,11 @@ an effect on the results of [P].
 | Supplemental eqs. (30) and (31) | `Σ_d F_d` with one `β`, one `L_A`, and one `C` | This is correct only if all observed dimensions share one kernel and one noise precision. For the DP-GP-LVM, sum supplemental eqs. (28) and (29) over `d`. |
 | Supplemental eqs. (2) to (4) | `p(Y, F, X, U, X_u, ...)` | `p(Y, F, X, U, ... \| X_u)`. The inducing inputs have no prior. |
 | Section 3.2, before eq. (12) | `log p(Y, Θ, β)` is the marginal log-likelihood of the data. | It is the log joint density of the data and the hyperparameters. |
-| Section 3.2, before eq. (16) | The factorization `p(F \| U, X) p(U \| X_u)` needs the assumption that `U` is a sufficient statistic. | The factorization is the product rule, so it is always correct. The assumption is in `q(F, U, X) = p(F \| U, X) q(U) q(X)`. |
+| Section 3.2, before eq. (16) | The factorisation `p(F \| U, X) p(U \| X_u)` needs the assumption that `U` is a sufficient statistic. | The factorisation is the product rule, so it is always correct. The assumption is in `q(F, U, X) = p(F \| U, X) q(U) q(X)`. |
 | Section 3.2, Optimization | `{F, X, Z, V, α}` are the variational parameters. | They are the latent variables. The variational parameters are those of their distributions, and `X_u`. |
-| Section 3.2, Optimization | `w₁` and `w₂` are the shape and the scale of the gamma distribution over `α`. | They are the shape and the **rate**: supplemental eqs. (43), (44), and (47) use `E[α] = w₁ / w₂`. With the value 1 of the paper, there is no difference. |
+| Section 3.2, Optimization | `w₁` and `w₂` are the shape and the scale of the gamma distribution over `α`. | They are the shape and the **rate**: supplemental eqs. (43) and (44) use `E[α] = w₁ / w₂`, and eq. (47) is the entropy for the rate `w₂`. With the value 1 of the paper, there is no difference. |
 | Fig. 1(e), (f), and (h) | "New observations", and one function value `f_{n,t}` for each group | New views, and one function value `f_{n,d}` for each observed dimension. A group shares the prior, not the function. |
-| Caption of supplemental Fig. 6 | A row shows the latent dimensions of an observed dimension. The indices do not matter, because the DP is interchangeable. | A column shows them. The order of the latent dimensions does not matter, because `p(X)` is the same for each one. |
+| Captions of supplemental Fig. 6 and of Fig. 3 | A row shows the latent dimensions of an observed dimension (only Fig. 6). The indices do not matter, because the DP is interchangeable. | A column shows them. The order of the latent dimensions does not matter, because `p(X)` is the same for each one. |
 
 ### The expected GP bound
 

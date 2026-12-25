@@ -184,31 +184,35 @@ def test_pca_rejects_invalid_inputs(shape: tuple[int, ...], q: int) -> None:
 
 def test_nearest_neighbour_returns_the_first_of_ties() -> None:
     train = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 0.0]])
-    np.testing.assert_array_equal(nearest_observed_neighbour(train, np.array([[0.9, 0.0], [0.1, 0.0]])), [1, 0])
+    test = np.array([[0.9, 0.0], [0.1, 0.0]])
+    np.testing.assert_array_equal(nearest_observed_neighbour(train, test, np.ones((2, 1))), [[1], [0]])
 
 
 def test_nearest_observed_neighbour_agrees_with_explicit_distances(rng: np.random.Generator) -> None:
-    """The distance is the mean squared difference of the values that the two rows have."""
+    """The distance is the weighted mean of the squared differences of the values that the two rows have."""
     train, test = rng.standard_normal((30, 6)), rng.standard_normal((9, 6))
     train[rng.random(train.shape) < 0.3] = np.nan
     test[rng.random(test.shape) < 0.3] = np.nan
     test[4] = np.nan
-    expected = []
-    for row in test:
-        distances = []
-        for other in train:
-            both = ~np.isnan(row) & ~np.isnan(other)
-            distances.append(np.mean((row[both] - other[both]) ** 2) if both.any() else np.inf)
-        expected.append(int(np.argmin(distances)))
-    assert expected[4] == 0
-    np.testing.assert_array_equal(nearest_observed_neighbour(train, test), expected)
+    weights = np.column_stack([np.ones(6), rng.gamma(1.0, size=(6, 2)), np.eye(6)[2]])
+    expected = np.zeros((9, 4), dtype=np.int64)
+    for i, row in enumerate(test):
+        for q, weight in enumerate(weights.T):
+            distances = []
+            for other in train:
+                both = ~np.isnan(row) & ~np.isnan(other) & (weight > 0.0)
+                distance = np.average((row[both] - other[both]) ** 2, weights=weight[both]) if both.any() else np.inf
+                distances.append(distance)
+            expected[i, q] = np.argmin(distances)
+    assert (expected[4] == 0).all()
+    np.testing.assert_array_equal(nearest_observed_neighbour(train, test, weights), expected)
 
 
 def test_nearest_observed_neighbour_without_missing_values_is_the_nearest_neighbour(rng: np.random.Generator) -> None:
-    train, test = rng.standard_normal((40, 5)), rng.standard_normal((12, 5))
+    train, test, ones = rng.standard_normal((40, 5)), rng.standard_normal((12, 5)), np.ones((5, 1))
     distances = ((test[:, None] - train) ** 2).sum(axis=-1)
-    np.testing.assert_array_equal(nearest_observed_neighbour(train, test), distances.argmin(axis=1))
-    np.testing.assert_array_equal(nearest_observed_neighbour(train, train[[5, 17]]), [5, 17])
+    np.testing.assert_array_equal(nearest_observed_neighbour(train, test, ones)[:, 0], distances.argmin(axis=1))
+    np.testing.assert_array_equal(nearest_observed_neighbour(train, train[[5, 17]], ones), [[5], [17]])
 
 
 @pytest.mark.parametrize(("dtype", "offset"), [(np.float32, 1e3), (np.float64, 1e8)])
@@ -219,4 +223,5 @@ def test_nearest_observed_neighbour_is_correct_for_a_large_offset(
     train = (offset + rng.standard_normal((50, 5))).astype(dtype)
     test = (offset + rng.standard_normal((20, 5))).astype(dtype)
     exact = ((test[:, None].astype(np.longdouble) - train) ** 2).sum(axis=-1)
-    np.testing.assert_array_equal(nearest_observed_neighbour(train, test), exact.argmin(axis=1))
+    nearest = nearest_observed_neighbour(train, test, np.ones((5, 1), dtype=dtype))
+    np.testing.assert_array_equal(nearest[:, 0], exact.argmin(axis=1))

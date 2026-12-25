@@ -44,7 +44,7 @@ class LegacyAdam(torch.optim.Optimizer):
 
     TensorFlow 1.15 keeps the learning rate, the betas, epsilon, and the bias-correction powers in float32.
     It casts them to the variable type only at each update. This optimiser copies that behaviour.
-    Use it to reproduce runs of the legacy code exactly. For new work, use :class:`torch.optim.Adam`.
+    Use it to compare with runs of the legacy code. For new work, use :class:`torch.optim.Adam`.
 
     Parameters
     ----------
@@ -287,10 +287,10 @@ def minimise(
         The Adam learning rate. L-BFGS does not use it.
     optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
         ``"adam"`` does Adam steps only. ``"legacy"`` does Adam steps with the numerics of TensorFlow 1.15. Use it to
-        reproduce legacy runs exactly.
+        compare with legacy runs.
     adam_parameters : iterable of torch.Tensor, optional
         For ``"adam-lbfgs"``: the parameters that the Adam steps change. The default is all parameters. The size of
-        an Adam step does not become small near an optimum. Thus, leave out the parameters that are already near
+        an Adam step does not become small near an optimum. Thus, omit the parameters that are already near
         their optimum.
     callback : callable, optional
         A function that the loop calls after each step with the step index and the objective before the step.

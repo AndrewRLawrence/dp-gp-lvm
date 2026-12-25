@@ -328,8 +328,10 @@ class TestMoves:
         _set_groups(trained, np.zeros(D, dtype=np.int64))
         atoms = [value.detach().clone() for value in trained._raw_hyperparameters()]
         assert _propose(trained, "split", np.random.default_rng(0))
-        assert same_partition(_groups(trained), TRUE_GROUPS)
-        assert not any(torch.equal(new, old) for new, old in zip(trained._raw_hyperparameters(), atoms, strict=True))
+        groups = _groups(trained)
+        assert same_partition(groups, TRUE_GROUPS)
+        for new, old in zip(trained._raw_hyperparameters(), atoms, strict=True):
+            assert not any(torch.equal(new[group], old[group]) for group in groups)
 
     def test_split_needs_a_group_with_two_dimensions_and_a_free_component(self, y: np.ndarray) -> None:
         rng = np.random.default_rng(0)
@@ -353,7 +355,12 @@ class TestMoves:
         parts = np.array([1, *TRUE_GROUPS[1:]])  # The clusters put dimension 0 in the wrong part.
         monkeypatch.setattr(module, "ward_clusters", lambda points, num_clusters: parts)
         assert _propose(trained, "split", np.random.default_rng(0))
-        assert same_partition(_groups(trained), TRUE_GROUPS)
+        groups = _groups(trained)
+        assert same_partition(groups, TRUE_GROUPS)
+        with torch.no_grad():
+            bounds = _bounds(trained).matrix(trained._hyperparameters())
+        used = np.unique(groups)
+        np.testing.assert_array_equal(used[bounds[used].argmax(dim=0)], groups)
 
     @collapsed_only
     def test_split_keeps_the_parts_of_the_clusters_if_the_bounds_put_all_dimensions_together(
@@ -389,15 +396,17 @@ class TestMoves:
     @each_kind
     def test_rotate_turns_two_latent_dimensions(self, kind: str, y: np.ndarray, rng: np.random.Generator) -> None:
         model = make(kind, y, 3)
-        copy_(_ard_atoms(model)[0], torch.as_tensor(rng.standard_normal((T, 3))))
-        before, ard_weights = state_of(model), _ard_atoms(model)[0].detach().clone()
+        values = [model.x_mean, model.x_u, model.x_covar_raw, *_ard_atoms(model)]
+        for value in values[2:]:
+            copy_(value, torch.as_tensor(rng.standard_normal(value.shape)))
+        before = [value.detach().clone() for value in values]
         assert _propose(model, "rotate", np.random.default_rng(0))
-        changed = [bool((model.x_mean[:, q] != before["x_mean"][:, q]).any()) for q in range(3)]
-        assert sum(changed) == 2
-        # The latent means and the inducing inputs turn together.
-        distances = [torch.cdist(state["x_mean"], state["x_u"]) for state in (model.state_dict(), before)]
-        torch.testing.assert_close(distances[0], distances[1])
-        assert [bool((_ard_atoms(model)[0][:, q] != ard_weights[:, q]).any()) for q in range(3)] == changed
+        turn = torch.linalg.lstsq(before[0], model.x_mean.detach()).solution
+        torch.testing.assert_close(turn.T @ turn, torch.eye(3, dtype=torch.float64))
+        assert sorted(turn.diagonal().tolist())[1] < 0.99 < sorted(turn.diagonal().tolist())[2]
+        torch.testing.assert_close(model.x_u.detach(), before[1] @ turn)
+        for new, old in zip(values[2:], before[2:], strict=True):  # The variances and the ARD weights.
+            torch.testing.assert_close(positive(new.detach()), positive(old) @ turn.square())
 
     @each_kind
     def test_rotate_needs_two_latent_dimensions(self, kind: str, y: np.ndarray) -> None:
@@ -713,7 +722,7 @@ class TestSVIRefine:
         result = refine(model, 10, moves=["rotate"], seed=0)
         assert result.moves[0].accepted
         assert inducing_gradient(model) < 1e-9
-        # Each evaluation of a training step sets q(U), and the optimiser does not change it.
+        # Each evaluation of a training step is at the optimum of q(U), and the optimiser does not change q(U).
         assert len(calls) > result.moves[0].steps
         assert not any(calls)
         assert model.u_mean.requires_grad

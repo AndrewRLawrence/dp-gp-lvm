@@ -12,13 +12,10 @@ from torch import nn
 from dp_gp_lvm._numerics import positive
 from dp_gp_lvm.optim import OptimiserName, minimise
 
-#: The initial free variance of each test point in the first start of a fit.
-TEST_INITIAL_VARIANCE = 1.0
-
 
 @dataclass(frozen=True)
 class NewDataBound:
-    """The lower bound terms for new, fully observed test data.
+    """The lower bound terms for new test data. The data can have missing values.
 
     Attributes
     ----------

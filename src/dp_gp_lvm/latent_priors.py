@@ -119,9 +119,13 @@ class LatentPrior(nn.Module, ABC):
     ----------
     coupled : bool
         True if the prior couples the points. The fit of test data then changes q(X) of the training points too.
+    initial_test_variance : float
+        The first value of the free variances of the test points in a fit of test data. If the data have little noise,
+        a fit from large variances frequently stops in a worse optimum.
     """
 
     coupled: ClassVar[bool] = False
+    initial_test_variance: ClassVar[float] = 0.01
 
     @abstractmethod
     def check_num_points(self, num_points: int) -> None:
@@ -234,7 +238,7 @@ class GPPrior(LatentPrior):
 
     For sequence data, the input is the time. The prior is :math:`p(X \mid t) = \prod_q N(x_q \mid 0, K_t)`, where
     :math:`K_t` is the covariance matrix of a kernel on the inputs. All latent dimensions share the kernel. The
-    model learns the hyperparameters of the kernel.
+    model learns the hyperparameters of the kernel, so make a new prior for each model.
 
     Parameters
     ----------
@@ -246,7 +250,7 @@ class GPPrior(LatentPrior):
     mean_function : type of MeanFunction, optional
         The mean function of the inputs: :class:`~dp_gp_lvm.LinearMean` for a trend, or
         :class:`~dp_gp_lvm.ConstantMean` for an offset. The default is a zero mean. Far from the data, the forecast
-        with a zero mean goes back to zero. With a linear mean, it continues the trend. Each latent dimension and each
+        with a zero mean returns to zero. With a linear mean, it continues the trend. Each latent dimension and each
         sequence has its own weights. All of them share the prior variances of the weights.
     sequence_ids : array_like, optional
         The sequence of each training point, as integers with the shape ``(N,)``. Points of different sequences are
@@ -301,6 +305,9 @@ class GPPrior(LatentPrior):
     """
 
     coupled: ClassVar[bool] = True
+    # The free variances are the noise of the pseudo-observations. The nearest training rows of a new sequence are not
+    # values of a smooth function, so with less noise, the KL divergence is very large at the start.
+    initial_test_variance: ClassVar[float] = 0.1
     inputs: torch.Tensor
     sequence_ids: torch.Tensor | None
 
@@ -372,16 +379,19 @@ class GPPrior(LatentPrior):
         if tensor.ndim != 2:
             msg = f"The inputs must have the shape (N,) or (N, P). The shape is {tuple(tensor.shape)}."
             raise ValueError(msg)
+        if not torch.isfinite(tensor).all():
+            msg = "The inputs must have finite values."
+            raise ValueError(msg)
         return tensor
 
     @staticmethod
     def _as_ids(ids: ArrayInput, num_points: int, device: torch.device | str | None) -> torch.Tensor:
         """Return sequence ids as integers with the shape ``(N,)``."""
-        tensor = torch.as_tensor(np.asarray(ids), dtype=torch.int64, device=device)
-        if tensor.shape != (num_points,):
-            msg = f"The sequence ids must have the shape ({num_points},). The shape is {tuple(tensor.shape)}."
+        values = np.asarray(ids)
+        if values.shape != (num_points,) or not np.array_equal(values, np.trunc(values)):
+            msg = f"The sequence ids must be {num_points} integers. The ids are {values}."
             raise ValueError(msg)
-        return tensor
+        return torch.as_tensor(values, dtype=torch.int64, device=device)
 
     def _default_initial(self, name: str, names: Collection[str]) -> float | np.ndarray:
         """Return the default initial value of a hyperparameter.
@@ -435,9 +445,12 @@ class GPPrior(LatentPrior):
         return (inputs - 0.5 * (low + high)) / half_range
 
     def _test_inputs(
-        self, test_inputs: ArrayInput | None, test_sequence_ids: ArrayInput | None
+        self, test_inputs: ArrayInput | None, test_sequence_ids: ArrayInput | None, num_points: int | None = None
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        """Return the test inputs ``(N*, P)`` and the test sequence ids ``(N*,)``, after checks."""
+        """Return the test inputs ``(N*, P)`` and the test sequence ids ``(N*,)``, after checks.
+
+        ``num_points`` is the number of test points, if the function must check the number of inputs.
+        """
         if test_inputs is None:
             msg = "The GP prior needs the inputs of the test points. Give the test inputs."
             raise ValueError(msg)
@@ -447,6 +460,9 @@ class GPPrior(LatentPrior):
                 f"The test inputs must have {self.inputs.shape[1]} dimensions, as the training inputs. "
                 f"They have {inputs.shape[1]}."
             )
+            raise ValueError(msg)
+        if num_points is not None and inputs.shape[0] != num_points:
+            msg = f"There are {num_points} test points, but {inputs.shape[0]} test inputs. Give one for each point."
             raise ValueError(msg)
         if self.sequence_ids is None:
             if test_sequence_ids is not None:
@@ -518,10 +534,11 @@ class GPPrior(LatentPrior):
 
         For each latent dimension, the mean is ``K w_q`` with the weights ``w_q = (K + R_q)⁻¹ x̃_q``. The variances are
         the diagonal of ``R_q - R_q (K + R_q)⁻¹ R_q``. With ``B_q = I + R_q^-½ K R_q^-½``, the KL divergence is
-        ``½ [log|B_q| + w_qᵀ K w_q - tr(R_q⁻¹ S_q)]``, where ``S_q`` is the covariance matrix of q(x_q).
+        ``½ [log|B_q| + w_qᵀ K w_q - tr(R_q⁻¹ S_q)]``, where ``S_q`` is the covariance matrix of q(x_q). The noise
+        variances have an upper limit, because the variances have rounding errors in proportion to ``R_q``.
         """
         ids = inputs.new_zeros(len(inputs)) if ids is None else ids
-        noise = free_variance + JITTER
+        noise = free_variance.clamp_max(1.0 / JITTER) + JITTER
         mean, variance, weights = (torch.empty_like(free_mean) for _ in range(3))
         log_det = -torch.log(noise).sum()
         for rows in self._sequence_rows(ids):
@@ -564,7 +581,7 @@ class GPPrior(LatentPrior):
         In a sequence of the training data, they are the GP prediction from the training points. In a new sequence,
         this prediction is the prior mean for each point. Thus, a new sequence starts at ``mean``.
         """
-        inputs, ids = self._test_inputs(test_inputs, test_sequence_ids)
+        inputs, ids = self._test_inputs(test_inputs, test_sequence_ids, mean.shape[0])
         predicted, _ = self.predict(free_mean, free_variance, inputs, ids)
         if ids is None or self.sequence_ids is None:
             return predicted
@@ -590,7 +607,7 @@ class GPPrior(LatentPrior):
         The prior couples the training and the test points, so q(X, X*) does not factorise (Damianou et al. 2016,
         section 4.2). The free parameters of all points give one distribution with the prior of all inputs.
         """
-        inputs, ids = self._test_inputs(test_inputs, test_sequence_ids)
+        inputs, ids = self._test_inputs(test_inputs, test_sequence_ids, test_free_mean.shape[0])
         num_train = self.inputs.shape[0]
         all_ids = None if self.sequence_ids is None or ids is None else torch.cat([self.sequence_ids, ids])
         mean, variance, kl = self._posterior(

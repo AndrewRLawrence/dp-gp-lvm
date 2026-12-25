@@ -94,17 +94,20 @@ def pca_latent_init(y: np.ndarray, num_latent_dims: int, *, warn: bool = False) 
     return x_0 / np.mean(x_0.std(axis=0, ddof=1))
 
 
-def nearest_observed_neighbour(x_train: np.ndarray, x_test: np.ndarray) -> np.ndarray:
-    """Return, for each test row, the index of the nearest training row, for data with missing values.
+def nearest_observed_neighbour(x_train: np.ndarray, x_test: np.ndarray, weights: np.ndarray) -> np.ndarray:
+    """Return the indices of the nearest training rows for data with missing values, with the shape ``(N*, Q)``.
 
-    The distance between two rows is the mean squared difference of the values that the two rows have. A test row that
-    has no value in common with a training row gets the index 0. ``x_train`` has the shape ``(N, K)`` and ``x_test``
-    has the shape ``(N*, K)``. ``NaN`` marks a missing value.
+    The distance between two rows is the weighted mean of the squared differences of the values that the two rows
+    have. ``weights`` has the shape ``(K, Q)``: each of its columns gives a different distance, and thus a different
+    training row. If two rows have no value in common, their distance is infinite. A test row that has only infinite
+    distances gets the index 0. ``x_train`` has the shape ``(N, K)`` and ``x_test`` has the shape ``(N*, K)``. ``NaN``
+    marks a missing value.
     """
-    nearest = np.zeros(len(x_test), dtype=np.int64)
+    nearest = np.zeros((len(x_test), weights.shape[1]), dtype=np.int64)
     for index, row in enumerate(x_test):
         squares = (x_train - row) ** 2
-        counts = np.count_nonzero(~np.isnan(squares), axis=1)
-        distances = np.where(counts > 0, np.nansum(squares, axis=1) / np.maximum(counts, 1), np.inf)
-        nearest[index] = np.argmin(distances)
+        totals = ~np.isnan(squares) @ weights
+        distances = np.full_like(totals, np.inf)
+        np.divide(np.nan_to_num(squares) @ weights, totals, out=distances, where=totals > 0.0)
+        nearest[index] = np.argmin(distances, axis=0)
     return nearest

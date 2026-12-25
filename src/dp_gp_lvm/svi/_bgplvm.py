@@ -58,7 +58,6 @@ class SVIBayesianGPLVM(SingleViewSVIModel):
         The device of the parameters.
     """
 
-    #: The initial variance of each entry of q(X).
     initial_latent_variance = 0.5
 
     def __init__(

@@ -9,8 +9,9 @@ This file records the notable changes of each version. The format follows
 ### Added
 
 - `Estimator`: an interface in the style of scikit-learn. One object scales the data, trains a model with restarts and
-  `refine`, and makes predictions (`fit`, `transform`, `impute`, `predict`, `score`). It works with all models and with
-  the tools of scikit-learn. The package does not need scikit-learn. The models and the functions do not change.
+  `refine`, and makes predictions (`fit`, `transform`, `impute`, `predict`, `score`). It works with all models and, for
+  data without `inputs`, with the tools of scikit-learn. The package does not need scikit-learn. The models and the
+  functions do not change.
 - Three models with stochastic variational inference (SVI): `SVIDPGPLVM`, `SVIBayesianGPLVM`, and `SVIMRD`. They work
   with each kernel, each likelihood, mini-batches (`batch_size`), and missing values (`NaN`) in the training data. They
   use the lower bound of Lalchand, Ravuri, and Lawrence (AISTATS 2022). `evaluate()` gives the objective to report.
@@ -22,7 +23,9 @@ This file records the notable changes of each version. The format follows
   `BernoulliLikelihood`, `PoissonLikelihood`, `BetaLikelihood`, and `MixedLikelihood`.
 - `GPPrior`: a Gaussian process prior on the latent space for sequence data. All models take it in the argument
   `latent_prior`. `predict_from_inputs` then interpolates and forecasts, and the other prediction methods take
-  `test_inputs` and `test_sequence_ids`. The default is `StandardNormalPrior`, the prior of version 0.1.0a0.
+  `test_inputs` and `test_sequence_ids`. The default is `StandardNormalPrior`, the prior of version 0.1.0a0. The
+  parameters of q(X) with a `GPPrior` have a new meaning, but the same names. Thus, if you saved a model with a `GPPrior`
+  from an earlier development version, train it again.
 - Mean functions: `ConstantMean` and `LinearMean`, for a `GPPrior` and for the mapping of each model
   (`mean_function`). The default is a zero mean. [docs/mean-functions.md](docs/mean-functions.md) gives the cases in
   which a mean function helps.
@@ -38,14 +41,16 @@ This file records the notable changes of each version. The format follows
 - `DPGPLVM` with `expectation="mixture"` also makes predictions.
 - `MissingDataBound.variance` and `ViewsMissingDataBound.variances`: the predictive variances, with the shape of the
   data. `covariance` and `covariances` give the same values as before.
-- A `UserWarning` if the number of latent dimensions is more than the number of independent columns of the data, and
-  clear errors for training data with infinite or missing values and for data that a likelihood does not allow.
-- `hyperprior_log_likelihood()`, `kl_divergence()`, and `predict_observations()` for each model. The new result types
-  are `InputPrediction`, `ViewsInputPrediction`, `Refinement`, and `Move`.
+- A `UserWarning` if the number of latent dimensions is more than the number of independent columns of the data.
+- Clear errors for training data with infinite or missing values, for test data with infinite values, and for data that
+  a likelihood does not allow.
+- `predict_observations()` for each model, and `hyperprior_log_likelihood()` for `BayesianGPLVM` and `MRD`. The new
+  result types are `InputPrediction`, `ViewsInputPrediction`, `Refinement`, and `Move`.
 - The base classes and the types for an extension, for example a new kernel, are in the modules `dp_gp_lvm.kernels`,
   `dp_gp_lvm.likelihoods`, `dp_gp_lvm.latent_priors`, `dp_gp_lvm.means`, and `dp_gp_lvm.svi`.
-- `experiments.cmu_dynamics`: interpolation and forecast of a walk with the time prior. The other experiments have new
-  options for the extensions ([experiments/README.md](experiments/README.md)).
+- `experiments.hidden_groups`: the DP-GP-LVM against the Bayesian GP-LVM and MRD, on data with hidden groups of observed
+  dimensions. `experiments.cmu_dynamics`: interpolation and forecast of a walk with the time prior. The other experiments
+  have new options for the extensions ([experiments/README.md](experiments/README.md)).
 - [docs/training-methods.md](docs/training-methods.md): the training methods, the tests that compare them, and their
   results. [docs/future-work.md](docs/future-work.md) gives the ideas that stay open.
 - [docs/legacy-quirks.md](docs/legacy-quirks.md#errata-of-the-papers) gives the errata of the papers.
@@ -53,45 +58,47 @@ This file records the notable changes of each version. The format follows
 ### Changed
 
 These changes are not compatible with version 0.1.0a0. The noise belongs to the likelihood, not to the kernel, so
-`ARDRBFKernel` does not hold the noise precision. The results of the models do not change, and the saved parameters
-have the same names. Change your code as follows:
+`ARDRBFKernel` does not hold the noise precision. This does not change the results, and the saved parameters have the
+same names. Change your code as follows:
 
 - `ARDRBFKernel` takes the arguments `(ard_weights, signal_variance)`. Remove the third argument, `noise_precision`.
 - `ARDRBFKernel` has no `noise_precision` attribute. Read the `noise_precision` property of the model. For example,
   `model.kernel.noise_precision` becomes `model.noise_precision`. `MRD` gives a list with one value for each view.
 - `covariance_matrix` and `covariance_diag` have no arguments `include_noise` and `include_jitter`. To get the
   covariance of noisy data, add the noise variance `1 / model.noise_precision` to the diagonal.
-- `ARDRBFKernel` has no method `prior_log_likelihood`. To get the log density of all hyperparameters, use
+- `ARDRBFKernel` has no property `prior_log_likelihood`. To get the log density of all hyperparameters, use
   `model.hyperprior_log_likelihood()`.
 - The result types `MissingDataBound` and `ViewsMissingDataBound` hold variances. `covariance` and `covariances` are now
   properties, so you cannot give them to the constructor.
 - An old model that `torch.save(model)` saved as a complete object does not work with this version. Load its state dict
   into a new model.
-- Some functions that no document describes have a different name or do not exist: `mvn_log_pdf`, `log_normal_log_pdf`,
-  `make_optimiser`, `initial_test_mean`, and `fit_test_latents`.
+- Some functions and classes that no document describes do not exist, or have a different name or different arguments:
+  `mvn_log_pdf`, `log_normal_log_pdf`, `make_optimiser`, `initial_test_mean`, `fit_test_latents`, `TestLatents`,
+  `frozen`, `AdamName`, and `kernels.JITTER`.
+- An experiment stops if a saved result has other options. Before, it kept the old result. A result of version 0.1.0a0 has
+  no values for the new options, so it always stops the experiment. Use `--force` or a different `--output`.
+- In the result files of the experiments, the key `predicted_covar` is now `predicted_variance`, with the shape of the
+  data.
 
 These changes are compatible:
 
 - One core computes the collapsed lower bound for training data, new data, and missing data of all models. It uses the
-  data only through sums over the rows, so a step of a prediction uses only the test rows. The results change only by
-  rounding errors. These are the times of one objective evaluation and its gradient on the CPU before and after the
-  change:
-
-  | Evaluation | Data | Before | Now |
-  |---|---|---:|---:|
+  data only through sums over the rows, so a step of a prediction uses only the test rows. If the noise is not small, the
+  results change only by rounding errors.
 - The default of the `optimiser` argument of `fit` and `fit_restarts` is `None`. It selects `"adam-lbfgs"`, as before,
   or `"adam"` for a model with new samples in each step.
-- `BayesianGPLVM` and `MRD` are faster if `D` is more than `4 N`: they use an `N x N` matrix in place of the data, as in
-  Damianou et al. (2016), section 3.4. The model computes the matrix again if the training data change. It cannot
-  find a change through a second tensor or array that shares the memory, for example `y_train.data`. Thus, do not
-  change the data in this way.
+- `fit` is faster for `BayesianGPLVM` if `D` is more than `4 N`, and for `MRD` if a view has more than `4 N` columns. It
+  uses an `N x N` matrix in place of the data, as in Damianou et al. (2016), section 3.4. Thus, do not change the training
+  data in a callback of `fit`. For the same speed in your own training loop, use the context `model.constant_data()`.
 - `BayesianGPLVM` and `MRD` allow as many inducing points as observations, as `DPGPLVM`.
 - The first values of q(X\*) have a fixed seed. Thus, a second prediction of the same model gives the same result.
-- The fit of q(X\*) to test data has two starts: the variances 1, as before, and the variances of the nearest training
-  rows. It keeps the result with the higher lower bound. For data with little noise, the predictions are much more
-  accurate. The default predictions can thus change.
+- The fit of q(X\*) to test data has a better start, so the predictions can change. For data with little noise or with
+  groups of observed dimensions, they are much more accurate. The first variances are 0.01, or 0.1 with a `GPPrior`.
+  Before, they were 1. Each latent dimension starts at its own nearest training row, with the ARD weights of the
+  dimension as the weights of the distance. Before, one training row gave the start of all latent dimensions.
 - A model gives a warning if its floating point type is not float64.
-- An experiment stops if a saved result has other options. Before, it kept the old result.
+- The PCA start is faster for data with fewer observed dimensions than observations. For 5000 observations and 30
+  dimensions, the time decreased from 7 s to 1 ms.
 - The skin cancer experiment makes its data from the CSV file. The data are the same as before.
 
 ### Fixed
@@ -108,12 +115,12 @@ These changes are compatible:
   distribution is the same. Thus, the results of `experiments.synthetic` change. Use `--force` to replace old results.
 - `standardise` in `experiments/_common.py` finds a constant column with a tolerance. Before, it could make the column
   1 or −1.
-- Two models with the same data and the same seed have exactly the same initial values if numpy uses MKL. Before, the
-  last bits of the PCA values could change from model to model.
-- The PCA start is faster for data with fewer observed dimensions than observations. For 5000 observations and 30
-  dimensions, the time decreased from 7 s to 1 ms.
+- Two models with the same data and the same seed have exactly the same initial values, also if numpy uses MKL. Before,
+  the last bits of the PCA values could change from model to model.
 - The objective of `DPGPLVM` stays finite if an assignment probability is exactly zero, and if a parameter of the prior
   of `α` is more than 709. Before, it became NaN.
+- The predictions work after `model.to(...)` with a different device or type. Before, they used the device and the type
+  of the constructor.
 - A model copies its training data. Before, a model on the CPU shared the memory of a float64 tensor that you gave as
   the training data, so a later change of the tensor also changed the model.
 - `ARDRBFKernel` is accurate for inputs far from zero.
@@ -213,7 +220,8 @@ in this section refers to the legacy version or to these installations.
 ### Fixed
 
 These fixes follow the review in [docs/legacy-quirks.md](docs/legacy-quirks.md). The item numbers are the numbers in
-that document. The document also gives the measured effect of each fix on the experiments.
+that document. The document also gives the measured effect of each fix on the experiments. `tests/legacy_reference.py`
+keeps the legacy formulas, and the parity tests compare them with the legacy golden values.
 
 - Item 1: the DP-GP-LVM predictive variance subtracts the trace term `tr[(K_uu⁻¹ − (K_uu + βΨ2)⁻¹) Ψ2*]`, as in the
   BGP-LVM papers and the BGP-LVM and MRD code. Before, DP-GP-LVM added it. The fix makes the DP-GP-LVM predictive

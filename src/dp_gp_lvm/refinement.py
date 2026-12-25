@@ -3,7 +3,7 @@ r"""Moves that change a trained DP-GP-LVM, kept only if the objective becomes lo
 The optimiser changes the model in small steps. From a local optimum, it cannot move one observed dimension to a
 different group, join two groups, or turn the latent space, because the objective becomes worse on the way.
 :func:`refine` makes such changes in one step. After each change, it trains the model for some steps. If the objective
-is then lower than before the change, the function keeps the new model. If not, it puts all parameters back.
+is then lower than before the change, the function keeps the new model. If not, it restores all parameters.
 Thus, the objective after :func:`refine` is never higher than before.
 
 The moves are:
@@ -569,7 +569,7 @@ def _propose(model: RefinableModel, name: MoveName, rng: np.random.Generator) ->
     return _rotate(model, rng)
 
 
-def _check_model(model: object) -> None:
+def check_refinable(model: object) -> None:
     """Raise an error if :func:`refine` cannot change the model."""
     if isinstance(model, DPGPLVM):
         return
@@ -608,8 +608,8 @@ def refine(
 
     For an :class:`~dp_gp_lvm.SVIDPGPLVM`, these things are different:
 
-    - Each evaluation of the L-BFGS steps first sets q(U) to its optimum, as the L-BFGS steps of
-      ``fit(..., inducing="after-adam")`` do. L-BFGS changes only the other parameters.
+    - The L-BFGS steps minimise the objective at the optimum of q(U), as the L-BFGS steps of
+      ``fit(..., inducing="after-adam")`` do. They change only the other parameters.
     - The objective that decides is :meth:`~dp_gp_lvm.svi.SVIModel.evaluate`, as in
       :func:`~dp_gp_lvm.fit_restarts`. It uses other samples than the training. Thus, a move that only fits the
       fixed samples of the training does not stay.
@@ -672,7 +672,7 @@ def refine(
     ...     results.append((refine(model, iterations=1500, seed=seed).objective, model))
     >>> objective, model = min(results, key=lambda result: result[0])
     """
-    _check_model(model)
+    check_refinable(model)
     if moves is None:
         moves = SVI_DEFAULT_MOVES if isinstance(model, SVIDPGPLVM) else DEFAULT_MOVES
     moves = tuple(moves)

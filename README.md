@@ -25,7 +25,8 @@ three extensions of the paper:
 - More kernels: Matérn, rational quadratic, periodic, linear, and sums and products of kernels.
 - Likelihoods for data that is not Gaussian: counts, binary values, proportions, and noise with heavy tails.
 
-The last two extensions use models with stochastic variational inference (SVI).
+The likelihoods, and other kernels than the RBF kernel for the mapping, need the models with stochastic variational
+inference (SVI).
 
 ## Contents
 
@@ -43,25 +44,23 @@ The last two extensions use models with stochastic variational inference (SVI).
 
 ## Installation
 
-The package needs Python 3.12, 3.13, 3.14, or 3.15. This command installs the last release from
-[PyPI](https://pypi.org/project/dp-gp-lvm/):
-
-```bash
-pip install "dp-gp-lvm[plot]"
-```
-
-The `plot` extra installs matplotlib for the plot functions. The models do not need it. With uv, use
-`uv add "dp-gp-lvm[plot]"`.
-
-This README describes the `main` branch. Version 0.1.0a0 on PyPI has only the models of the paper and `fit_restarts`.
-For all other names, install the development version:
+The package needs Python 3.12, 3.13, 3.14, or 3.15. This README describes the development version:
 
 ```bash
 pip install "dp-gp-lvm[plot] @ git+https://github.com/AndrewRLawrence/dp-gp-lvm"
 ```
 
-This package is an alpha version. The public API is not stable, and it can change in each release. The
-[changelog][changelog] gives each change. To keep the same API, use the exact version: `dp-gp-lvm==0.1.0a0`.
+The `plot` extra installs matplotlib for the plot functions. The models do not need it. On macOS, the package needs a
+computer with Apple silicon: PyTorch 2.3 and later versions have no builds for Intel Macs.
+
+The last release on [PyPI](https://pypi.org/project/dp-gp-lvm/) has only the models of the paper and `fit_restarts`:
+
+```bash
+pip install "dp-gp-lvm[plot]==0.1.0a0"
+```
+
+This package is an alpha version. The public API is not stable, and it can change in each release. Thus, use an exact
+version. The [changelog][changelog] gives each change.
 
 ## Quick start
 
@@ -97,11 +96,11 @@ estimator, but it does not need scikit-learn. The input and the output have the 
 
 | Method | Result |
 |---|---|
-| `fit(data)` | Scales each column, trains 3 models with different seeds, and improves the best one with `refine`. |
+| `fit(data)` | Scales each column and trains 3 models with different seeds. For a `DPGPLVM`, it then improves the best one with `refine`. |
 | `transform(data)`, `inverse_transform(latent_means)` | The latent means of new data, and the predicted data at latent points. |
 | `impute(data)` | New data with a prediction in place of each `NaN`. |
 | `predict(inputs)` | The data at new times, for [sequence data](#sequence-data). |
-| `score(data)` | The approximate log-likelihood of new data. Use it to compare settings. |
+| `score(data)` | The approximate log-likelihood of new data, as the mean for each row. Use it to compare settings. |
 
 Select the sizes as follows:
 
@@ -146,11 +145,12 @@ uses the training method that we recommend:
    lower.
 
 At equal CPU time, this method reached a lower objective than restarts alone on 12 of 14 data sets, and it found better
-groups. A result with one group is usually a local optimum: use more seeds or `warm_up=400` before you use such a
-result. [docs/training-methods.md][training-methods] gives the tests, the causes of the local optima, and the other
-methods, for example `cluster_start`.
+groups. A result with one group is usually a local optimum: use more seeds before you use such a result, for example
+`Estimator(restarts=10)`. [docs/training-methods.md][training-methods] gives the tests, the causes of the local optima,
+and the other methods, for example `cluster_start`.
 
-The attribute `model_` of an estimator is such a model. Plot, save, and load a model as follows:
+The attribute `model_` of an estimator is such a model. To save a complete estimator, use `pickle`. Plot, save, and load
+a model as follows:
 
 ```python
 import torch
@@ -188,9 +188,10 @@ For a model, use the argument `latent_prior=GPPrior(times, ARDMatern32Kernel)` a
   their times: `estimator.impute(y_test, inputs=np.arange(90, 100))`.
 - For more than one sequence, give `sequence_ids`. The sequences are then independent in the prior.
 - For cyclic motion, for example a walk, use a kernel with a periodic part: `SumKernel.of(ARDRBFKernel,
-  ARDPeriodicKernel)`. The model learns the period.
+  ARDPeriodicKernel)`. If you know the period, give it: `GPPrior(times, kernel, initial={"k1_period": 33.0})`. If you
+  do not, the model learns a period, but it can be a wrong one.
 - To forecast data with a trend, give a linear mean to the prior: `GPPrior(times, mean_function=LinearMean)`. Without
-  it, a forecast far from the data goes back to the mean. For data without a trend, it makes the forecast worse.
+  it, a forecast far from the data returns to the mean. Do not use it for data without a trend.
 - The models also take `mean_function=LinearMean` for the mapping from the latent space to the data. Do not use it to
   find groups: the training then finds the true groups less frequently.
 
@@ -205,10 +206,9 @@ and also a kernel family and a likelihood:
 ```python
 from dp_gp_lvm import SVIDPGPLVM, ARDMatern52Kernel, PoissonLikelihood
 
-counts = rng.poisson(np.exp(3 + 0.5 * y_train[:, :10]))  # Counts, with the shape (N, D). Do not standardise them.
+counts = rng.poisson(np.exp(3 + 0.5 * y_train[:, :10]))  # Counts, with the shape (N, D).
 estimator = Estimator(
     SVIDPGPLVM,
-    standardise=False,
     num_latent_dims=5,
     num_inducing_points=15,
     truncation_level=5,
@@ -235,10 +235,12 @@ estimator = Estimator(
 | `BetaLikelihood()` | Proportions between 0 and 1, for example pixel intensities. |
 | `MixedLikelihood(likelihoods, columns)` | A different likelihood for each group of columns. |
 
+- An `Estimator` standardises the columns with real values. It does not change the values of the other columns.
 - A count or a binary value has less information than a real value. Thus, the models need more rows or more observed
   dimensions to find the groups ([measured limits][data-limits]).
 - A `NaN` in the training data is a missing value. The models of the paper take a `NaN` only in test data.
-- To report an SVI model or to compare SVI models, use `evaluate()`. The last value of the training history is too good.
+- To report an SVI model or to compare its restarts, use `evaluate()`. The last value of the training history is too
+  good.
 - For large data, use `batch_size=`. `fit` then uses Adam with new samples in each step, which needs many more steps
   than the default.
 - For Gaussian noise and the RBF kernel, use the models of the paper: their lower bound needs no samples.
@@ -259,7 +261,9 @@ estimator = Estimator(
 Each model has these methods:
 
 - `objective()` is the value that the training makes lower: the negative lower bound, minus the log density of the
-  hyperparameters. Use it to compare models of the same data, or `evaluate()` for the SVI models.
+  hyperparameters. Use it to compare restarts of one model, or `evaluate()` for an SVI model. To compare different
+  models, compare their predictions of data that they did not see: the value of a DP-GP-LVM
+  [is not always a bound](#numerical-notes).
 - `predict_new_latent_variables(y_test)` fits q(X\*) to new data.
 - `predict_missing_data(y_observed)` fits q(X\*) to new data with missing values and predicts them. The data have all
   `D` columns with `NaN` for a missing value, or only the first columns.
@@ -270,8 +274,9 @@ Each model has these methods:
 
 ## Experiments
 
-The `experiments` directory contains the experiments of the paper and of the thesis. The defaults are the legacy
-hyperparameters. [experiments/README.md][experiments] describes the options, the result files, and some results.
+The `experiments` directory contains the experiments of the paper and of the thesis, with the legacy hyperparameters as
+defaults. It also has two new experiments, `hidden_groups` and `cmu_dynamics`.
+[experiments/README.md][experiments] describes the options, the result files, and some results.
 
 | Command | Result | Data |
 |---|---|---|
@@ -285,6 +290,8 @@ hyperparameters. [experiments/README.md][experiments] describes the options, the
 | `uv run python -m experiments.frey_faces --variant split` | Missing half faces: MRD and DP-GP-LVM | `data/frey_faces` |
 | `uv run python -m experiments.colposcopy` | Structure of colposcopy assessments | `data/colposcopy` |
 | `uv run python -m experiments.skin_cancer --labels 0 1` | Multi-view skin cancer images | `data/skin_cancer_mnist` |
+| `uv run python -m experiments.hidden_groups` | The three models on data with hidden groups of observed dimensions | Generated |
+| `uv run python -m experiments.hidden_groups --data walkers --dynamic` | The same with three walkers side by side and the time prior | `data/cmu_mocap` |
 | `uv run python -m experiments.cmu_dynamics` | Interpolation and forecast of a walk with the time prior | `data/cmu_mocap` |
 
 The PoseTrack (paper Fig. 4 and Table 1) and horse (paper Fig. 5) experiments are not available. Their data is not
@@ -303,14 +310,14 @@ in this repository. [data/README.md][data-readme] gives the source and the licen
   largest experiment needs less than 1 GB. If the memory is not sufficient, use fewer inducing points, or a
   `batch_size` for an SVI model.
 - A `GPPrior` adds a cost of `O(Q N³)` to each evaluation, for `N` rows in the longest sequence.
-- The value of `elbo()` for `DPGPLVM` and `SVIDPGPLVM` is not always a lower bound of the log evidence, because these
-  models use the expected hyperparameters of each observed dimension
-  ([the reason and measurements][expected-bound]). Thus, do not compare it with the value of a different model, for
+- The value of `elbo()` for `DPGPLVM` and `SVIDPGPLVM` is not always a lower bound of the log evidence. The reason is
+  that these models use the expected hyperparameters of each observed dimension
+  ([derivation and measurements][expected-bound]). Thus, do not compare it with the value of a different model, for
   example `BayesianGPLVM`. To get a lower bound for a trained `DPGPLVM`, load its `state_dict` into a model with
   `expectation="mixture"`.
 - The default optimiser does Adam steps, then L-BFGS steps. L-BFGS stops when the objective converges, so the history
   can be shorter than `iterations`. `optimiser="adam"` does Adam steps only. `optimiser="legacy"` copies the Adam
-  numerics of TensorFlow 1.15 and reproduces legacy runs.
+  numerics of TensorFlow 1.15. From the same initial values, the runs are almost the same as the legacy runs.
 
 ## Development
 

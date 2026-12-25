@@ -163,12 +163,12 @@ class TestMissingData:
     def test_initial_test_means_use_the_observed_values(self, y: np.ndarray, trained: SVIBayesianGPLVM) -> None:
         data = t(y[[3, 7]].copy())
         data[0, 0] = np.nan
-        initial, _ = trained._initial_test_latents(trained.y_train, data)
+        initial = trained._initial_test_latents(trained.y_train, data)
         expected = trained.latent_mean.detach()[[3, 7]]
         assert float((initial.mean.detach() - expected).abs().max()) < 0.1
         # A row without a value in common with the training data starts at the first training point.
         empty = torch.full((1, D), np.nan, dtype=torch.float64)
-        initial, _ = trained._initial_test_latents(trained.y_train, empty)
+        initial = trained._initial_test_latents(trained.y_train, empty)
         assert float((initial.mean - trained.latent_mean[:1]).detach().abs().max()) < 0.1
 
 
@@ -225,7 +225,9 @@ class TestReportedBounds:
             result.bound.lower_bound - result.bound.test_log_likelihood, training_bound, rtol=1e-10, atol=1e-10
         )
 
-    def test_gp_prior_uses_the_same_training_samples_for_the_two_bounds(self, rng: np.random.Generator) -> None:
+    def test_gp_prior_uses_the_same_training_samples_for_the_two_bounds(
+        self, rng: np.random.Generator, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """A GP prior couples the points. The test points then change the term of the training data.
 
         The test log-likelihood has the difference of two estimates of this term. With the same samples for the two
@@ -234,15 +236,16 @@ class TestReportedBounds:
         times = np.linspace(0.0, 3.0, N)
         sequence = smooth_data(rng, N, D)
         model = SVIBayesianGPLVM(sequence, Q, M, latent_prior=GPPrior(times), seed=0)
-        # With gradient steps for q(U), the term of the training data has a large error. The test needs this.
+        # The test needs a large error of the term of the training data, and a small change of this term. Gradient steps
+        # for q(U) make the error large. Large free variances of the test points make the change small.
         fit(model, 40, 0.05, inducing="gradient")
+        monkeypatch.setattr(GPPrior, "initial_test_variance", 1.0)
         y_train, y_test, test_times = t(sequence), t(sequence[:N_TEST]), times[:N_TEST] + 0.03
         result = model.predict_new_latent_variables(y_test, iterations=0, test_inputs=test_times)
         assert result.history == []
         with torch.no_grad():
-            starts = model._initial_test_latents(y_train, y_test, test_times)
-            joints = [model._joint_latents(s.free_mean, s.free_variance, test_inputs=test_times) for s in starts]
-            (joint,) = (joint for joint in joints if torch.equal(joint.test_mean, result.latent_mean))
+            start = model._initial_test_latents(y_train, y_test, test_times)
+            joint = model._joint_latents(start.free_mean, start.free_variance, N_TEST, test_times)
             assert float((joint.train_variance - model.latent_variance).abs().max()) > 1e-4
             train_samples, test_samples = new_samples(model, N, 4321), new_samples(model, N_TEST, 8765)
             training = sample_terms(model, y_train, model.latent_mean, model.latent_variance, train_samples)

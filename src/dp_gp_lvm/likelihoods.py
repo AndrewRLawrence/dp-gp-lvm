@@ -84,7 +84,7 @@ class Likelihood(ABC):
     #: If true, the values for the PCA start are scaled to zero mean and unit variance for each observed dimension.
     standardise_start: bool = True
 
-    #: The smallest and the largest value that the data can have.
+    #: The smallest and the largest value that the data can have. An ``Estimator`` scales only data without a limit.
     data_range: tuple[float, float] = (-math.inf, math.inf)
 
     def __init__(self, num_quadrature_points: int = GAUSS_HERMITE_POINTS) -> None:
@@ -309,10 +309,14 @@ class StudentTLikelihood(Likelihood):
         """
         shape, scale_squared = 0.5 * self.degrees_of_freedom, hyperparameters["scale"] ** 2
         squares = (y - f_mean) ** 2
-        # Outside of these limits, the density of log g is less than exp(-20) times its maximum.
+        # Outside of these limits, the density of log g is less than exp(-20) times its maximum. There are two lower
+        # limits. The second one is for many degrees of freedom: from g = 1 to a smaller g, the normal density increases
+        # by a factor of not more than exp(squares / (2 (f_variance + s²))).
         ratio = 20.0 / shape
         high = min(math.sqrt(2.0 * ratio), math.log(2.0 + 2.0 * ratio))
         low = torch.log(scale_squared / (squares + scale_squared)) - ratio - min(math.sqrt(2.0 * ratio), 1.0)
+        ratio = ratio + 0.5 * squares / (f_variance + scale_squared) / shape
+        low = torch.maximum(low, -ratio - torch.sqrt(2.0 * ratio).clamp_max(1.0))
         step = (high - low) / (TRAPEZOID_POINTS - 1)
         index = torch.arange(TRAPEZOID_POINTS, dtype=low.dtype, device=low.device)
         log_g = low.unsqueeze(-1) + step.unsqueeze(-1) * index
@@ -479,10 +483,12 @@ class PoissonLikelihood(Likelihood):
         """Return the log predictive density from a quadrature around the mode of ``p(y | f) q(f)``.
 
         A quadrature of q(f) is not accurate for large counts: ``p(y | f)`` is then much narrower than q(f). Newton's
-        method finds the mode. It starts on the right of the mode, where the steps cannot go too far.
+        method finds the mode. It starts at the smaller of two upper limits of the mode. From the right of the mode, the
+        steps cannot go too far.
         """
         prior_precision = torch.reciprocal(f_variance.clamp_min(MIN_VARIANCE))
-        mode = torch.maximum(f_mean, torch.log(y.clamp_min(torch.finfo(y.dtype).tiny)))
+        limit = torch.log1p(y + prior_precision * f_mean.clamp_min(0.0))
+        mode = torch.minimum(torch.maximum(f_mean, torch.log(y.clamp_min(torch.finfo(y.dtype).tiny))), limit)
         for _ in range(MODE_STEPS):
             rate = torch.exp(mode)
             mode = mode + (y - rate - prior_precision * (mode - f_mean)) / (rate + prior_precision)
@@ -687,6 +693,9 @@ class MixedLikelihood(Likelihood):
     def start_values(self, y: np.ndarray) -> np.ndarray:
         """Return the start values of each group from its likelihood."""
         y = np.asarray(y, dtype=np.float64)
+        if y.shape[1] != self.num_dims:
+            msg = f"The groups have {self.num_dims} observed dimensions, but the data has {y.shape[1]}."
+            raise ValueError(msg)
         values = np.empty_like(y)
         for likelihood, group in zip(self.likelihoods, self.columns, strict=True):
             values[:, list(group)] = likelihood.start_values(y[:, list(group)])

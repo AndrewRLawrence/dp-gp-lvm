@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
 import pytest
 import torch
@@ -10,6 +12,8 @@ from synthetic import smooth_data
 from torch.distributions import MultivariateNormal, kl_divergence
 
 from dp_gp_lvm import (
+    SVIDPGPLVM,
+    SVIMRD,
     ARDLinearKernel,
     ARDMatern52Kernel,
     ARDRBFKernel,
@@ -23,7 +27,7 @@ from dp_gp_lvm import (
     fit,
     fit_restarts,
 )
-from dp_gp_lvm.svi import EVALUATION_SAMPLES
+from dp_gp_lvm.svi import EVALUATION_SAMPLES, SVIModel
 from dp_gp_lvm.svi._bound import (
     initial_tril_raw,
     lower_triangular,
@@ -141,15 +145,23 @@ class TestSampling:
         with torch.no_grad():
             assert float(other.objective()) != float(model.objective())
 
-    def test_default_sampling(self, y: np.ndarray) -> None:
+    @pytest.mark.parametrize(
+        "build",
+        [
+            SVIBayesianGPLVM,
+            lambda y, *args, **kwargs: SVIMRD([y, y], *args, **kwargs),
+            lambda y, *args, **kwargs: SVIDPGPLVM(y, *args, truncation_level=3, **kwargs),
+        ],
+        ids=["bgplvm", "mrd", "dp_gp_lvm"],
+    )
+    def test_default_sampling(self, build: Callable[..., SVIModel], y: np.ndarray) -> None:
         """The default is fixed samples. A mini-batch needs new samples for each evaluation."""
-        model = SVIBayesianGPLVM(y, Q, M, seed=0)
-        assert model.sampling == "fixed"
-        assert not model.stochastic
-        batches = SVIBayesianGPLVM(y, Q, M, batch_size=5, seed=0)
-        assert batches.sampling == "fresh"
-        assert batches.stochastic
-        assert SVIBayesianGPLVM(y, Q, M, batch_size=N, seed=0).sampling == "fixed"
+        model = build(y, Q, M, seed=0)
+        assert (model.batch_size, model.sampling, model.stochastic) == (None, "fixed", False)
+        batches = build(y, Q, M, batch_size=5, seed=0)
+        assert (batches.batch_size, batches.sampling, batches.stochastic) == (5, "fresh", True)
+        assert build(y, Q, M, sampling="fresh", seed=0).stochastic
+        assert build(y, Q, M, batch_size=N, seed=0).sampling == "fixed"
 
     def test_initial_objective_does_not_use_the_samples(self, y: np.ndarray) -> None:
         """The initial q(U) is the prior. The function values then do not depend on the latent points."""

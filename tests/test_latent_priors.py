@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import Any
+from dataclasses import replace
+from typing import Any, override
 
 import numpy as np
 import oracles
@@ -31,8 +32,9 @@ from dp_gp_lvm import (
     SVIBayesianGPLVM,
     fit,
 )
-from dp_gp_lvm._numerics import JITTER, positive
+from dp_gp_lvm._numerics import JITTER, ArrayInput, positive
 from dp_gp_lvm.distributions import kl_standard_normal
+from dp_gp_lvm.latent_priors import JointLatents
 from dp_gp_lvm.prediction import TestLatents, ViewsInputPrediction, ViewsMissingDataBound, frozen, optimise_test_latents
 
 N, N_TEST, Q, D, M = 12, 4, 2, 5, 4
@@ -194,13 +196,14 @@ class TestGPPrior:
         posterior = [value.detach() for value in prior.posterior(*free)]
         assert_posteriors_close(posterior, dense_posterior(k, *free))
 
+    @pytest.mark.parametrize("noise", [1e8, 1e16])
     def test_joint_without_test_information_is_the_prediction(
-        self, times: np.ndarray, test_times: np.ndarray, free: tuple[torch.Tensor, torch.Tensor]
+        self, noise: float, times: np.ndarray, test_times: np.ndarray, free: tuple[torch.Tensor, torch.Tensor]
     ) -> None:
         """With very large noise variances for the test points, q(X, X*) is q(X) and the GP prediction."""
         prior = GPPrior(times)
         zeros = torch.zeros((N_TEST, Q), dtype=torch.float64)
-        joint = prior.joint(*free, zeros, zeros + 1e8, test_times)
+        joint = prior.joint(*free, zeros, zeros + noise, test_times)
         mean, variance = prior.predict(*free, test_times)
         torch.testing.assert_close(joint.test_mean, mean, rtol=1e-6, atol=1e-7)
         torch.testing.assert_close(joint.test_variance, variance, rtol=1e-6, atol=1e-7)
@@ -401,8 +404,11 @@ class TestGPPrior:
     ) -> None:
         with pytest.raises(ValueError, match="shape"):
             GPPrior(np.zeros((N, 1, 1)))
-        with pytest.raises(ValueError, match="sequence ids"):
-            GPPrior(times, sequence_ids=np.zeros(N + 1))
+        with pytest.raises(ValueError, match="inputs must have finite values"):
+            GPPrior(np.where(times == times[2], np.nan, times))
+        for ids in (np.zeros(N + 1), np.linspace(0.0, 1.0, N)):
+            with pytest.raises(ValueError, match=f"sequence ids must be {N} integers"):
+                GPPrior(times, sequence_ids=ids)
         with pytest.raises(ValueError, match="no hyperparameters"):
             GPPrior(times, initial={"period": 1.0})
         with pytest.raises(ValueError, match=r"no hyperparameters with the names \['period'\]"):
@@ -481,7 +487,7 @@ class TestGPPriorWithAMeanFunction:
         torch.testing.assert_close(variance, torch.full((1, Q), 1.0 + 1.0 + (5.0 / 3.0) ** 2, dtype=torch.float64))
 
     def test_forecast_continues_a_trend(self, times: np.ndarray) -> None:
-        """Far from the data, a zero mean goes back to zero. A linear mean with a wide prior continues the line.
+        """Far from the data, a zero mean returns to zero. A linear mean with a wide prior continues the line.
 
         With a wide prior, the weights are the generalised least squares fit (Rasmussen and Williams 2006, eq. 2.42).
         For points on a line, that fit is the line.
@@ -831,8 +837,8 @@ def test_joint_latents_take_the_free_parameters_of_all_points(
     # With a copy of the free parameters of the model, the result does not change.
     free_mean = torch.cat([model.x_mean, test_latents.mean]).detach()
     free_variance = torch.cat([positive(model.x_covar_raw), test_latents.variance]).detach()
-    expected = model._joint_latents(test_latents.mean, test_latents.variance, test_times)
-    actual = model._joint_latents(free_mean, free_variance, test_times)
+    expected = model._joint_latents(test_latents.mean, test_latents.variance, N_TEST, test_times)
+    actual = model._joint_latents(free_mean, free_variance, N_TEST, test_times)
     for field in ("train_mean", "train_variance", "test_mean", "test_variance", "kl"):
         torch.testing.assert_close(getattr(actual, field), getattr(expected, field))
     # With other free parameters, q(X, X*) is q(X) of a prior that has all inputs.
@@ -840,7 +846,7 @@ def test_joint_latents_take_the_free_parameters_of_all_points(
     free_variance = t(np.exp(rng.standard_normal((N + N_TEST, Q))))
     every = GPPrior(np.concatenate([times, test_times]), ARDMatern32Kernel)
     every.load_state_dict(prior.state_dict() | {"inputs": every.inputs})
-    joint = model._joint_latents(free_mean, free_variance, test_times)
+    joint = model._joint_latents(free_mean, free_variance, N_TEST, test_times)
     posterior = every.posterior(free_mean, free_variance)
     torch.testing.assert_close(torch.cat([joint.train_mean, joint.test_mean]), posterior.mean)
     torch.testing.assert_close(torch.cat([joint.train_variance, joint.test_variance]), posterior.variance)
@@ -861,12 +867,11 @@ def test_prediction_with_a_gp_prior_fits_the_training_points_too(name: str, y: n
     fit(model, 60, 0.05)
     before = {key: value.clone() for key, value in model.state_dict().items()}
     test_times = times[:N_TEST] + 0.1
-    latents, narrow = model._initial_test_latents(t(y), t(y[:N_TEST]), test_times)
+    latents = model._initial_test_latents(t(y), t(y[:N_TEST]), test_times)
     assert latents.free_mean.shape == latents.free_variance.shape == (N + N_TEST, Q)
     torch.testing.assert_close(latents.free_mean[:N], model.x_mean)
     torch.testing.assert_close(latents.free_variance[:N], positive(model.x_covar_raw))
-    torch.testing.assert_close(latents.free_variance[N:], torch.ones(N_TEST, Q, dtype=torch.float64))
-    torch.testing.assert_close(narrow.free_variance[N:], positive(model.x_covar_raw)[:N_TEST])
+    torch.testing.assert_close(latents.free_variance[N:], torch.full((N_TEST, Q), 0.1, dtype=torch.float64))
     torch.testing.assert_close(latents.mean, prior.predict(model.x_mean, latents.free_variance[:N], test_times)[0])
 
     y_test = y[:N_TEST, :2]
@@ -893,7 +898,7 @@ def test_prediction_with_a_gp_prior_fits_the_training_points_too(name: str, y: n
 
 def test_initial_test_latents_of_the_standard_prior_have_no_training_points(y: np.ndarray) -> None:
     model = BayesianGPLVM(y, Q, M, seed=0)
-    latents, _ = model._initial_test_latents(t(y), t(y[:N_TEST]))
+    latents = model._initial_test_latents(t(y), t(y[:N_TEST]))
     assert len(list(latents.parameters())) == 2
     assert latents.free_mean.shape == latents.free_variance.shape == (N_TEST, Q)
 
@@ -929,6 +934,41 @@ def test_prediction_inputs_must_fit_the_prior(y: np.ndarray, times: np.ndarray, 
     model = BayesianGPLVM(y, Q, M, latent_prior=GPPrior(times), seed=0)
     with pytest.raises(ValueError, match="Give the test inputs"):
         model.predict_missing_data(y[:N_TEST, :2], iterations=2)
+    for number in (N_TEST - 1, N):
+        with pytest.raises(ValueError, match=f"There are {N_TEST} test points, but {number} test inputs"):
+            model.predict_missing_data(y[:N_TEST, :2], iterations=2, test_inputs=times[:number])
+        points = torch.ones((N_TEST, Q), dtype=torch.float64)
+        with pytest.raises(ValueError, match=f"There are {N_TEST} test points, but {number} test inputs"):
+            model.new_data_bound(y[:N_TEST], points, points, test_inputs=times[:number])
+
+
+class CommonOffsetPrior(StandardNormalPrior):
+    """A prior that couples the points without inputs: each point has the same unknown offset."""
+
+    coupled = True
+
+    @override
+    def joint(
+        self,
+        free_mean: torch.Tensor,
+        free_variance: torch.Tensor,
+        test_free_mean: torch.Tensor,
+        test_free_variance: torch.Tensor,
+        test_inputs: ArrayInput | None = None,
+        test_sequence_ids: ArrayInput | None = None,
+    ) -> JointLatents:
+        joint = super().joint(free_mean, free_variance, test_free_mean, test_free_variance)
+        offset = torch.cat([free_mean, test_free_mean]).mean(dim=0)
+        return replace(joint, train_mean=joint.train_mean + offset, test_mean=joint.test_mean + offset, coupled=True)
+
+
+@pytest.mark.parametrize("model", [BayesianGPLVM, SVIBayesianGPLVM])
+def test_prior_that_couples_the_points_without_inputs(
+    model: type[BayesianGPLVM | SVIBayesianGPLVM], y: np.ndarray
+) -> None:
+    trained = model(y, Q, M, latent_prior=CommonOffsetPrior(), seed=0)
+    prediction = trained.predict_new_latent_variables(y[:N_TEST], iterations=5)
+    assert prediction.latent_mean.shape == prediction.latent_variance.shape == (N_TEST, Q)
 
 
 @pytest.mark.parametrize("name", [*MODELS, "svi_bgplvm", "svi_mrd"])

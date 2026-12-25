@@ -122,7 +122,8 @@ class _JointView:
 class CollapsedModel(LatentVariableModel):
     """The base class for the models with the collapsed lower bound.
 
-    A subclass implements :meth:`_views` and :meth:`_view_data`.
+    A subclass implements :meth:`_views`, :meth:`_view_data`, :meth:`_dimension_weights`, and
+    :meth:`_raw_hyperparameters`.
     """
 
     #: The smaller matrices in place of the training data of each view, only in the context :meth:`constant_data`.
@@ -174,8 +175,8 @@ class CollapsedModel(LatentVariableModel):
     def elbo(self) -> torch.Tensor:
         """Return the lower bound of the log evidence: :meth:`free_energy` minus the KL divergence of q(X), as a scalar.
 
-        The value does not include the log density of the hyperparameters. The value of ``elbo`` of the other models
-        includes it. To compare models, use :meth:`objective`, which includes it in all models.
+        The value does not include the log density of the hyperparameters. The value of ``elbo`` of the other models and
+        :meth:`objective` of all models include it.
         """
         return self._lower_bound()
 
@@ -265,6 +266,7 @@ class CollapsedModel(LatentVariableModel):
         tuple of torch.Tensor
             The predictive means and variances, each with the shape ``(N*, D)``.
         """
+        self._check_latent_points(latent_mean, latent_variance)
         train_mean, train_variance, _ = self._posterior()
         return self._predict(train_mean, train_variance, latent_mean, latent_variance)
 
@@ -289,6 +291,10 @@ class SingleViewModel(CollapsedModel):
     def ard_weights(self) -> torch.Tensor:
         """The ARD weights of each kernel, with the shape ``(B, Q)``. They include the weights of the mean function."""
         return total_ard_weights(self.kernel, self.mean_function)
+
+    @override
+    def _dimension_weights(self) -> torch.Tensor:
+        return self.ard_weights.expand(self.y_train.shape[1], -1)
 
     @property
     def signal_variance(self) -> torch.Tensor:
@@ -344,7 +350,8 @@ class SingleViewModel(CollapsedModel):
             The joint lower bound and the approximate test log-likelihood.
         """
         data, _ = self._test_data(y_test, partial=False)
-        return self._new_data_bound(data, self._joint_latents(test_mean, test_variance, test_inputs, test_sequence_ids))
+        latents = self._joint_latents(test_mean, test_variance, len(data), test_inputs, test_sequence_ids)
+        return self._new_data_bound(data, latents)
 
     def missing_data_bound(
         self,
@@ -373,10 +380,9 @@ class SingleViewModel(CollapsedModel):
         MissingDataBound
             The joint lower bound and the predictive distribution.
         """
-        return self._missing_data_bound(
-            *self._test_data(y_observed, partial=True),
-            self._joint_latents(test_mean, test_variance, test_inputs, test_sequence_ids),
-        )
+        data, predicted = self._test_data(y_observed, partial=True)
+        latents = self._joint_latents(test_mean, test_variance, len(data), test_inputs, test_sequence_ids)
+        return self._missing_data_bound(data, predicted, latents)
 
     def _missing_data_bound(self, data: torch.Tensor, predicted: slice, latents: JointLatents) -> MissingDataBound:
         """Return the lower bound for test data ``(N*, D)``, and the predictive distribution of some columns."""
@@ -403,12 +409,11 @@ class SingleViewModel(CollapsedModel):
         y_test : array_like
             The test data, with the shape ``(N*, D)``. ``NaN`` marks a missing value.
         iterations : int, default 1000
-            The maximum number of optimiser steps from each start.
+            The maximum number of optimiser steps.
         learning_rate : float, default 0.05
             The Adam learning rate.
         use_pca : bool, default False
-            If true, start q(X*) at the PCA of the test data. If false, start at the nearest training points, one time
-            with large variances and one time with their variances, and keep the result with the higher lower bound.
+            If true, start q(X*) at the PCA of the test data. If false, start at the nearest training points.
         optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
             The optimiser. See :func:`~dp_gp_lvm.optim.minimise`.
         test_inputs, test_sequence_ids : array_like, optional
@@ -446,12 +451,11 @@ class SingleViewModel(CollapsedModel):
             other ``D - Do`` dimensions. Or give all dimensions with the shape ``(N*, D)`` and ``NaN`` for each
             missing value: the model predicts all ``D`` dimensions.
         iterations : int, default 1000
-            The maximum number of optimiser steps from each start.
+            The maximum number of optimiser steps.
         learning_rate : float, default 0.05
             The Adam learning rate.
         use_pca : bool, default False
-            If true, start q(X*) at the PCA of the test data. If false, start at the nearest training points, one time
-            with large variances and one time with their variances, and keep the result with the higher lower bound.
+            If true, start q(X*) at the PCA of the test data. If false, start at the nearest training points.
         optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
             The optimiser. See :func:`~dp_gp_lvm.optim.minimise`.
         test_inputs, test_sequence_ids : array_like, optional

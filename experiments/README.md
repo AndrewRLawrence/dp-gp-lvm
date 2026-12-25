@@ -1,8 +1,12 @@
 # Experiments
 
-This directory contains the experiments of the paper and of the thesis. The [README](../README.md#experiments) lists the
-commands, and [data/README.md](../data/README.md) lists the data sets. Each command shows its options with `--help`. The
-defaults are the legacy hyperparameters.
+This directory contains the experiments of the paper and of the thesis, with the legacy hyperparameters as defaults. It
+also has two new experiments, `hidden_groups` and `cmu_dynamics`. The [README](../README.md#experiments) lists the
+commands, and [data/README.md](../data/README.md) lists the data sets. Each command shows its options with `--help`.
+
+The next three sections do not describe `hidden_groups`. That experiment trains each model with the `Estimator` and three
+restarts. It adds one line for each result to `results/hidden_groups.jsonl`. If a line with the same options exists, it
+does not train the model again.
 
 ## Result files
 
@@ -41,7 +45,9 @@ uv run python -m experiments.synthetic --variant two-func --restarts 5 --model-s
 | `--inference` | `collapsed` (default), `svi` | `svi` uses the SVI model for each model of the experiment. |
 | `--kernel` | `rbf` (default), `matern52`, `matern32`, `matern12`, `rational-quadratic`, `periodic`, `linear`, `rbf+linear`, `rbf+periodic` | The kernel on the latent space. Other kernels than `rbf` need `--inference svi`. |
 | `--likelihood` | `gaussian` (default), `student-t`, `laplace`, `poisson`, `bernoulli`, `beta` | The likelihood. Other likelihoods than `gaussian` need `--inference svi`. The experiment does not standardise the data for `poisson`, `bernoulli`, and `beta`. |
-| `--latent-prior`, `--time-kernel`, `--time-mean` | `standard`, `time` | `time` puts a GP prior on the latent space. The row number is the time. `cmu_dynamics` always uses `time`. |
+| `--latent-prior` | `standard` (default), `time` | `time` puts a GP prior on the latent space. The row number is the time. `cmu_dynamics` always uses `time`. |
+| `--time-kernel` | The values of `--kernel`. The default is `matern32`. | The kernel of the `time` prior. |
+| `--time-mean` | `zero` (default), `constant`, `linear` | The mean function of the `time` prior. |
 | `--mean-function` | `zero` (default), `constant`, `linear` | The mean function of the mapping from the latent space to the data. |
 | `--sampling`, `--samples`, `--batch-size`, `--inducing` | - | For `--inference svi`: the samples, the mini-batches, and the training of q(U). |
 | `--warm-up` | 0 (default) | The number of steps at the start that do not change the group assignments. |

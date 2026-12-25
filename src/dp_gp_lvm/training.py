@@ -98,7 +98,7 @@ def fit(
         The Adam learning rate.
     optimiser : {"adam-lbfgs", "adam", "legacy"}, optional
         ``"adam"`` does Adam steps only. ``"legacy"`` does Adam steps with the numerics of TensorFlow 1.15. Use it to
-        reproduce legacy runs exactly. The default is ``"adam-lbfgs"``, or ``"adam"`` for a stochastic model.
+        compare with legacy runs. The default is ``"adam-lbfgs"``, or ``"adam"`` for a stochastic model.
     warm_up : int, default 0
         The number of steps at the start that do not change the Dirichlet process. ``iterations`` includes these
         steps. A model without a Dirichlet process does not have a warm-up.
@@ -121,9 +121,8 @@ def fit(
     Raises
     ------
     ValueError
-        If the model is stochastic and the optimiser is ``"adam-lbfgs"``, if ``warm_up`` is negative or more than
-        ``iterations``, if ``inducing`` is ``"optimal"`` or ``"after-adam"`` and the model is not an SVI model with
-        fixed samples, or if ``inducing`` is ``"after-adam"`` and the optimiser is not ``"adam-lbfgs"``.
+        If ``warm_up`` is negative or more than ``iterations``, or if the model does not allow the optimiser or the
+        value of ``inducing``.
     """
     stochastic = bool(getattr(model, "stochastic", False))
     if optimiser is None:

@@ -5,10 +5,20 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import torch
-from helpers import randomise
+from helpers import copy_, randomise, t
 from synthetic import smooth_data, standardise
 
-from dp_gp_lvm import DPGPLVM, MRD, BayesianGPLVM, LatentPrediction, MissingDataPrediction, fit
+from dp_gp_lvm import (
+    DPGPLVM,
+    MRD,
+    SVIDPGPLVM,
+    SVIMRD,
+    BayesianGPLVM,
+    LatentPrediction,
+    MissingDataPrediction,
+    SVIBayesianGPLVM,
+    fit,
+)
 from dp_gp_lvm._init import pca_latent_init
 from dp_gp_lvm.optim import OptimiserName, minimise
 from dp_gp_lvm.prediction import TestLatents, frozen, optimise_test_latents
@@ -114,49 +124,42 @@ def test_test_points_start_at_the_nearest_training_points(
 ) -> None:
     model = BayesianGPLVM(data[0], Q, M, seed=0)
     randomise(model, rng)
-    wide, narrow = model._initial_test_latents(model.y_train, model.y_train[:3])
-    torch.testing.assert_close(wide.mean, model.x_mean[:3], atol=0.05, rtol=0.0)
-    assert torch.equal(narrow.mean, wide.mean)
-    torch.testing.assert_close(wide.variance, torch.ones_like(wide.variance))
-    assert torch.equal(narrow.variance_raw, model.x_covar_raw[:3])
+    start = model._initial_test_latents(model.y_train, model.y_train[:3])
+    torch.testing.assert_close(start.mean, model.x_mean[:3], atol=0.05, rtol=0.0)
+    torch.testing.assert_close(start.variance, torch.full_like(start.variance, 0.01))
 
 
-def test_a_fit_of_test_data_keeps_the_better_start(
-    data: tuple[np.ndarray, np.ndarray], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    y_train, y_test = data
-    model = BayesianGPLVM(y_train, Q, M, seed=0)
-    fit(model, 50)
-    starts = model._initial_test_latents
-    fits = []
-    for index in (0, 1):
-        monkeypatch.setattr(model, "_initial_test_latents", lambda *args, i=index, **kw: [starts(*args, **kw)[i]])
-        fits.append(model.predict_new_latent_variables(y_test, iterations=5))
-    monkeypatch.undo()
-    best = max(fits, key=lambda result: float(result.bound.lower_bound))
-    assert fits[0].history != fits[1].history
-    assert model.predict_new_latent_variables(y_test, iterations=5).history == best.history
-
-
-def test_a_fit_of_test_data_can_fail_from_one_start(
-    data: tuple[np.ndarray, np.ndarray], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """With little noise, a Cholesky factorisation can fail. NaN in the start has the same effect here."""
-    y_train, y_test = data
-    model = BayesianGPLVM(y_train, Q, M, seed=0)
-    good = model._initial_test_latents(model.y_train, torch.as_tensor(y_test))[1]
-    bad = TestLatents(torch.full_like(good.mean, torch.nan), good.variance_raw)
-    monkeypatch.setattr(model, "_initial_test_latents", lambda *args, **kwargs: [bad, good])
-    assert np.isfinite(model.predict_new_latent_variables(y_test, iterations=5).history).all()
-    monkeypatch.setattr(model, "_initial_test_latents", lambda *args, **kwargs: [bad, bad])
-    with pytest.raises(torch.linalg.LinAlgError):
-        model.predict_new_latent_variables(y_test, iterations=5)
-    assert all(parameter.requires_grad for parameter in model.parameters())
+@pytest.mark.parametrize("name", ["plug_in", "mixture", "MRD", "SVIDPGPLVM", "SVIMRD"])
+def test_each_latent_dimension_starts_at_its_own_nearest_training_point(name: str, rng: np.random.Generator) -> None:
+    """The first columns use the latent dimension 0, and the others use the latent dimension 1."""
+    y = rng.standard_normal((N, D))
+    views = [y[:, :D_OBS], y[:, D_OBS:]]
+    model = {
+        "plug_in": lambda: DPGPLVM(y, Q, M, 2),
+        "mixture": lambda: DPGPLVM(y, Q, M, 2, expectation="mixture"),
+        "MRD": lambda: MRD(views, Q, M),
+        "SVIDPGPLVM": lambda: SVIDPGPLVM(y, Q, M, 2),
+        "SVIMRD": lambda: SVIMRD(views, Q, M),
+    }[name]()
+    randomise(model, rng)
+    ard_weights_raw = torch.log(torch.expm1(t([[1.0, 1e-4], [1e-4, 1.0]])))
+    if isinstance(model, (MRD, SVIMRD)):
+        parameters = [p for key, p in model.named_parameters() if key.startswith("kernels_raw") and p.shape == (1, Q)]
+        for parameter, row in zip(parameters, ard_weights_raw, strict=True):
+            copy_(parameter, row[None])
+    else:
+        (atoms_raw,) = (p for key, p in model.named_parameters() if "atoms_raw" in key and p.shape == (2, Q))
+        copy_(atoms_raw, ard_weights_raw)
+        copy_(model.dp.phi_logits, t([[50.0, 0.0]] * D_OBS + [[0.0, 50.0]] * (D - D_OBS)))
+    test = np.hstack([y[[3], :D_OBS], y[[7], D_OBS:]])  # No training row is near to all columns of this row.
+    start = model._initial_test_latents(t(y), t(test))
+    expected = torch.stack([model.x_mean[3, 0], model.x_mean[7, 1]])
+    torch.testing.assert_close(start.mean[0], expected, atol=0.05, rtol=0.0)
 
 
 @pytest.mark.parametrize("family", [BayesianGPLVM, DPGPLVM])
 def test_missing_data_with_little_noise_are_accurate(family: type[BayesianGPLVM | DPGPLVM]) -> None:
-    """The bound has many local optima here. From the start with the variances 1, the error can be more than 1."""
+    """The bound has many local optima here. From a start with the variances 1, the error can be more than 1."""
     rng = np.random.default_rng(0)
     x = np.sort(rng.uniform(-2.0, 2.0, 40))[:, None]
     functions = np.sin(rng.uniform(0.5, 2.0, 8) * x + rng.uniform(0.0, 6.0, 8))
@@ -168,12 +171,23 @@ def test_missing_data_with_little_noise_are_accurate(family: type[BayesianGPLVM 
     assert np.sqrt(np.mean((prediction.bound.mean.numpy() - y[is_test, 4:]) ** 2)) < 0.1
 
 
+@pytest.mark.parametrize("family", [BayesianGPLVM, SVIBayesianGPLVM])
+def test_predictions_use_the_present_type_of_the_model(
+    data: tuple[np.ndarray, np.ndarray], family: type[BayesianGPLVM | SVIBayesianGPLVM]
+) -> None:
+    """``model.to`` can change the type or the device after the construction. This test needs only one device."""
+    y_train, y_test = data
+    model = family(y_train, Q, M, seed=0).to(torch.float32)
+    prediction = model.predict_missing_data(y_test[:, :D_OBS], iterations=2)
+    assert prediction.bound.mean.dtype == prediction.bound.variance.dtype == torch.float32
+
+
 def test_pca_start_uses_the_columns_without_missing_values(data: tuple[np.ndarray, np.ndarray]) -> None:
     y_train, y_test = data
     model = BayesianGPLVM(y_train, Q, M, seed=0)
     y = torch.as_tensor(y_test.copy())
     y[0, 1] = torch.nan
-    (initial,) = model._initial_test_latents(model.y_train, y, use_pca=True)
+    initial = model._initial_test_latents(model.y_train, y, use_pca=True)
     expected = pca_latent_init(y_test[:, [0, 2, 3, 4, 5]], Q)
     np.testing.assert_allclose(initial.mean.detach().numpy(), expected, rtol=1e-12)
     torch.testing.assert_close(initial.variance, torch.ones_like(initial.variance))
@@ -197,6 +211,19 @@ def test_invalid_test_data_raise(data: tuple[np.ndarray, np.ndarray]) -> None:
             model.predict_new_latent_variables(y_test[:, :D_OBS], iterations=1)
         with pytest.raises(ValueError, match="observed value"):
             model.predict_missing_data(np.full((N_TEST, D), np.nan), iterations=1)
+        with pytest.raises(ValueError, match="test data must have finite values"):
+            model.predict_missing_data(np.where(y_test == y_test[1, 2], np.inf, y_test), iterations=1)
+        # Without a check, one latent dimension replaces all latent dimensions.
+        one = torch.zeros((N_TEST, 1), dtype=torch.float64)
+        with pytest.raises(ValueError, match=r"must have the shape \(N\*, Q\) with Q = 2"):
+            model.predict_observations(one, one)
+        with pytest.raises(ValueError, match=r"must have the shape \(N\*, Q\) with Q = 2"):
+            model.new_data_bound(y_test, one, one)
+        for number in (N_TEST - 1, N_TEST + 1):
+            points = torch.ones((number, Q), dtype=torch.float64)
+            for bound in (model.new_data_bound, model.missing_data_bound):
+                with pytest.raises(ValueError, match=f"There are {N_TEST} test points, but {number} latent points"):
+                    bound(y_test, points, points)
 
 
 def test_invalid_mrd_views_raise(data: tuple[np.ndarray, np.ndarray]) -> None:

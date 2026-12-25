@@ -251,6 +251,30 @@ def test_predictive_variance_of_each_test_point(
 
 @with_each_mean
 @pytest.mark.parametrize("name", ["bgplvm", "mrd", "dp_gp_lvm"])
+def test_predictions_with_some_test_points_at_a_time_are_the_same(
+    data: tuple[np.ndarray, np.ndarray],
+    test_latents: tuple[torch.Tensor, torch.Tensor],
+    rng: np.random.Generator,
+    name: str,
+    mean_function: MeanFamily,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The predictions of all points in one step have the values and the gradients of one step for each point."""
+    model = make_model(name, data[0], rng, mean_function)
+    inputs = [*(value.requires_grad_() for value in test_latents), *model.parameters()]
+    results = []
+    for elements in (2**18, 1):
+        monkeypatch.setattr("dp_gp_lvm._bound.PSI_2_ELEMENTS", elements)
+        mean, variance = model.predict_observations(*test_latents)
+        gradients = torch.autograd.grad(mean.sum() + variance.sum(), inputs, allow_unused=True)
+        results.append([mean, variance, *(gradient for gradient in gradients if gradient is not None)])
+    assert len(results[0]) == len(results[1]) > 2 + len(test_latents)
+    for together, separate in zip(*results, strict=True):
+        torch.testing.assert_close(together, separate, rtol=1e-11, atol=1e-12)
+
+
+@with_each_mean
+@pytest.mark.parametrize("name", ["bgplvm", "mrd", "dp_gp_lvm"])
 def test_test_log_likelihood_is_the_difference_of_the_lower_bounds(
     data: tuple[np.ndarray, np.ndarray],
     test_latents: tuple[torch.Tensor, torch.Tensor],

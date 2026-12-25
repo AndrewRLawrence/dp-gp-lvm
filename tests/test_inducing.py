@@ -387,7 +387,7 @@ class TestFit:
         before = model.u_mean.clone()
         frozen: list[bool] = []
         fit(model, 10, inducing="after-adam", callback=lambda *_: frozen.append(torch.equal(model.u_mean, before)))
-        # The first L-BFGS step is step 2. Its evaluation sets q(U) before the callback.
+        # The first L-BFGS step is step 2. From this step, ``fit`` sets q(U) to its optimum before each callback.
         assert frozen[:3] == [True, True, False]
         assert not torch.equal(model.u_mean, before)
         assert not model.u_mean.requires_grad

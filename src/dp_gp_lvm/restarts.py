@@ -87,7 +87,8 @@ def fit_restarts[M: Trainable](
     ----------
     build : callable
         A function that takes a seed and returns a new model, for example
-        ``lambda seed: DPGPLVM(y, 10, 25, 8, seed=seed)``.
+        ``lambda seed: DPGPLVM(y, 10, 25, 8, seed=seed)``. If the model has a :class:`~dp_gp_lvm.GPPrior`, the function
+        must also make a new prior.
     seeds : iterable of int
         The seeds, one for each restart. The seeds must be different.
     iterations : int

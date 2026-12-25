@@ -101,8 +101,9 @@ class TestKernelAndDistributions:
         close(kl, arrays["out.kl_standard_prior"])
 
     def test_nearest_neighbour(self, arrays: dict[str, np.ndarray]) -> None:
-        indices = nearest_observed_neighbour(arrays["in.nn_train"], arrays["in.nn_test"])
-        np.testing.assert_array_equal(indices, arrays["out.nearest_neighbour"])
+        train, test = arrays["in.nn_train"], arrays["in.nn_test"]
+        indices = nearest_observed_neighbour(train, test, np.ones((train.shape[1], 1)))
+        np.testing.assert_array_equal(indices[:, 0], arrays["out.nearest_neighbour"])
 
     def test_pca_spans_the_legacy_subspace(self, arrays: dict[str, np.ndarray]) -> None:
         legacy = arrays["out.pca"]

@@ -23,6 +23,7 @@ from torch.nn import functional
 from dp_gp_lvm._numerics import LOG_2PI, add_identity, inverse_lower, jittered_cholesky, solve_lower, transpose
 from dp_gp_lvm._numerics import trace as batch_trace
 from dp_gp_lvm.kernels import ARDRBFKernel
+from dp_gp_lvm.kernels._rbf import PSI_2_ELEMENTS
 from dp_gp_lvm.means import MeanFunction, PsiMeanFunction, check_mean_function
 
 
@@ -45,8 +46,10 @@ class KernelWithMean:
         self, inducing_input: torch.Tensor, latent_mean: torch.Tensor, latent_variance: torch.Tensor
     ) -> torch.Tensor:
         """Return the sum of the expected prior variances of the latent points, with the shape ``(B, 1)``."""
-        product = self.mean_function.expected_basis_product(latent_mean, latent_variance)
-        basis_variance = self.mean_function.weight_variances @ torch.diagonal(product).unsqueeze(-1)
+        basis = self.mean_function.expected_basis(latent_mean, latent_variance)
+        covariance = self.mean_function.basis_covariance(latent_mean, latent_variance)
+        expected_squares = (basis**2).sum(dim=0) + torch.diagonal(covariance)  # (K,)
+        basis_variance = self.mean_function.weight_variances @ expected_squares.unsqueeze(-1)
         return self.kernel.psi_0(inducing_input, latent_mean, latent_variance) + basis_variance
 
     def psi_1(
@@ -63,13 +66,10 @@ class KernelWithMean:
         """Return the covariances of all inducing features under q(X), summed over the data, ``(B, M + K, M + K)``."""
         latents = (latent_mean, latent_variance)
         scale = torch.sqrt(self.mean_function.weight_variances).unsqueeze(1)  # (B, 1, K)
-        basis = self.mean_function.expected_basis(*latents)
-        psi_1_basis = transpose(self.kernel.psi_1(inducing_input, *latents)) @ basis
-        cross = self.mean_function.expected_kernel_product(self.kernel, inducing_input, *latents) - psi_1_basis
-        product = self.mean_function.expected_basis_product(*latents) - basis.T @ basis
-        kernel_rows = torch.cat([self.kernel.psi_2_covariance(inducing_input, *latents), scale * cross], dim=-1)
-        weight_rows = torch.cat([transpose(scale * cross), transpose(scale) * product * scale], dim=-1)
-        return torch.cat([kernel_rows, weight_rows], dim=-2)
+        cross = scale * self.mean_function.kernel_covariance(self.kernel, inducing_input, *latents)
+        weights = transpose(scale) * self.mean_function.basis_covariance(*latents) * scale
+        kernel_rows = torch.cat([self.kernel.psi_2_covariance(inducing_input, *latents), cross], dim=-1)
+        return torch.cat([kernel_rows, torch.cat([transpose(cross), weights], dim=-1)], dim=-2)
 
 
 #: A kernel batch with psi statistics: an RBF kernel, or an RBF kernel with a mean function.
@@ -317,17 +317,21 @@ class View:
         - The mean is ``vᵀ m``.
         - The variance is ``mᵀ C m + ψ0* - tr[(I - S) (v vᵀ + C)] + β⁻¹``.
 
-        With ``weights``, the results are the moments of the mixture of the predictions with each kernel.
+        With ``weights``, the results are the moments of the mixture of the predictions with each kernel. On each
+        device, the function does some test points at a time, because each one has its own ``(B, M, M)`` matrices.
         """
         u_mean, u_covariance = self.posterior(statistics)
         reduction = add_identity(-u_covariance)
-        psi_1 = self._whitened_psi_1(mean, variance)
-        variances = []
-        for index in range(mean.shape[0]):
-            point = (self.inducing_input, mean[index : index + 1], variance[index : index + 1])
-            covariance = whiten(self.l_uu, self.kernel.psi_2_covariance(*point))
-            psi_2 = psi_1[:, :, index : index + 1] * psi_1[:, :, index : index + 1].transpose(1, 2) + covariance
-            trace_term = (reduction * psi_2).sum(dim=(1, 2)).unsqueeze(-1)
+
+        def predict_point(mean: torch.Tensor, variance: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+            """Return the moments ``(B, K)`` of one test point. The arguments have the shape ``(Q,)``."""
+            point = (mean.unsqueeze(0), variance.unsqueeze(0))
+            psi_1 = self._whitened_psi_1(*point)  # (B, M, 1)
+            covariance = whiten(self.l_uu, self.kernel.psi_2_covariance(self.inducing_input, *point))
+            trace_term = (reduction * (psi_1 * transpose(psi_1) + covariance)).sum(dim=(1, 2)).unsqueeze(-1)
             model_term = (u_mean * (covariance @ u_mean)).sum(dim=1)
-            variances.append(model_term + self.kernel.psi_0(*point) - trace_term + torch.reciprocal(self.beta))
-        return self._moments((transpose(psi_1) @ u_mean).transpose(0, 1), torch.stack(variances))
+            prior_term = self.kernel.psi_0(self.inducing_input, *point) - trace_term
+            return (transpose(psi_1) @ u_mean).squeeze(1), model_term + prior_term + torch.reciprocal(self.beta)
+
+        rows = max(1, PSI_2_ELEMENTS // self.l_uu.numel())
+        return self._moments(*torch.func.vmap(predict_point, chunk_size=rows)(mean, variance))

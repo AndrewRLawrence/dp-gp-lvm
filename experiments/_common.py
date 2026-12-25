@@ -268,10 +268,9 @@ def parser(description: str, defaults: Defaults, name: str) -> argparse.Argument
         choices=["optimal", "after-adam", "gradient"],
         default=None,
         help=(
-            "For SVI: 'gradient' lets the optimiser change q(U). 'after-adam' does the same in the Adam steps, and "
-            "sets q(U) to its optimum before each evaluation of the objective in the L-BFGS steps. 'optimal' sets "
-            "q(U) to its optimum from the first step. If not set: 'after-adam' for fixed samples and the optimiser "
-            "'adam-lbfgs', and 'gradient' in all other cases."
+            "For SVI: 'gradient' lets the optimiser change q(U). 'after-adam' does the same in the Adam steps, but the "
+            "L-BFGS steps minimise the objective at the optimum of q(U). With 'optimal', all steps do that. If not "
+            "set: 'after-adam' for fixed samples and the optimiser 'adam-lbfgs', and 'gradient' in all other cases."
         ),
     )
     p.add_argument("--output", type=Path, default=RESULTS_DIR / name, help="Directory for the results.")
@@ -606,7 +605,7 @@ class ResultStore:
             return False
         saved = json.loads(path.with_suffix(".json").read_text())
         different = [
-            f"{key} = {saved.get(key)!r}, not {value!r}"
+            f"{key} = {saved.get(key, 'unknown')!r}, not {value!r}"
             for key, value in json.loads(to_json(config)).items()
             if key not in OUTPUT_OPTIONS and saved.get(key) != value
         ]
@@ -684,11 +683,10 @@ def learn_structure(
     config = {**config, **vars(run)}
     for label, build in builders.items():
         result = f"{label}_{name}"
-        if store.skip(result, config):
-            continue
-        trained = train(build, run, label)
-        arrays = trained.arrays()
-        store.save(result, {**config, **trained.config()}, **data, **arrays)
+        if not store.skip(result, config):
+            trained = train(build, run, label)
+            store.save(result, {**config, **trained.config()}, **data, **trained.arrays())
+        arrays = store.load(result)
         weights = arrays["ard_weights"].reshape(-1, run.latent_dims)
         save_figure(store.directory / f"{result}_ard.pdf", partial(plot_ard_weights, weights))
         if "assignments" in arrays:

@@ -94,6 +94,7 @@ The documents, the docstrings, and the pull request descriptions follow
 - Use the simple present tense for descriptions. Use the imperative for instructions.
 - Use one word for one concept. For example, always write "observed dimension", not sometimes "output".
 - Do not use phrasal verbs when a simple verb is available. For example, write "remove", not "take out".
+- Use British spelling.
 - Write lists for sequences and for sets of items.
 - Write docstrings in the numpy style. Give the shape of each array argument, for example `(N, Q)`. An internal function
   needs only one to three lines, with the shapes in the text.

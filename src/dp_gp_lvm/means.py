@@ -24,8 +24,9 @@ from typing import Self, override
 
 import torch
 from torch import nn
+from torch.nn import functional
 
-from dp_gp_lvm._numerics import raw_parameters
+from dp_gp_lvm._numerics import raw_parameters, transpose
 from dp_gp_lvm.kernels import ARDRBFKernel, Kernel
 
 __all__ = ["ConstantMean", "LinearMean", "MeanFunction", "PsiMeanFunction"]
@@ -215,8 +216,8 @@ class PsiMeanFunction(MeanFunction):
         """
 
     @abstractmethod
-    def expected_basis_product(self, latent_mean: torch.Tensor, latent_variance: torch.Tensor) -> torch.Tensor:
-        """Return the expected products ``Σ_n E[h(x_n) h(x_n)ᵀ]`` of the basis functions, summed over the data.
+    def basis_covariance(self, latent_mean: torch.Tensor, latent_variance: torch.Tensor) -> torch.Tensor:
+        """Return the covariances ``Σ_n Cov[h(x_n)]`` of the basis functions under q(X), summed over the data.
 
         Parameters
         ----------
@@ -228,18 +229,18 @@ class PsiMeanFunction(MeanFunction):
         Returns
         -------
         torch.Tensor
-            The expectations, with the shape ``(K, K)``.
+            The covariances, with the shape ``(K, K)``.
         """
 
     @abstractmethod
-    def expected_kernel_product(
+    def kernel_covariance(
         self,
         kernel: ARDRBFKernel,
         inducing_input: torch.Tensor,
         latent_mean: torch.Tensor,
         latent_variance: torch.Tensor,
     ) -> torch.Tensor:
-        """Return the expected products ``Σ_n E[k(X_u, x_n) h(x_n)ᵀ]`` with the kernel, summed over the data.
+        """Return the covariances ``Σ_n Cov[k(X_u, x_n), h(x_n)]`` with the kernel under q(X), summed over the data.
 
         Parameters
         ----------
@@ -255,7 +256,7 @@ class PsiMeanFunction(MeanFunction):
         Returns
         -------
         torch.Tensor
-            The expectations, with the shape ``(B, M, K)``.
+            The covariances, with the shape ``(B, M, K)``.
         """
 
 
@@ -296,21 +297,22 @@ class ConstantMean(PsiMeanFunction):
         return self.basis(latent_mean)
 
     @override
-    def expected_basis_product(self, latent_mean: torch.Tensor, latent_variance: torch.Tensor) -> torch.Tensor:
-        """Return the number of latent points: the sum of ``E[h(x_n) h(x_n)ᵀ]`` over the data."""
-        basis = self.expected_basis(latent_mean, latent_variance)
-        return basis.T @ basis
+    def basis_covariance(self, latent_mean: torch.Tensor, latent_variance: torch.Tensor) -> torch.Tensor:
+        """Return zero: the basis function does not depend on the latent point."""
+        del latent_variance
+        return latent_mean.new_zeros(1, 1)
 
     @override
-    def expected_kernel_product(
+    def kernel_covariance(
         self,
         kernel: ARDRBFKernel,
         inducing_input: torch.Tensor,
         latent_mean: torch.Tensor,
         latent_variance: torch.Tensor,
     ) -> torch.Tensor:
-        """Return ``Σ_n E[k(X_u, x_n)]``: the sum of the Psi-1 statistic over the data."""
-        return kernel.psi_1(inducing_input, latent_mean, latent_variance).sum(dim=1).unsqueeze(-1)
+        """Return zeros: the basis function does not depend on the latent point."""
+        del latent_variance
+        return latent_mean.new_zeros(kernel.batch_size, inducing_input.shape[0], 1)
 
 
 @dataclass(frozen=True, eq=False)
@@ -355,23 +357,31 @@ class LinearMean(PsiMeanFunction):
         return self.basis(latent_mean)
 
     @override
-    def expected_basis_product(self, latent_mean: torch.Tensor, latent_variance: torch.Tensor) -> torch.Tensor:
-        """Return ``Σ_n E[h(x_n) h(x_n)ᵀ]``, with ``E[x_n x_nᵀ] = μ_n μ_nᵀ + diag(s_n)``."""
-        basis = self.expected_basis(latent_mean, latent_variance)
-        variance = latent_variance.sum(dim=0)
-        return basis.T @ basis + torch.diag(torch.cat([torch.zeros_like(variance[:1]), variance]))
+    def basis_covariance(self, latent_mean: torch.Tensor, latent_variance: torch.Tensor) -> torch.Tensor:
+        """Return ``Σ_n Cov[(1, x_n)]``: a diagonal matrix with a zero and the sums of the variances."""
+        del latent_mean
+        return torch.diag(functional.pad(latent_variance.sum(dim=0), (1, 0)))
 
     @override
-    def expected_kernel_product(
+    def kernel_covariance(
         self,
         kernel: ARDRBFKernel,
         inducing_input: torch.Tensor,
         latent_mean: torch.Tensor,
         latent_variance: torch.Tensor,
     ) -> torch.Tensor:
-        """Return ``Σ_n E[k(X_u, x_n) h(x_n)ᵀ]``."""
-        offset = kernel.psi_1(inducing_input, latent_mean, latent_variance).sum(dim=1).unsqueeze(-1)
-        return torch.cat([offset, kernel.psi_1_times_input(inducing_input, latent_mean, latent_variance)], dim=-1)
+        """Return ``Σ_n Cov[k(X_u, x_n), (1, x_n)]``.
+
+        The kernel times the Gaussian q(x_n) is an unnormalised Gaussian. Its integral is the Psi-1 statistic. Its
+        mean is ``μ + u (z - μ) / (1 + u)`` for the inducing input ``z``, with ``u = γ s``. Thus, the covariance is the
+        Psi-1 statistic times the second term.
+        """
+        centre = inducing_input.detach().mean(dim=0)
+        psi_1 = transpose(kernel.psi_1(inducing_input, latent_mean, latent_variance))
+        u = kernel.ard_weights.unsqueeze(1) * latent_variance  # (B, N, Q)
+        ratio = u / (1.0 + u)
+        slopes = (psi_1 @ ratio) * (inducing_input - centre) - psi_1 @ (ratio * (latent_mean - centre))
+        return functional.pad(slopes, (1, 0))
 
 
 def total_ard_weights(kernel: Kernel, mean_function: MeanFunction | None) -> torch.Tensor:

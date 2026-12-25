@@ -229,9 +229,10 @@ def test_version_of_a_prerelease_tag(release: ModuleType, tmp_path: Path) -> Non
             {"heading": "## [1.2.0] - Unreleased", "citation_date": None},
             "no release date for 1.2.0",
         ),
+        ("refs/heads/main", {"citation_version": "1.1.0"}, "CITATION.cff has the version 1.1.0"),
     ],
 )
-def test_version_command_rejects_a_bad_tag(
+def test_version_command_rejects_a_bad_tag_or_bad_metadata(
     release: ModuleType,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],

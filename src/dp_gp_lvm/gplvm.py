@@ -67,7 +67,6 @@ class BayesianGPLVM(SingleViewModel):
         The device of the parameters.
     """
 
-    #: The initial variance of each entry of q(X).
     initial_latent_variance = 0.5
 
     def __init__(
@@ -213,6 +212,11 @@ class MRD(CollapsedModel):
         """The ARD weights of each view, each with the shape ``(1, Q)``. They include those of the mean function."""
         return [total_ard_weights(k, m) for k, m in zip(self.kernels, self.mean_functions, strict=True)]
 
+    @override
+    def _dimension_weights(self) -> torch.Tensor:
+        pairs = zip(self.ard_weights, self.view_dims, strict=True)
+        return torch.cat([weights.expand(size, -1) for weights, size in pairs])
+
     @property
     def signal_variance(self) -> list[torch.Tensor]:
         """The signal variance of each view, each with the shape ``(1, 1)``."""
@@ -271,7 +275,8 @@ class MRD(CollapsedModel):
         those of :meth:`BayesianGPLVM.new_data_bound <dp_gp_lvm.BayesianGPLVM.new_data_bound>`.
         """
         data, _ = self._test_data(views_test, partial=False)
-        return self._new_data_bound(data, self._joint_latents(test_mean, test_variance, test_inputs, test_sequence_ids))
+        latents = self._joint_latents(test_mean, test_variance, len(data), test_inputs, test_sequence_ids)
+        return self._new_data_bound(data, latents)
 
     def missing_data_bound(
         self,
@@ -287,10 +292,9 @@ class MRD(CollapsedModel):
         See :meth:`predict_missing_data` for ``views_observed``. The other parameters are those of
         :meth:`BayesianGPLVM.missing_data_bound <dp_gp_lvm.BayesianGPLVM.missing_data_bound>`.
         """
-        return self._missing_data_bound(
-            *self._test_data(views_observed, partial=True),
-            self._joint_latents(test_mean, test_variance, test_inputs, test_sequence_ids),
-        )
+        data, predicted = self._test_data(views_observed, partial=True)
+        latents = self._joint_latents(test_mean, test_variance, len(data), test_inputs, test_sequence_ids)
+        return self._missing_data_bound(data, predicted, latents)
 
     def _missing_data_bound(
         self, data: torch.Tensor, predicted: list[slice], latents: JointLatents

@@ -73,6 +73,7 @@ MODULES: dict[ModuleType, list[str]] = {
         "SVIDPGPLVM",
         "SVIModel",
         "SingleViewSVIModel",
+        "View",
         "DEFAULT_SAMPLES",
         "EVALUATION_SAMPLES",
         "MIN_FIXED_SAMPLES",

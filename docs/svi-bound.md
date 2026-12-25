@@ -29,7 +29,7 @@ The collapsed bound of the paper (eq. 18) has a closed form only with these two 
 - The likelihood is Gaussian. Only then does the optimal `q(U)` have a closed form.
 
 The SVI bound removes the two conditions. It keeps `q(U)` as parameters, and it estimates the expectation over
-`q(X)` with samples. The cost is a looser bound and a stochastic objective.
+`q(X)` with samples. The cost is a looser bound and an objective that depends on samples.
 
 | | Collapsed bound | SVI bound |
 |---|---|---|
@@ -166,9 +166,10 @@ p(X | t) = Π_q N(x_q | 0, K_t).
 
 The GP has a zero mean by default. [Mean functions](mean-functions.md#the-time-prior) describes the prior with a trend.
 
-All latent dimensions share one kernel on `t`. Its signal variance has the fixed value 1. A different value gives the
-same functions, because the ARD weights of the kernel on the latent space can scale each latent dimension. The
-hyperparameters of this kernel and of the time mean have no hyperprior.
+All latent dimensions share one kernel on `t`. By default, its signal variance has the fixed value 1. A different value
+gives the same functions, because the ARD weights of the kernel on the latent space can scale each latent dimension. For
+a sum or a product of kernels, the model learns the signal variance of each part. The hyperparameters of the kernel on
+`t` and of the time mean have no hyperprior.
 
 The variational distribution has a full covariance for each latent dimension, but only `2 N Q` free parameters
 (Opper and Archambeau, 2009). Each latent point has one pseudo-observation `x̃_nq` with the noise variance `r_nq`, and
@@ -245,7 +246,7 @@ optimum. Thus, the Adam steps change only the test points, and then the L-BFGS s
 need more than the default 1000 steps to converge.
 
 A test point in a training sequence starts at the GP prediction from the training points. For a new sequence, the first
-pseudo-observations are the latent means of the nearest training rows.
+pseudo-observations are the latent means of the nearest training rows. Each latent dimension has its own nearest rows.
 
 `test_log_likelihood` is the new lower bound minus the lower bound of the training data. If the training did not
 converge, a part of this difference can come from a better `q(X)` of the training points.
@@ -264,7 +265,7 @@ position. Other samples are far from these positions. Thus:
 - The training history of a model with fixed samples is too good. Its lower bound can be above the collapsed bound of
   the same parameters.
 - `evaluate()` gives the objective with 64 other samples for each latent point, and always with the same samples.
-  Use it to report a model or to compare models. `fit_restarts` uses it to select a restart.
+  Use it to report a model or to compare its restarts. `fit_restarts` uses it to select a restart.
 
 This table gives the size of the effect after 600 steps of `"adam-lbfgs"`: the lower bound with the fixed samples
 minus the lower bound with 256 other samples, in nats for each observed value. Each range is from 6 tests:
@@ -350,15 +351,16 @@ it to compare different hyperparameters for one observed dimension.
 
 `fit` has three ways to train `q(U)`, with the option `inducing`:
 
-- `"after-adam"`: the Adam steps change `q(U)` as they change each other parameter. Then `fit` sets `q(U)` to its
-  optimum before each evaluation of the objective in the L-BFGS steps, and one more time at the end. L-BFGS changes
-  only the other parameters. This is the default if the conditions below are true.
+- `"after-adam"`: the Adam steps change `q(U)` as they change each other parameter. The L-BFGS steps minimise the
+  objective at the optimum of `q(U)`, so they change only the other parameters. At the end, `fit` sets `q(U)` to its
+  optimum. This is the default if the conditions below are true.
 - `"gradient"`: the optimiser changes `q(U)` as it changes each other parameter. This is the default in all other
   cases.
-- `"optimal"`: `fit` sets `q(U)` to its optimum before each evaluation, from the first step.
+- `"optimal"`: all steps minimise the objective at the optimum of `q(U)`.
 
-The gradient of the other parameters is correct without a derivative through the optimum: at the optimum, the
-derivative of the bound with respect to `q(U)` is zero, so the chain rule adds nothing (the envelope theorem).
+If the likelihood is not Gaussian, each evaluation sets `q(U)` to its optimum with Newton steps. The gradient of the other
+parameters needs no derivative through these steps: at the optimum, the derivative of the bound with respect to `q(U)`
+is zero (the envelope theorem).
 
 The objective has many local optima, and the first steps of a run select one of them. Thus, `"after-adam"` and
 `"optimal"` give different results:
@@ -401,8 +403,8 @@ difference of two lower bounds. The two bounds use the same samples for the trai
 samples is not in the difference. All samples have fixed seeds: a second call gives the same result, and a call
 does not change the random generators of the model.
 
-The models then predict the missing values from samples of `q(X*)`: each sample gives a Gaussian `q(f*)`, the
-likelihood gives the moments of `y*`, and the result is the mean and the variance of the mixture over the samples.
+The models then predict the missing values from samples of `q(X*)`. For each sample, `q(f*)` is Gaussian, and the
+likelihood gives the moments of `y*`. The result is the mean and the variance of the mixture over the samples.
 
 ## References
 

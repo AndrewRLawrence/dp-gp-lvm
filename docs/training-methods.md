@@ -20,7 +20,7 @@ a lower objective, and the tests that measured these methods.
 ## Which method to use
 
 Train more than one seed and compare the objectives. `fit_restarts` does this, and `Estimator` also does `refine` for a
-`DPGPLVM`. In the tests of this document, these methods were better than plain restarts with the same CPU time:
+`DPGPLVM`. Its argument `fit_options` takes the other options of `fit_restarts`, for example `{"warm_up": 400}`. In the tests of this document, these methods were better than plain restarts with the same CPU time:
 
 | Model | Method | Result on new data |
 |---|---|---|
@@ -122,12 +122,12 @@ A study compared training methods with plain restarts (`fit_restarts`) at equal 
   All work of a method counts, also the selection of a model and moves that the method does not keep.
 - The baselines are plain restarts with a fixed number of steps. The comparison uses the better baseline of each
   problem.
-- The methods were selected on development problems. Then a rule was written, and the selected methods ran on new
-  problems with new seeds: 12 synthetic Gaussian data sets with 2 to 4 groups, 4 synthetic data sets of counts (SVI
-  only), and 2 real data sets (colposcopy images and a CMU walk).
-  The test of the moves for the `SVIDPGPLVM` came later and had 15 different data sets.
-- A method passes if its mean difference to the better baseline is below zero with a 95% bootstrap interval that does
-  not include zero, and if it is better on at least two thirds of the problems. The difference is in nats for each
+- We selected the methods on development problems, and then we wrote the rule. The selected methods ran on new problems
+  with new seeds: 12 synthetic Gaussian data sets with 2 to 4 groups, 4 synthetic data sets of counts (SVI only), and 2
+  real data sets (colposcopy images and a CMU walk). The test of the moves for the `SVIDPGPLVM` came later and had 15
+  different data sets.
+- A method passes if two conditions are true. The 95% bootstrap interval of its mean difference to the better baseline
+  is below zero, and the method is better on at least two thirds of the problems. The difference is in nats for each
   observed value.
 
 ## Restarts and moves for the `DPGPLVM`
@@ -154,9 +154,9 @@ The baselines were plain restarts with 600 steps and with 1500 steps. The two me
   Hughes and Sudderth (2013) for DP mixture models.
 - The moves give the gain. The test does not show clearly that `cluster_start` adds something: the interval of its
   difference includes zero. Its largest gains were on data sets with four groups, and one of these became worse.
-- The groups are also better. The adjusted Rand index of the selected model on the synthetic data sets is 0.99 and
-  0.98 for the two methods with moves, 0.86 for plain restarts with 600 steps, and 0.79 for plain restarts with 1500
-  steps. No result of a method with moves had one group (0 of 112). 4 of 112 results of plain restarts had one group.
+- The groups are also better. The adjusted Rand index of the selected model on the synthetic data sets is 0.99 and 0.98
+  for the two methods with moves. It is 0.86 for plain restarts with 600 steps and 0.79 for 1500 steps. No result of a
+  method with moves had one group (0 of 112). 4 of 112 results of plain restarts had one group.
 - With half of the time, the result is the same: -76 (11 of 14 data sets) and -65 (12 of 14) for the two methods with
   moves.
 - The two real data sets do not agree. On the colposcopy images, the two methods with moves are 49 and 104 lower than
@@ -164,19 +164,13 @@ The baselines were plain restarts with 600 steps and with 1500 steps. The two me
   about real data.
 - No number of steps is the best for plain restarts. With the time of 6 default runs, 1500 steps are better in the
   mean. With the time of 3 default runs, 600 steps are better on 11 of 14 data sets.
-- The accepted trials of the moves in the primary method: rotate 38%, reset 27%, reassign 12%, merge 5%, split 1%.
 
 The limits of the test: each model had 5 latent dimensions, 25 inducing points, and 8 DP components. The synthetic data
 sets came from one generator, with 80 to 113 rows and 22 to 38 observed dimensions.
 
-A second test had 40 new synthetic data sets with two groups (60 rows and 16 observed dimensions), each with a zero
-mean and with a linear mean in the mapping, and a model with 4 DP components
-([results](mean-functions.md#restarts-and-moves-for-the-dp-groups)). The restarts had 1500 steps, and the baselines
-were plain restarts with 1500 steps and with 3000 steps. Restarts of two kinds, then moves, passed the same rule with
-each mean: 52 lower than the better baseline with a linear mean (35 of 40 data sets), and 70 lower with a zero mean
-(29 of 40). There, `cluster_start` gave a gain in the mean: 25 lower than the same method without it with a linear mean
-(32 of 40 data sets), and 49 lower with a zero mean (23 of 40). With a linear mean, the adjusted Rand index increased
-from 0.21 for plain restarts with 1500 steps to 0.67.
+A second test had 40 new, smaller data sets with two groups, each with a zero mean and with a linear mean in the
+mapping. The primary method passed the same rule with each mean, and there `cluster_start` gave a gain in the mean
+([results](mean-functions.md#restarts-and-moves-for-the-dp-groups)).
 
 ## The optimum of q(U)
 
@@ -191,7 +185,7 @@ kernel and a larger model, `"after-adam"` was not better. Thus, the test did not
 
 **The second test** decided the default. It had 80 new data sets: 72 synthetic data sets (80 to 120 rows, 2 to 4
 groups) and 8 real data sets, with 5 kernel families, 3 types of data, missing values, two model sizes, and the three
-SVI models. The data sets and the rule were written before the test. The value of a method is the expected lowest
+SVI models. We made the data sets and wrote the rule before the test. The value of a method is the expected lowest
 `evaluate()` value of a sequence of restarts, from 2525 single restarts. On 6 data sets, all methods found the same
 optimum. The results are for the other 74:
 
@@ -225,7 +219,6 @@ The ratio is the CPU time of one run with `"after-adam"` divided by that of `"gr
 - The two options gave better groups on the 50 synthetic data sets of the `SVIDPGPLVM`. The adjusted Rand index is
   0.40 with `"gradient"`, 0.48 with `"after-adam"`, and 0.55 with `"optimal"`. Thus, try the two options if the groups
   are the result that you need.
-- The times are those of the code before it used the closed form of the objective. An L-BFGS step is now faster.
 
 The limits of the test: a family has 4 to 10 data sets with a result, so "not worse" is not a proof of "equal". The
 synthetic data sets came from one generator. The Student-t, Laplace, beta, and mixed likelihoods had no part in the
@@ -235,7 +228,7 @@ test. In a small check of these, one run with `"after-adam"` was lower than with
 
 A later test used the same rules for `refine` on the `SVIDPGPLVM`. The method of the test was, for each restart:
 `fit(model, 1500, inducing="after-adam")`, then `refine(model, 1500)` with the default moves. The result is the model
-with the lowest `evaluate()` value. The method, its settings, and the rule were written before the test. The baselines
+with the lowest `evaluate()` value. We fixed the method, its settings, and the rule before the test. The baselines
 were plain restarts with `"after-adam"` and 1500 steps, and with gradient steps for q(U) and 1500 or 4500 steps. The
 data sets were new: 12 synthetic Gaussian data sets with 2, 3, or 4 groups, and 3 real data sets (the Hinselmann
 images of the colposcopy data, a walk of CMU subject 35, and 101 skin images of 8 x 8 pixels). Each method ran 3
@@ -258,16 +251,14 @@ times on each data set, with new seeds.
   142, and 5). Thus, on these real data sets, the moves gave a good result earlier, but not a better result with the
   full time.
 - The groups are also better. The adjusted Rand index of the selected model on the synthetic data sets is 0.88 for
-  the method, 0.82 for plain restarts with `"after-adam"`, and 0.69 and 0.65 for gradient steps with 1500 and 4500
+  the method and 0.82 for plain restarts with `"after-adam"`. It is 0.69 and 0.65 for gradient steps with 1500 and 4500
   steps. The method found the true groups exactly in 23 of 36 results, and plain restarts with `"after-adam"` in 13
   of 36. No result had one group (0 of 45 for each method).
 - The moves do not fit the samples of `evaluate()`. A second estimate with different samples, which no method uses
   for a selection, gives the same result: -0.0209 for each observed value, and lower on 13 of 15 data sets.
 - The method did 4.1 restarts in the mean, and plain restarts with `"after-adam"` did 8.1. The moves used 48% of the
   time of the method.
-- The accepted trials of the moves: reassign 97% (of only 34 trials), train 80%, rotate 57%, reset 46%, merge 22%,
-  split 16%. The mean gain of an accepted trial was 123 for split, 109 for reassign, 51 for merge, 43 for reset, 22
-  for rotate, and 17 for train.
+- The largest mean gains of an accepted trial came from `split` (123) and `reassign` (109).
 - For this model, the moves are for each restart, not only for the best one. On the 5 development data sets, a pool
   of 6 restarts with moves gave the expected result of different plans at equal time. Moves on the best restart only
   were 64 higher than plain restarts in the mean, and moves after each restart were 45 lower. The gain of the moves
@@ -278,13 +269,8 @@ The limits of the test:
 - The model had the RBF kernel, the Gaussian likelihood, 5 latent dimensions, 25 inducing points, 8 DP components,
   and 8 fixed samples. The synthetic data sets came from one generator, with 85 to 120 rows and 14 to 35 observed
   dimensions.
-- The time unit was the CPU time of one default run, measured while 12 processes ran on the machine. In most of the
-  test, 6 processes ran, and a default run then used about two thirds of the unit. Thus, the time of each method was
-  that of about 9 default runs for 34 of the 45 pairs of a data set and a repetition, and less for the others (about
-  6 default runs with 12 processes). Each method had the same CPU time. The 4 methods ran with the same number of
-  processes for 39 of the 45 pairs.
-- One run had 13 processes on 12 fast cores. Without its data set, the result is the same: -0.0208, and lower on
-  12 of 14 data sets.
+- Each method had the same CPU time, that of 6 to 9 default runs. The number of processes on the computer was not
+  constant.
 
 ## References
 

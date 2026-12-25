@@ -177,44 +177,9 @@ class ARDRBFKernel(ElementaryKernel):
             product = torch.cat([constant, weight * mean, -0.5 * weight], dim=-1) @ product_features  # (B, N, P)
             constant = (0.5 * torch.log1p(u**2 / (1.0 + 2.0 * u)) + ratio * mean**2).sum(dim=-1, keepdim=True)
             delta = torch.cat([constant, -ratio * mean, ratio, -0.5 * ratio * u], dim=-1) @ delta_features
-            if delta.detach().max() > limit:  # E[k(z, x) k(z', x)] is then less than σ⁴ e^-δ, which is negligible.
-                delta = delta.clamp_max(limit)
+            with torch.no_grad():  # Above the limit, E[k(z, x) k(z', x)] is less than σ⁴ e^-δ, which is negligible.
+                delta.clamp_max_(limit)
             total = total + (torch.exp(product) * torch.expm1(delta)).sum(dim=1)
         pair_of = torch.empty((num_inducing, num_inducing), dtype=torch.long, device=inducing_input.device)
         pair_of[first, second] = pair_of[second, first] = torch.arange(len(first), device=inducing_input.device)
         return total[:, pair_of]
-
-    def psi_1_times_input(
-        self, inducing_input: torch.Tensor, latent_mean: torch.Tensor, latent_variance: torch.Tensor
-    ) -> torch.Tensor:
-        r"""Return the expected product of the cross-covariance and the latent input, summed over the data.
-
-        The collapsed lower bound with a linear mean function needs this statistic.
-
-        Parameters
-        ----------
-        inducing_input : torch.Tensor
-            The inducing inputs, with the shape ``(M, Q)``.
-        latent_mean : torch.Tensor
-            The means of q(X), with the shape ``(N, Q)``.
-        latent_variance : torch.Tensor
-            The diagonal variances of q(X), with the shape ``(N, Q)``.
-
-        Returns
-        -------
-        torch.Tensor
-            The statistic ``Σ_n E[k(X_u, x_n) x_nᵀ]``, with the shape ``(B, M, Q)``.
-
-        Notes
-        -----
-        The kernel times the Gaussian q(x_n) is an unnormalised Gaussian. Its integral is the Psi-1 statistic, and its
-        mean is a weighted average of the mean :math:`\mu_{nq}` and the inducing input :math:`z_{mq}`:
-
-        .. math::
-
-            E[k(z_m, x_n) x_{nq}] = \Psi_{1,nm} \, \frac{\mu_{nq} + \gamma_q s_{nq} z_{mq}}{1 + \gamma_q s_{nq}}
-        """
-        psi_1_bmn = transpose(self.psi_1(inducing_input, latent_mean, latent_variance))
-        gamma_s = self.ard_weights.unsqueeze(1) * latent_variance  # (B, N, Q)
-        denominator = gamma_s + 1.0
-        return psi_1_bmn @ (latent_mean / denominator) + (psi_1_bmn @ (gamma_s / denominator)) * inducing_input

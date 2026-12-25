@@ -106,9 +106,15 @@ def test_experiment_runs(case: str, restarts: int, tmp_path: Path, capsys: pytes
     for path in results:
         check_restarts(path, list(range(legacy_seed, legacy_seed + restarts)))
     assert ("keeps seed" in capsys.readouterr().out) == (restarts > 1)
-    # A second run finds the results and skips the training.
+    # A second run finds the results and skips the training. It makes the figures again.
+    figures = {path.name for path in tmp_path.glob("*.pdf")}
+    for name in figures:
+        (tmp_path / name).unlink()
     assert main(command) == 0
-    assert "Skip" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "Skip" in output
+    assert "keeps seed" not in output
+    assert {path.name for path in tmp_path.glob("*.pdf")} == figures
 
 
 SVI = ["--inference", "svi", "--samples", "4"]
@@ -419,6 +425,10 @@ def test_a_saved_result_with_other_options_stops_the_run(tmp_path: Path, capsys:
     with pytest.raises(SystemExit, match=r"other options: iterations = 2, not 3\. Use --force"):
         colposcopy.main([*command, "--iterations", "3"])
     assert colposcopy.main([*command, "--iterations", "3", "--force"]) == 0
+    data = ["--variant", "two-func", "--output", str(tmp_path / "synthetic")]
+    assert synthetic.main([*TINY, *data, "--num-samples", "20"]) == 0
+    with pytest.raises(SystemExit, match="other options: num_samples = 20, not 25"):
+        synthetic.main([*TINY, *data, "--num-samples", "25"])
     capsys.readouterr()
     # The options of the output do not change the result.
     assert colposcopy.main([*command, "--iterations", "3", "--log-every", "7"]) == 0

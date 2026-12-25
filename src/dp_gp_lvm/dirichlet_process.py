@@ -77,7 +77,7 @@ class DirichletProcess(nn.Module):
             msg = "The number of samples and the truncation level must be positive."
             raise ValueError(msg)
         if mask_size <= 0 or num_samples % mask_size != 0:
-            msg = f"The mask size ({mask_size}) must be a positive divisor of the number of samples ({num_samples})."
+            msg = f"The mask size ({mask_size}) must be a positive divisor of the number of items ({num_samples})."
             raise ValueError(msg)
         rng = np.random.default_rng() if rng is None else rng
         self.num_samples = num_samples

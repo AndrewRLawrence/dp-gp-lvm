@@ -10,7 +10,7 @@ The rows are independent points. With ``--dynamic``, they are short sequences, a
 prior on the latent space. The Bayesian GP-LVM has one kernel for all observed dimensions. MRD has one kernel for each
 view, so it needs the groups: ``mrd_true`` has the true groups, and ``mrd_random`` has random groups of the same size.
 The DP-GP-LVM must find the groups. Each model then predicts missing values of new rows: one half of the observed
-dimensions, and one complete group in the middle of each sequence.
+dimensions and, with ``--dynamic``, one complete group in the middle of each sequence.
 
 Run ``uv run python -m experiments.hidden_groups --help`` for the options. Examples::
 
@@ -41,8 +41,9 @@ LENGTH, FRAME_STEP = 10, 6
 #: The part of each walk for the training data. The test data comes from the other part.
 TRAIN_PART = 0.7
 
-#: The smallest standard deviation of a joint angle, in degrees. The angles of the root (0 to 5) have no part.
-MIN_STD, NUM_ROOT_ANGLES = 2.0, 6
+#: The smallest standard deviation of a joint angle, in degrees. The first columns, the position and the angles of the
+#: root, have no part.
+MIN_STD, NUM_ROOT_COLUMNS = 2.0, 6
 
 
 def rbf(x: np.ndarray, weights: np.ndarray) -> np.ndarray:
@@ -71,7 +72,7 @@ def walkers(rng: np.random.Generator, sequences: np.ndarray, times: np.ndarray) 
     num_groups, num_dims = 3, 12
     walks = [[cmu_subject7(walk) for walk in part] for part in rng.permutation(np.arange(1, 13)).reshape(num_groups, 4)]
     moves = np.all([np.vstack(part).std(axis=0) > MIN_STD for part in walks], axis=0)
-    moves[:NUM_ROOT_ANGLES] = False
+    moves[:NUM_ROOT_COLUMNS] = False
     length = int(times.max()) + 1
     groups = []
     for part in walks:

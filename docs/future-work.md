@@ -11,6 +11,7 @@ state of the package, the idea, and the questions to answer first.
 - [A different kernel for each group](#a-different-kernel-for-each-group)
 - [Better optima for the DP groups](#better-optima-for-the-dp-groups)
 - [Mean functions](#mean-functions)
+- [The fit of a new sequence](#the-fit-of-a-new-sequence)
 - [Long sequences](#long-sequences)
 - [References](#references)
 
@@ -94,7 +95,7 @@ tests. The tests and the development data sets in the list below are those of th
   - Real data. With the full time, the moves gave no gain on the 3 real data sets of the test. A test with more real
     data sets can show where the moves help.
   - The division of the time. The method uses about half of its time for the moves, and it uses them after each
-    restart. A rule that stops the moves early if the first trials of a restart keep nothing was not tested.
+    restart. No test measured a rule that stops the moves early if the first trials of a restart keep nothing.
   - Mini-batches and new samples in each step. The moves need a deterministic objective, so they need fixed samples.
 - **The number of steps of each restart.** No number of steps was the best for plain restarts. The CMU walk needs
   long restarts: there, plain restarts with 1500 steps were 110 lower than plain restarts with 600 steps, and the
@@ -136,18 +137,30 @@ The package has constant and linear mean functions, for the time prior and for t
 [mean-functions.md](mean-functions.md) describes them. These topics are open:
 
 - **Other basis functions.** A new subclass of `MeanFunction` works with `GPPrior` and the SVI models. A polynomial mean
-  function goes away from the data quickly after the last point, so it needs a reason from the data.
+  function diverges from the data quickly after the last point, so it needs a reason from the data.
 - **The parts of a seasonal decomposition.** The prior of a latent dimension can be the sum of a trend, a season, and a
-  remainder. The posterior mean of each part has a closed form: the covariance matrix of the part times `μ̄`. The
-  package has no method that returns the parts. The parts add up in the latent space. They do not add up in the data
-  space, because the mapping is not linear.
+  remainder. The posterior mean of each part has a closed form: the covariance matrix of the part times the weights `w`
+  of [the GP prior](svi-bound.md#the-gp-prior-on-the-latent-space). The package has no method that returns the parts. The
+  sum of the parts is the latent path. This is not true in the data space, because the mapping is not linear.
 - **The DP groups with a linear mean in the mapping.** Restarts and `refine` find the true groups much more frequently
   than plain restarts, but less frequently than with a zero mean: the adjusted Rand index was 0.67 against 0.83
   ([results](mean-functions.md#restarts-and-moves-for-the-dp-groups)). About one half of the results without the true
   groups are local optima. Smaller first values of the variances, or a start with a zero mean, are possible solutions
   for them. Most of the others have a lower objective than the best known model with the true groups. For these, a
   better optimiser is possibly not sufficient. A different prior of the variances of the slopes is an idea to test. But
-  the zero mean also has such results, so this prior is not the only possible cause.
+  the zero mean also has such results, so this prior is not the only possible cause. Two changes of `refine` were not
+  better on 20 development data sets: `"rotate"` and `"reset"` that also change the variances of the slopes, and
+  `"split"` without its second step, which moves each dimension to the better part.
+
+## The fit of a new sequence
+
+For a new sequence with many missing values, the fit of q(X\*) can stop in a local optimum. A small test used the five
+data sets of `experiments.hidden_groups --data synthetic --dynamic`, the MRD model with the true groups, and the test
+sequences without one half of the columns. The reference is a fit that starts at the solution for the complete data,
+which a user does not have. On three of the data sets, the lower bound was less than 3 below the reference. On the other
+two, it was 26 and 175 below the reference. There, the error of one of the four test sequences was 1.6 times that of the
+reference. More than one start is an idea to test. But a start from separate fits of the rows was not better, and a start
+at the mean of five training rows was worse.
 
 ## Long sequences
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from functools import partial
 from typing import Any
 
@@ -22,7 +23,9 @@ from dp_gp_lvm import (
     ARDMatern32Kernel,
     BayesianGPLVM,
     Estimator,
+    GaussianLikelihood,
     GPPrior,
+    MixedLikelihood,
     PoissonLikelihood,
     SVIBayesianGPLVM,
     fit_restarts,
@@ -140,18 +143,71 @@ def test_missing_training_data_and_other_likelihoods(data: np.ndarray, rng: np.r
     estimator = make(SVIBayesianGPLVM).fit(train)
     np.testing.assert_allclose(estimator.mean_, np.nanmean(train, axis=0))
     np.testing.assert_allclose(estimator.scale_, np.nanstd(train, axis=0))
+    # Counts keep their values. The real columns of mixed data do not.
     counts = rng.poisson(3.0, data.shape)
-    with pytest.raises(ValueError, match="PoissonLikelihood must have values from 0"):
-        make(SVIBayesianGPLVM, likelihood=PoissonLikelihood()).fit(counts)
-    estimator = make(SVIBayesianGPLVM, likelihood=PoissonLikelihood(), standardise=False).fit(counts)
-    assert np.all(estimator.scale_ == 1.0)
+    estimator = make(SVIBayesianGPLVM, likelihood=PoissonLikelihood()).fit(counts)
+    np.testing.assert_array_equal(estimator.scale_, np.ones(D))
     assert np.all(estimator.inverse_transform(estimator.embedding_) > 0.0)
+    mixed = np.hstack([counts[:, :2], data[:, 2:]])
+    likelihood = MixedLikelihood([GaussianLikelihood(), PoissonLikelihood()], [range(2, D), range(2)])
+    estimator = make(SVIBayesianGPLVM, likelihood=likelihood).fit(mixed)
+    np.testing.assert_array_equal(estimator.mean_[:2], np.zeros(2))
+    np.testing.assert_allclose(estimator.scale_, [1.0, 1.0, *data[:, 2:].std(axis=0)])
 
 
-@pytest.mark.parametrize("shape", [(20, 5), (20,)])
-def test_shape_of_the_data_must_agree_with_the_view_sizes(shape: tuple[int, ...]) -> None:
-    with pytest.raises(ValueError, match=r"must have the shape \(N, D\) with D = 6"):
-        make(MRD).fit(np.zeros(shape))
+def test_not_standardised_data(data: np.ndarray) -> None:
+    estimator = make(standardise=False).fit(data)
+    np.testing.assert_array_equal(estimator.mean_, np.zeros(D))
+    np.testing.assert_array_equal(estimator.model_.y_train.numpy(), data)
+
+
+def test_wrong_arguments(data: np.ndarray) -> None:
+    times = np.arange(N + 5.0)
+    for shape in ((N, D - 1), (N,)):
+        with pytest.raises(ValueError, match=r"must have the shape \(N, D\) with D = 6"):
+            make(MRD).fit(np.zeros(shape))
+    for estimator in (make(MRD, view_sizes=None), make(view_sizes=[2, 4])):
+        with pytest.raises(ValueError, match="MRD and SVIMRD need view_sizes"):
+            estimator.fit(data)
+    with pytest.raises(ValueError, match="sequence ids need the inputs"):
+        make().fit(data, sequence_ids=np.zeros(N + 5))
+    with pytest.raises(ValueError, match="but not both"):
+        make(latent_prior=GPPrior(times)).fit(data, inputs=times)
+    with pytest.raises(ValueError, match="finite values, or NaN"):
+        make(SVIBayesianGPLVM).fit(np.where(data == data[2, 1], np.inf, data))
+    # This error comes before the training.
+    with pytest.raises(TypeError, match="refine needs a DPGPLVM"):
+        make(refine_iterations=5, iterations=10**9).fit(data)
+
+
+def test_new_data_must_have_all_columns(data: np.ndarray) -> None:
+    """Without a check, numpy uses one column for all columns."""
+    estimator = make().fit(data[:N])
+    for method in (estimator.transform, estimator.impute, estimator.score):
+        with pytest.raises(ValueError, match=r"must have the shape \(N, D\) with D = 6"):
+            method(data[N:, :1])
+    with pytest.raises(ValueError, match=r"must have the shape \(N\*, Q\) with Q = 2"):
+        estimator.inverse_transform(estimator.embedding_[:, :1])
+
+
+def test_fit_that_fails_removes_the_old_model(data: np.ndarray) -> None:
+    """The old model with the new scale gives wrong predictions."""
+    estimator = make().fit(data)
+    with pytest.raises(ValueError, match="number of inducing points"):
+        estimator.fit(1000.0 * data[:5])
+    with pytest.raises(AttributeError, match="model_"):
+        estimator.impute(data)
+    assert not hasattr(estimator, "objective_")
+
+
+def test_each_restart_has_its_own_prior(data: np.ndarray) -> None:
+    """The training changes the hyperparameters of a prior."""
+    times = np.arange(N + 5.0)
+    estimator = make(latent_prior=GPPrior(times))
+    first = estimator.fit(data).objective_
+    assert first == min(estimator.restart_objectives_)
+    assert first == make().fit(data, inputs=times).objective_
+    assert first == estimator.fit(data).objective_
 
 
 def test_parameters() -> None:
@@ -162,10 +218,32 @@ def test_parameters() -> None:
     assert "model_options" not in parameters
     assert estimator.set_params(iterations=7, truncation_level=2) is estimator
     assert (estimator.iterations, estimator.model_options["truncation_level"]) == (7, 2)
-    copy = clone(estimator)
-    assert copy is not estimator
-    assert copy.get_params() == estimator.get_params()
-    assert "truncation_level=2" in repr(copy)
+    cloned = clone(estimator)
+    assert cloned is not estimator
+    assert cloned.get_params() == estimator.get_params()
+    assert "truncation_level=2" in repr(cloned)
+    copy.copy(estimator).set_params(truncation_level=4)
+    assert estimator.get_params()["truncation_level"] == 2
+
+
+def test_parameters_of_a_subclass() -> None:
+    class Subclass(Estimator):
+        def __init__(self, model: Any = BayesianGPLVM, *, extra: int = 1, **options: Any) -> None:
+            super().__init__(model, **options)
+            self.extra = extra
+
+    estimator = clone(Subclass(extra=5, iterations=7, num_latent_dims=2)).set_params(restarts=1)
+    assert (estimator.extra, estimator.iterations, estimator.restarts) == (5, 7, 1)
+    assert estimator.model_options == {"num_latent_dims": 2}
+    assert repr(estimator).startswith("Subclass(model=")
+
+
+def test_options_of_the_training(data: np.ndarray) -> None:
+    seeds = []
+    options = {"optimiser": "adam", "callback": lambda seed, step, objective: seeds.append(seed)}
+    estimator = make(fit_options=options).fit(data)
+    assert seeds == 15 * [0] + 15 * [1]
+    assert len(estimator.restart_objectives_) == 2
 
 
 def test_tools_of_scikit_learn(data: np.ndarray) -> None:

@@ -29,7 +29,7 @@ def _axes(ax: Axes | None) -> Axes:
 
 
 def plot_ard_weights(
-    ard_weights: ArrayInput,
+    ard_weights: ArrayInput | list[ArrayInput],
     *,
     ax: Axes | None = None,
     title: str = "ARD weights",
@@ -39,8 +39,9 @@ def plot_ard_weights(
 
     Parameters
     ----------
-    ard_weights : array_like
-        The ARD weights, with the shape ``(D, Q)`` or ``(B, Q)``.
+    ard_weights : array_like or list of array_like
+        The ARD weights, with the shape ``(D, Q)`` or ``(B, Q)``. Or the list of the ARD weights of each view, as an MRD
+        model gives it.
     ax : matplotlib.axes.Axes, optional
         The axes to draw on. If you do not give axes, the function makes a new figure.
     title : str, default "ARD weights"
@@ -53,7 +54,8 @@ def plot_ard_weights(
     matplotlib.axes.Axes
         The axes with the plot.
     """
-    weights = as_numpy(ard_weights)
+    is_list = isinstance(ard_weights, list)
+    weights = np.vstack([as_numpy(rows) for rows in ard_weights]) if is_list else as_numpy(ard_weights)
     ax = _axes(ax)
     image = ax.imshow((np.sqrt(weights) if sqrt else weights).T, aspect="auto", interpolation="nearest", cmap="viridis")
     ax.figure.colorbar(image, ax=ax)
