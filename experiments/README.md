@@ -249,8 +249,11 @@ have the same columns.
   these walks. Such a dimension cannot fill a gap of 8 rows, and the error increased by 0.19 to 0.42. On walk 10, the
   shortest length scale is 2.9 rows, and the error increased by only 0.03. The shared kernel has a length scale of 4 to
   28 rows on the five walks.
+- More restarts do not change the conclusion. With `--restarts 3`, the separate kernels of the Bayesian GP-LVM have an
+  error of 0.608 in the gap and 1.270 in the last frames. One kernel has 0.479 and 1.197, and it is better on 10 and 7
+  of the 12 walks. The differences of the log density are not clear: −0.07 ± 0.07 and +0.01 ± 0.09.
 - The means for one kernel are not exactly those of the section above, because rounding errors change the end of the
-  training. All walks are from one person, and each model has one run for each walk and each prior.
+  training. All walks are from one person, and each model of the table has one run for each walk and each prior.
 
 **Hidden groups.** These are the results of `experiments.hidden_groups --dynamic` for MRD with the true groups on 10
 data sets of each type. The walkers and the data with equal speeds are those of the
