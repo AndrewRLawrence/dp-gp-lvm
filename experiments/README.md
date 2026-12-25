@@ -290,6 +290,28 @@ uv run python -m experiments.hidden_groups --data synthetic-speeds --dynamic --s
   10 rows, and the models also use the observed columns of the same rows.
 - With equal speeds, the separate kernels bring no gain. The sum has the lowest objective on each of these data sets.
 
+The DP-GP-LVM does not know the groups (`--models dp_gp_lvm`). The table has 5 data sets of each type:
+
+| Data | Score | One kernel | A sum | Separate kernels | Difference | Best prior |
+|---|---|---:|---:|---:|---:|---:|
+| Walkers | Objective | 3026 | 3102 (2) | 2843 (5) | −184 ± 54 | 0 / 1 / 4 |
+| Walkers | Gap, error | 0.77 | 0.80 (2) | 0.84 (2) | +0.08 ± 0.08 | 2 / 1 / 2 |
+| Walkers | Gap, log density | −1.63 | −1.88 (1) | −2.78 (1) | −1.15 ± 0.87 | 3 / 1 / 1 |
+| Walkers | Half of the columns, error | 0.88 | 0.89 (2) | 0.85 (4) | −0.03 ± 0.02 | 1 / 2 / 2 |
+| Walkers | Half of the columns, log density | −3.68 | −3.48 (3) | −3.40 (3) | +0.27 ± 0.32 | 2 / 2 / 1 |
+| Walkers | Adjusted Rand index | 0.45 | 0.36 (1) | 0.47 (2) | +0.02 ± 0.06 | 2 / 1 / 2 |
+| Different speeds | Objective | 1985 | 1674 (5) | 1311 (5) | −674 ± 116 | 0 / 0 / 5 |
+| Different speeds | Gap, error | 0.58 | 0.51 (5) | 0.59 (3) | +0.01 ± 0.10 | 0 / 3 / 2 |
+| Different speeds | Gap, log density | −1.52 | −0.87 (5) | −1.01 (3) | +0.51 ± 0.54 | 0 / 2 / 3 |
+| Different speeds | Half of the columns, error | 0.55 | 0.51 (4) | 0.53 (3) | −0.02 ± 0.07 | 1 / 2 / 2 |
+| Different speeds | Half of the columns, log density | −1.44 | −1.13 (3) | −1.64 (2) | −0.20 ± 0.43 | 2 / 1 / 2 |
+| Different speeds | Adjusted Rand index | 0.74 | 0.79 (3) | 0.89 (3) | +0.15 ± 0.07 | 2 / 0 / 3 |
+
+- The separate kernels have a lower objective than one kernel on each data set, but no clear difference in the
+  predictions. On the walkers, the error in the gap is lower on 2 of the 5 data sets.
+- With different speeds, the groups agree better with the true groups in the mean, but on only 3 of the 5 data sets.
+  These are too few data sets for a conclusion.
+
 **Rows without observed values.** This test uses the same synthetic data with different speeds, but with 4 sequences of
 40 rows. MRD with the true groups predicts two gaps of 3 rows and the last 3 rows of each sequence from their times
 only. The table has the means of 10 data sets. The test is not an option of `experiments.hidden_groups`.
