@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import functools
 import math
+import os
+import warnings
 from collections.abc import Mapping
+from pathlib import Path
 
 import numpy as np
 import numpy.typing as npt
@@ -24,8 +27,21 @@ LOG_2PI = math.log(2.0 * math.pi)
 #: A column is constant if its standard deviation is not more than this fraction of its largest absolute value.
 CONSTANT_TOLERANCE = 1.0e-12
 
+#: The warnings ignore the lines in this directory. They show the line of the user that made the model.
+PACKAGE_DIRECTORY = f"{Path(__file__).parent}{os.sep}"
+
 #: The type of array input that the public functions accept.
 type ArrayInput = npt.ArrayLike | torch.Tensor
+
+
+def check_dtype(dtype: torch.dtype) -> None:
+    """Give a warning if a floating point type is not float64."""
+    if dtype != torch.float64:
+        msg = (
+            f"Use float64. With {dtype}, a rounding error can be larger than the jitter. Thus, a Cholesky "
+            "factorisation can fail, and the training can stop far from an optimum."
+        )
+        warnings.warn(msg, UserWarning, skip_file_prefixes=(PACKAGE_DIRECTORY,))
 
 
 def positive(raw: torch.Tensor) -> torch.Tensor:

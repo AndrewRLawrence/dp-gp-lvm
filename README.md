@@ -292,8 +292,8 @@ in this repository. [data/README.md][data-readme] gives the source and the licen
 
 ## Numerical notes
 
-- Use float64, the default. With float32, the predictions of the models of the paper frequently fail with a Cholesky
-  error. A `GPPrior`, and an `ARDLinearKernel` with more inducing points than latent dimensions, can fail too.
+- Use float64, the default. With float32, a Cholesky factorisation can fail, and the training can stop far from an
+  optimum. The models then give a `UserWarning`.
 - Use the CPU or a CUDA GPU (`device="cuda"`). Apple MPS does not support float64.
 - The initial latent means are the first `Q` principal components of the data. If the data have fewer than `Q`
   independent columns, the model gives a `UserWarning`. Ignore it if you expect a nonlinear structure that needs more

@@ -2,20 +2,17 @@
 
 from __future__ import annotations
 
-import os
 import warnings
-from pathlib import Path
 
 import numpy as np
 import torch
 from torch.nn import functional
 
+from dp_gp_lvm._numerics import PACKAGE_DIRECTORY
+
 #: The numerical rank of the data is the number of eigenvalues of ``y.T @ y`` that are more than this fraction of the
 #: largest one. For the singular values of the data, this is a fraction of 1e-5.
 RANK_TOLERANCE = 1.0e-10
-
-#: The warning of :func:`pca_latent_init` ignores the lines in this directory. It shows the line that made the model.
-PACKAGE_DIRECTORY = f"{Path(__file__).parent}{os.sep}"
 
 
 def leading_eigenvectors(y: np.ndarray, count: int) -> np.ndarray:

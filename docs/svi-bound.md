@@ -124,7 +124,8 @@ supplemental section B. Thus:
 - With the optimal `q(U)` and many samples, the two bounds agree.
 
 The tests use this result as an oracle. `tests/helpers.py` has the closed form and the optimal `q(U)`.
-`tests/test_svi.py` and `tests/test_svi_models.py` compare each SVI model with its collapsed model.
+`tests/test_svi.py`, `tests/test_svi_models.py`, and `tests/test_mean_models.py` compare each SVI model with its
+collapsed model.
 
 One more property is useful to know. The initial `q(U)` is the prior (`m = 0`, `S = I`). For a stationary kernel,
 the function value then has the moments `0` and `σ²` at each point. So the first data term does not depend on the

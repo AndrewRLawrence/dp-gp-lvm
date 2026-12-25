@@ -163,13 +163,14 @@ class TestMissingData:
     def test_initial_test_means_use_the_observed_values(self, y: np.ndarray, trained: SVIBayesianGPLVM) -> None:
         data = t(y[[3, 7]].copy())
         data[0, 0] = np.nan
-        initial = trained._initial_test_free_mean(trained.y_train, data)
+        initial = trained._initial_test_latents(trained.y_train, data)
         expected = trained.latent_mean.detach()[[3, 7]]
-        assert float((initial - expected).abs().max()) < 0.1
+        assert float((initial.mean.detach() - expected).abs().max()) < 0.1
+        assert torch.equal(initial.variance, trained.latent_variance[[3, 7]])
         # A row without a value in common with the training data starts at the first training point.
         empty = torch.full((1, D), np.nan, dtype=torch.float64)
-        initial = trained._initial_test_free_mean(trained.y_train, empty)
-        assert float((initial - trained.latent_mean.detach()[:1]).abs().max()) < 0.1
+        initial = trained._initial_test_latents(trained.y_train, empty)
+        assert float((initial.mean - trained.latent_mean[:1]).detach().abs().max()) < 0.1
 
 
 NEW_SAMPLES = 1024
@@ -240,7 +241,7 @@ class TestReportedBounds:
         result = model.predict_new_latent_variables(y_test, iterations=0, test_inputs=test_times)
         assert result.history == []
         with torch.no_grad():
-            latents = model._initial_test_latents(model._initial_test_free_mean(y_train, y_test))
+            latents = model._initial_test_latents(y_train, y_test)
             joint = model._joint_latents(latents.free_mean, latents.free_variance, test_inputs=test_times)
             assert float((joint.train_variance - model.latent_variance).abs().max()) > 1e-4
             train_samples, test_samples = new_samples(model, N, 4321), new_samples(model, N_TEST, 8765)

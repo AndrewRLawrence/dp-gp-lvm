@@ -62,7 +62,7 @@ class BayesianGPLVM(SingleViewModel):
     seed : int, optional
         The seed of the random generator for the initial values.
     dtype : torch.dtype, default torch.float64
-        The floating point type of the parameters.
+        The floating point type of the parameters. A type other than float64 gives a warning.
     device : torch.device or str, optional
         The device of the parameters.
     """
@@ -140,7 +140,7 @@ class MRD(CollapsedModel):
     seed : int, optional
         The seed of the random generator for the initial values.
     dtype : torch.dtype, default torch.float64
-        The floating point type of the parameters.
+        The floating point type of the parameters. A type other than float64 gives a warning.
     device : torch.device or str, optional
         The device of the parameters.
     """

@@ -6,10 +6,9 @@ This document compares each one with the source papers, describes the fix, and g
 on the results. Version 0.1.0a0 fixes all seven.
 
 Each fix has a test against the paper formula and an entry under "Fixed" in `CHANGELOG.md`. Each fix also has its own
-commit in [PR #6](https://github.com/AndrewRLawrence/dp-gp-lvm/pull/6). `tests/legacy_reference.py` keeps the legacy
-formulas of all outputs that the fixes change. The parity tests compare this module with the legacy golden values, so
-they still prove what the legacy code computed. The library outputs that the fixes do not change, for example the
-training objective and the predictive mean, still give the legacy values.
+commit in [PR #6](https://github.com/AndrewRLawrence/dp-gp-lvm/pull/6). The library outputs that the fixes do not
+change, for example the training objective and the predictive mean, still give the legacy values, and the parity tests
+check this. The first port (`e494060`) has the legacy formulas of the other outputs, with their parity tests.
 
 ## Sources
 
@@ -45,8 +44,8 @@ of the training data and the test data.
 - **Assessment:** the term is the variance that the inducing points explain. Adding it makes the variance too large.
   This is a sign error in DP-GP-LVM only.
 - **Fix:** subtract the term.
-- **Tests:** `test_dp_gp_lvm_predictive_variance_of_one_test_point` compares the variance of one test point with the
-  naive oracle `oracles.predictive_moments`.
+- **Tests:** `test_predictive_variance_of_each_test_point` compares the variance of each test point with the naive
+  oracle `oracles.predictive_moments`.
   `test_dp_gp_lvm_with_one_component_has_the_test_bounds_of_the_bayesian_gplvm` checks that DP-GP-LVM with one component
   has the predictive mean and covariance of the Bayesian GP-LVM ([P] section 3.1).
 - **Measured effect:** item 1 alone makes the DP-GP-LVM log-likelihood better on the synthetic data, for example from
@@ -78,8 +77,7 @@ of the training data and the test data.
     give.
   - The q(X\*) fit now evaluates only the lower bound. The prediction comes once, after the fit.
 - **Tests:** `test_predictive_variance_of_each_test_point` compares the mean and the variance of each test point with
-  `oracles.predictive_moments` for all three models. `test_one_test_point_gives_the_legacy_covariance` checks that the
-  fixed covariance of one test point equals the legacy one for the Bayesian GP-LVM and MRD.
+  `oracles.predictive_moments` for all three models.
 - **Measured effect:** at the legacy q(X\*), item 2 alone makes DP-GP-LVM better and the Bayesian GP-LVM and MRD worse.
   The legacy q(X\*) gives poor predictive means, and the correct, smaller variances penalise these errors. With item 5,
   the means are better, and all fixes together give the best values. See [Measurements](#measurements).
@@ -181,7 +179,7 @@ of the training data and the test data.
 
 - **Code.** The baseline is the legacy code of the first port (`e494060`). "All fixes" is the library of PR #6. Each
   column "Item N" is the baseline with only that fix. A measurement script makes these columns from the legacy formulas
-  in `tests/legacy_reference.py` and the fixed library functions. The tag
+  and the fixed library functions. The tag
   [`legacy-fixes-measurements`](https://github.com/AndrewRLawrence/dp-gp-lvm/tree/legacy-fixes-measurements) keeps
   the scripts as they ran, with the code versions and the commands. The tag is not part of `main`.
 - **One training run for each model.** Items 1, 2, 3, 5, 6, and 7 do not change the training. Thus, each model trains
@@ -346,9 +344,9 @@ Lower is better. Each objective column uses one definition of the DP terms for b
 
 ## Errata of the papers
 
-These errors are in the text of the papers, not in this package. A derivation of each numbered equation of [P] and of
-its supplemental material found no other errors in the equations. Only the first error in the table has an effect on
-the results of [P].
+These errors are in the text of the papers, not in this package. Two independent derivations of each numbered equation
+of [P] and of its supplemental material found no other errors in the equations. Only the first error in the table has
+an effect on the results of [P].
 
 ### Errata of [P]
 
@@ -356,26 +354,15 @@ the results of [P].
 |---|---|---|
 | Eq. (17) with eqs. (22) and (23), and supplemental eq. (13) | The expected GP bound is the free energy at the expected hyperparameters: `Σ_d F_d(Σ_t φ_dt θ_t, Σ_t φ_dt β_t)`. | `Σ_d Σ_t φ_dt F_d(θ_t, β_t)`. See [The expected GP bound](#the-expected-gp-bound). |
 | Supplemental eqs. (40) and (41) | `log [Ψ2]_jj' = Σ_n {...}` | `[Ψ2]_jj' = Σ_n exp{...}`, by supplemental eq. (39). |
-| Supplemental eqs. (8) and (45) | `T` factors `q(v_t)`, and `T` terms in the entropy `H[q(V)]` | `T − 1`, by eq. (20). The last stick has the fixed length `v_T = 1`. |
+| Supplemental eq. (45) | `T` terms in the entropy `H[q(V)]` | `T − 1` terms, by eq. (20). The last stick has the fixed length `v_T = 1`. |
 | Supplemental eqs. (30) and (31) | `Σ_d F_d` with one `β`, one `L_A`, and one `C` | This is correct only if all observed dimensions share one kernel and one noise precision. For the DP-GP-LVM, sum supplemental eqs. (28) and (29) over `d`. |
 | Supplemental eqs. (2) to (4) | `p(Y, F, X, U, X_u, ...)` | `p(Y, F, X, U, ... \| X_u)`. The inducing inputs have no prior. |
-| Section 2 | An ARD weight is an inverse length scale. The model covers the case that a function is linear in a latent dimension. | An ARD weight is an inverse **squared** length scale. Eq. (6) has no term for the linear case. In this package, `mean_function=LinearMean` adds this term. |
-| Section 3.1 | The BGP-LVM is a special case because `α` can go to zero. | With the prior `Gamma(1, 1)`, `α` stays above zero. The BGP-LVM is a special case because `Φ` can put all dimensions into one group. |
 | Section 3.2, before eq. (12) | `log p(Y, Θ, β)` is the marginal log-likelihood of the data. | It is the log joint density of the data and the hyperparameters. |
-| Section 3.2, before eqs. (13) and (16) | The variational distribution is fully factorized. The factorization `p(F \| U, X) p(U \| X_u)` needs the assumption that `U` is a sufficient statistic. | The distribution keeps `p(F \| U, X)`, so it is structured. The factorization is always correct. The assumption is in `q(F, U, X) = p(F \| U, X) q(U) q(X)`. |
-| Section 3.2, DP Approximating Distributions | The truncation to `T` components is not a limitation. | With `v_T = 1`, the value is a lower bound for the DP truncated at `T`, not for the infinite DP. The difference decreases as `T` increases. |
+| Section 3.2, before eq. (16) | The factorization `p(F \| U, X) p(U \| X_u)` needs the assumption that `U` is a sufficient statistic. | The factorization is the product rule, so it is always correct. The assumption is in `q(F, U, X) = p(F \| U, X) q(U) q(X)`. |
 | Section 3.2, Optimization | `{F, X, Z, V, α}` are the variational parameters. | They are the latent variables. The variational parameters are those of their distributions, and `X_u`. |
-| Section 3.2, Optimization | `w₁` and `w₂` are the shape and the scale of the gamma distribution over `α`. | They are the shape and the **rate**: supplemental eqs. (43), (44), and (47) use `E[α] = w₁ / w₂`. |
-| Section 3.2, Prediction and Missing Data | The ratio of the lower bounds approximates the probability of the new data. | The **difference** of the lower bounds approximates its logarithm: `log p(Y*\|Y) ≈ F(q(X, X*)) − F(q(X))`. The result is not a bound. |
-| Captions of Fig. 3 and supplemental Fig. 6 | The indices do not matter, because the DP is interchangeable. | The order of the latent dimensions does not matter, because `p(X)` and the base distribution are the same for each one. The order of the DP components changes the bound. |
-
-Some small errors change no result:
-
-- Fig. 1(e) adds new views, not new observations. Fig. 1(f) and (h) must show `f_{n,d}`, not `f_{n,t}`.
-- In section 3, `K = k(X, X'; θ_d)` must be `k(X, X; θ_d)`.
-- In supplemental Fig. 6, a column shows the latent dimensions of an observed dimension, not a row.
-- In supplemental section C, the expectations over `Z` are those of `β` and of the kernel hyperparameters, not of the
-  kernels.
+| Section 3.2, Optimization | `w₁` and `w₂` are the shape and the scale of the gamma distribution over `α`. | They are the shape and the **rate**: supplemental eqs. (43), (44), and (47) use `E[α] = w₁ / w₂`. With the value 1 of the paper, there is no difference. |
+| Fig. 1(e), (f), and (h) | "New observations", and one function value `f_{n,t}` for each group | New views, and one function value `f_{n,d}` for each observed dimension. A group shares the prior, not the function. |
+| Caption of supplemental Fig. 6 | A row shows the latent dimensions of an observed dimension. The indices do not matter, because the DP is interchangeable. | A column shows them. The order of the latent dimensions does not matter, because `p(X)` is the same for each one. |
 
 ### The expected GP bound
 
@@ -386,13 +373,14 @@ compute eq. (17). With `expectation="mixture"`, `DPGPLVM` computes the correct e
 bound. It needs one distribution `q(u_d | z_d)` for each component. Supplemental eqs. (7) and (8) have one `q(u_d)` for
 all components. The bound of that distribution is a third formula, and it is never higher than the mixture bound.
 
-The difference is not small after usual training:
+The difference is not small after usual training, and it grows with the number of observed dimensions:
 
-- With three or fewer observations, numerical integration gives the exact log evidence. After training, eq. (17) was 17
-  to 57 nats above it for 30 and 60 observed dimensions. The mixture bound was always below it.
+- With two observations, numerical integration gives the exact log evidence. Eq. (17) was below it for `D = 4`, 4 to 24
+  nats above it for `D = 30`, and 50 to 57 nats above it for `D = 60`. The mixture bound was always below it.
 - On eight synthetic data sets (N = 60, D = 12, T = 5), eq. (17) was 33 to 902 nats above the correct value.
 - Supplemental Fig. 6(b) shows 56 different columns of ARD weights for the 60 observed dimensions. The script of the
-  legacy code uses `T = 20`. Thus, the published result also has observed dimensions with more than one group.
+  legacy code uses `T = 20`. Thus, the published result also has observed dimensions with more than one group. The
+  figures for the PoseTrack, horse, and CMU data show the same.
 
 `plug_in` is the default because it is the method of [P]. On the same eight data sets, it also found the groups better:
 the mean adjusted Rand index was 0.30, against 0.08 with `mixture`. Thus, use `elbo()` as a bound only with
@@ -400,9 +388,11 @@ the mean adjusted Rand index was 0.30, against 0.08 with `mixture`. Thus, use `e
 
 ### Errata of [J]
 
-- Appendix D.2 gives the covariance of `p(f | X)` as `K_ff − K_fu (K_uu⁻¹ + (K_uu + σ⁻²Ψ2)⁻¹) K_uf`. The second sign
-  must be a minus, as in eq. (39) of [J].
-- The same appendix gives `Σ_f = K_fu − K_fu K_uu⁻¹ K_uf`. The first term must be `K_ff`.
+Eq. (39) of [J] is correct, but appendix D.2 gives a different result. It has three errors:
+
+- The covariance of `p(f | X)` is printed as `K_ff − K_fu (K_uu⁻¹ + (K_uu + σ⁻²Ψ2)⁻¹ K_uf)`. The second sign must be a
+  minus, and the bracket must close before `K_uf`.
+- `Σ_f` is printed as `K_fu − K_fu K_uu⁻¹ K_uf`. The first term must be `K_ff`.
 
 ## Differences between the text of [P] and the code
 
@@ -417,6 +407,9 @@ The legacy code and this package do the same in each of these points, except for
   | Parameters of the stick lengths | Samples from a standard log-normal distribution | The softplus of standard normal samples |
   | Optimiser | Gradient descent with momentum | Adam. This package adds L-BFGS steps after Adam. |
 
+- **Linear functions.** Section 2 of [P] says that the model explicitly covers a function that is linear in a latent
+  dimension. No equation has a term for this case. The RBF kernel can only approximate it. In this package,
+  `mean_function=LinearMean` adds the term.
 - **The data of Fig. 3.** The figure has 20 observed dimensions and `T = 20`. The legacy code has no script for
   this data. `experiments.synthetic --variant two-func` has the same two groups, with 30 observed dimensions and
   `T = 15`, as in the legacy script for missing data.

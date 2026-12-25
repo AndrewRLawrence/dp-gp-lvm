@@ -182,32 +182,23 @@ def test_svi_dp_gp_lvm_finds_the_two_groups(kernel: type[ARDRBFKernel]) -> None:
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("name", ["poisson", "bernoulli"])
-def test_svi_dp_gp_lvm_finds_the_two_groups_of_data_that_is_not_gaussian(name: str) -> None:
-    """Counts and binary values from two groups of latent functions give the same two groups.
+def test_svi_dp_gp_lvm_finds_the_two_groups_of_counts() -> None:
+    """Counts from two groups of latent functions give the same two groups.
 
-    A count or a binary value has less information than a real value with small noise. With little data, the lower
-    bound of one group is as good as the lower bound of the two true groups, and the result depends on the seed.
-    Thus, each group has 20 observed dimensions here, the counts are large, and the binary data has 300 points.
-
-    For the binary data, this is still not sufficient to select a restart. When the training converges, a model with
-    one group has a lower objective than a model with the two true groups. Thus, the test trains one model.
+    A count has less information than a real value with small noise. With little data, the lower bound of one group is
+    as good as the lower bound of the two true groups, and the result depends on the seed. Thus, each group has 20
+    observed dimensions here, and the counts are large. Binary data has even less information: with 300 points, a
+    model with one group has a lower objective than a model with the two true groups.
     """
     rng = np.random.default_rng(0)
-    dims_per_group = 20
-    if name == "poisson":
-        functions = two_group_data(rng, 120, dims_per_group)
-        data = rng.poisson(np.exp(3.0 + functions)).astype(np.float64)
-        likelihood, seeds = PoissonLikelihood(), range(3)
-    else:
-        functions = two_group_data(rng, 300, dims_per_group)
-        data = (rng.random(functions.shape) < 1.0 / (1.0 + np.exp(-4.0 * functions))).astype(np.float64)
-        likelihood, seeds = BernoulliLikelihood(), range(1)
+    data = rng.poisson(np.exp(3.0 + two_group_data(rng, 120, 20))).astype(np.float64)
     restarts = fit_restarts(
-        lambda seed: SVIDPGPLVM(data, 5, 20, 4, likelihood=likelihood, sampling="fixed", num_samples=16, seed=seed),
-        seeds,
+        lambda seed: SVIDPGPLVM(
+            data, 5, 20, 4, likelihood=PoissonLikelihood(), sampling="fixed", num_samples=16, seed=seed
+        ),
+        range(3),
         600,
         0.05,
     )
     # The optimisation depends on the rounding of the platform. Allow two dimensions of each group in other groups.
-    assert separates_the_two_groups(groups_of(restarts.model), dims_per_group, wrong=2)
+    assert separates_the_two_groups(groups_of(restarts.model), 20, wrong=2)

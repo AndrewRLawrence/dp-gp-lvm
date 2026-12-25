@@ -21,7 +21,6 @@ integrates the weights out (Rasmussen and Williams 2006, eq. 2.40), so the equat
 
 from __future__ import annotations
 
-import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
@@ -35,6 +34,7 @@ from dp_gp_lvm._numerics import (
     DTYPE,
     ArrayInput,
     as_tensor,
+    check_dtype,
     inverse_lower,
     inverse_softplus,
     positive,
@@ -286,8 +286,7 @@ class GPPrior(LatentPrior):
         then set the scale of each latent dimension. For a sum or a product of kernels, the default is to learn all
         hyperparameters. Their names start with the position of the kernel, for example ``"k0_signal_variance"``.
     dtype : torch.dtype, default torch.float64
-        The floating point type of the parameters. Use float64. With a different type, the prior gives a warning,
-        because the Cholesky factorisations can fail: the jitter is less than the resolution of float32.
+        The floating point type of the parameters. A type other than float64 gives a warning.
     device : torch.device or str, optional
         The device of the parameters.
 
@@ -339,9 +338,7 @@ class GPPrior(LatentPrior):
         device: torch.device | str | None = None,
     ) -> None:
         super().__init__()
-        if dtype != torch.float64:
-            msg = f"A GP prior needs float64. With {dtype}, the Cholesky factorisations can fail."
-            warnings.warn(msg, UserWarning, stacklevel=2)
+        check_dtype(dtype)
         self.register_buffer("inputs", self._as_inputs(inputs, dtype, device))
         num_points, num_input_dims = self.inputs.shape
         if sequence_ids is None:

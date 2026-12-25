@@ -258,6 +258,13 @@ class TestDPGPLVM:
             DPGPLVM(y, **arguments)
 
 
+def test_type_other_than_float64_gives_a_warning(y: np.ndarray) -> None:
+    with pytest.warns(UserWarning, match="Use float64") as record:
+        model = BayesianGPLVM(y, Q, M, dtype=torch.float32, seed=0)
+    assert model.objective().dtype == torch.float32
+    assert [warning.filename for warning in record] == [__file__]
+
+
 # The names in the state dicts of version 0.1.0a0. For the DP-GP-LVM, the mask size is 2.
 LATENT_NAMES = {"x_mean", "x_covar_raw"}
 DP_NAMES = {"phi_logits", "phi_mask", "q_v_a_raw", "q_v_b_raw", "q_alpha_w1_raw", "q_alpha_w2_raw", "alpha_prior"}

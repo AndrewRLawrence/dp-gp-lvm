@@ -12,11 +12,11 @@ import torch
 from torch import nn
 
 from dp_gp_lvm._init import nearest_observed_neighbour, pca_latent_init
-from dp_gp_lvm._numerics import DTYPE, ArrayInput, as_tensor, inverse_softplus, positive
+from dp_gp_lvm._numerics import DTYPE, ArrayInput, as_tensor, check_dtype, inverse_softplus, positive
 from dp_gp_lvm.distributions import log_normal_prior
 from dp_gp_lvm.latent_priors import JointLatents, LatentPrior, Posterior, StandardNormalPrior
 from dp_gp_lvm.optim import OptimiserName
-from dp_gp_lvm.prediction import TestLatents, frozen, optimise_test_latents
+from dp_gp_lvm.prediction import TEST_INITIAL_VARIANCE, TestLatents, frozen, optimise_test_latents
 
 #: The default number of latent dimensions ``Q``.
 DEFAULT_LATENT_DIMS = 10
@@ -113,7 +113,7 @@ class LatentVariableModel(nn.Module, ABC):
     seed : int, optional
         The seed of the random generator for the initial values.
     dtype : torch.dtype
-        The floating point type of the parameters.
+        The floating point type of the parameters. A type other than float64 gives a warning.
     device : torch.device or str, optional
         The device of the parameters.
     """
@@ -143,6 +143,7 @@ class LatentVariableModel(nn.Module, ABC):
                 "model, for example SVIDPGPLVM."
             )
             raise ValueError(msg)
+        check_dtype(dtype)
         super().__init__()
         self.num_latent_dims = num_latent_dims
         self.num_inducing_points = num_inducing_points
@@ -207,23 +208,13 @@ class LatentVariableModel(nn.Module, ABC):
                 variance, test_variance = test_variance.split([num_train, num_test])
         return self.latent_prior.joint(mean, variance, test_mean, test_variance, test_inputs, test_sequence_ids)
 
-    def _initial_test_latents(self, test_mean: torch.Tensor) -> TestLatents:
-        """Return the free parameters that a fit of test data changes, at their initial values.
-
-        With a prior that couples the points, they include a copy of the free parameters of the training points
-        (Damianou et al. 2016, section 4.2 and appendix D.1).
-        """
-        if not self.latent_prior.coupled:
-            return TestLatents(test_mean)
-        return TestLatents(test_mean, self.x_mean, self.x_covar_raw)
-
     def _predict_latents_from_inputs(
         self, test_inputs: ArrayInput, test_sequence_ids: ArrayInput | None = None
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Return the marginals of q(X*) at new inputs of a GP prior, without test data."""
         return self.latent_prior.predict(self.x_mean, positive(self.x_covar_raw), test_inputs, test_sequence_ids)
 
-    def _initial_test_free_mean(
+    def _initial_test_latents(
         self,
         y_train: torch.Tensor,
         y_test: torch.Tensor,
@@ -231,29 +222,33 @@ class LatentVariableModel(nn.Module, ABC):
         test_sequence_ids: ArrayInput | None = None,
         *,
         use_pca: bool = False,
-    ) -> torch.Tensor:
-        """Return initial free means for q(X*), with the shape ``(N*, Q)``.
+    ) -> TestLatents:
+        """Return the free parameters that a fit of test data changes, at their initial values.
 
         ``y_train`` has the shape ``(N, D)``, and ``y_test`` has the shape ``(N*, D)`` with ``NaN`` for a missing value.
-        By default, each test row starts at the latent mean of its nearest training row, plus a little noise. The
-        distance between two rows is the mean squared difference of the values that the two rows have. With ``use_pca``,
-        the rows start at the PCA of the observed dimensions without missing values. The noise has a fixed seed, so each
-        call gives the same values.
+        By default, each test row starts at q(x) of its nearest training row, with a little noise on the mean. The
+        distance between two rows is the mean squared difference of the values that the two rows have. The noise has a
+        fixed seed, so each call gives the same values. With ``use_pca``, the rows start at the PCA of the observed
+        dimensions without missing values, with the variance :data:`~dp_gp_lvm.prediction.TEST_INITIAL_VARIANCE`.
 
-        With a GP prior, the free means of a test point in a training sequence start at zero. The latent means are then
-        the GP prediction at the test inputs. See :meth:`~dp_gp_lvm.GPPrior.initial_test_free_mean` for a sequence that
-        is not in the training data.
+        A GP prior couples the points. Thus, the result also has a copy of the free parameters of the training points
+        (Damianou et al. 2016, section 4.2 and appendix D.1). The free means of a test point in a training sequence
+        start at zero. The latent means are then the GP prediction at the test inputs. See
+        :meth:`~dp_gp_lvm.GPPrior.initial_test_free_mean` for a sequence that is not in the training data.
         """
         train, test = y_train.detach().cpu().numpy(), y_test.detach().cpu().numpy()
+        shape, coupled = (test.shape[0], self.num_latent_dims), self.latent_prior.coupled
+        variance_raw = self._tensor(inverse_softplus(TEST_INITIAL_VARIANCE, shape))
         if use_pca:
             mean = self._tensor(pca_latent_init(test[:, ~np.isnan(test).any(axis=0)], self.num_latent_dims))
         else:
             index = torch.as_tensor(nearest_observed_neighbour(train, test), device=self.x_mean.device)
-            noise = np.random.default_rng(TEST_FIT_SEED).normal(
-                scale=INIT_NOISE_SCALE, size=(test.shape[0], self.num_latent_dims)
-            )
-            mean = self.latent_mean.detach()[index] + self._tensor(noise)
-        return self.latent_prior.initial_test_free_mean(mean, test_inputs, test_sequence_ids)
+            noise = np.random.default_rng(TEST_FIT_SEED).normal(scale=INIT_NOISE_SCALE, size=shape)
+            mean = self.latent_mean[index] + self._tensor(noise)
+            if not coupled:
+                variance_raw = self.x_covar_raw[index]
+        mean = self.latent_prior.initial_test_free_mean(mean, test_inputs, test_sequence_ids)
+        return TestLatents(mean, variance_raw, *((self.x_mean, self.x_covar_raw) if coupled else ()))
 
     def _fit_test_latents(
         self,
@@ -273,9 +268,7 @@ class LatentVariableModel(nn.Module, ABC):
         has the best q(X, X*), and the lower bound before each optimiser step.
         """
         with torch.no_grad():
-            latents = self._initial_test_latents(
-                self._initial_test_free_mean(y_train, y_test, *inputs, use_pca=use_pca)
-            )
+            latents = self._initial_test_latents(y_train, y_test, *inputs, use_pca=use_pca)
         with frozen(self.parameters()):
             history = optimise_test_latents(
                 lambda mean, variance: lower_bound(self._joint_latents(mean, variance, *inputs)),

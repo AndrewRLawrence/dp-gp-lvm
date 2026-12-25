@@ -119,7 +119,7 @@ class SVIModel(LatentVariableModel):
     seed : int, optional
         The seed of the random generators for the initial values and for the samples.
     dtype : torch.dtype, default torch.float64
-        The floating point type of the parameters.
+        The floating point type of the parameters. A type other than float64 gives a warning.
     device : torch.device or str, optional
         The device of the parameters.
     """

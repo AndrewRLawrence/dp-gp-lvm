@@ -378,9 +378,10 @@ class TestGPPrior:
 
     def test_type_other_than_float64_gives_a_warning(self, times: np.ndarray) -> None:
         """The jitter is less than the resolution of float32, so the Cholesky factorisations can fail."""
-        with pytest.warns(UserWarning, match="needs float64"):
+        with pytest.warns(UserWarning, match="Use float64") as record:
             prior = GPPrior(times, dtype=torch.float32)
         assert prior.inputs.dtype == torch.float32
+        assert record[0].filename == __file__
 
     def test_hyperparameters_of_a_combination(self, times: np.ndarray) -> None:
         kernel = SumKernel.of(ARDPeriodicKernel, ARDRBFKernel)
@@ -700,7 +701,7 @@ def trained(y: np.ndarray, times: np.ndarray, rng: np.random.Generator) -> Calla
 
 @pytest.fixture
 def test_latents(rng: np.random.Generator) -> TestLatents:
-    latents = TestLatents(t(0.3 * rng.standard_normal((N_TEST, Q))))
+    latents = TestLatents(t(0.3 * rng.standard_normal((N_TEST, Q))), t(np.zeros((N_TEST, Q))))
     copy_(latents.variance_raw, t(rng.standard_normal((N_TEST, Q))))
     return latents
 
@@ -867,7 +868,7 @@ def test_prediction_with_a_gp_prior_fits_the_training_points_too(name: str, y: n
         model = build(name, y, prior)
     fit(model, 60, 0.05)
     before = {key: value.clone() for key, value in model.state_dict().items()}
-    latents = model._initial_test_latents(torch.zeros(N_TEST, Q, dtype=torch.float64))
+    latents = model._initial_test_latents(t(y), t(y[:N_TEST]))
     assert latents.free_mean.shape == latents.free_variance.shape == (N + N_TEST, Q)
     torch.testing.assert_close(latents.free_mean[:N], model.x_mean)
     torch.testing.assert_close(latents.free_variance[:N], positive(model.x_covar_raw))
@@ -883,7 +884,7 @@ def test_prediction_with_a_gp_prior_fits_the_training_points_too(name: str, y: n
         assert joint.history[-1] > joint.history[0]
         return
     # A fit of the test points only gives a lower bound that is not better.
-    only_test = TestLatents(torch.zeros(N_TEST, Q, dtype=torch.float64))
+    only_test = TestLatents(latents.mean, latents.variance_raw)
     with frozen(model.parameters()):
         optimise_test_latents(
             lambda m, v: model.missing_data_bound(y_test, m, v, test_inputs=test_times).lower_bound,
@@ -898,7 +899,7 @@ def test_prediction_with_a_gp_prior_fits_the_training_points_too(name: str, y: n
 
 def test_initial_test_latents_of_the_standard_prior_have_no_training_points(y: np.ndarray) -> None:
     model = BayesianGPLVM(y, Q, M, seed=0)
-    latents = model._initial_test_latents(torch.zeros(N_TEST, Q, dtype=torch.float64))
+    latents = model._initial_test_latents(t(y), t(y[:N_TEST]))
     assert len(list(latents.parameters())) == 2
     assert latents.free_mean.shape == latents.free_variance.shape == (N_TEST, Q)
 
@@ -941,8 +942,9 @@ def test_initial_test_means_with_a_gp_prior_are_zero(y: np.ndarray, times: np.nd
     y_test = torch.as_tensor(y[:N_TEST])
     for use_pca in (False, True):
         for test_inputs in (None, test_times):
-            initial = model._initial_test_free_mean(model.y_train, y_test, test_inputs, use_pca=use_pca)
-            torch.testing.assert_close(initial, torch.zeros(N_TEST, Q, dtype=torch.float64))
+            initial = model._initial_test_latents(model.y_train, y_test, test_inputs, use_pca=use_pca)
+            torch.testing.assert_close(initial.mean, torch.zeros_like(initial.mean))
+            torch.testing.assert_close(initial.variance, torch.ones_like(initial.mean))
 
 
 @pytest.mark.parametrize("name", [*MODELS, "svi_bgplvm", "svi_mrd"])

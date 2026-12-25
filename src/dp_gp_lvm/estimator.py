@@ -24,6 +24,9 @@ from dp_gp_lvm.restarts import fit_restarts
 from dp_gp_lvm.svi import SVIDPGPLVM
 from dp_gp_lvm.training import final_objective
 
+#: The default number of steps of ``refine`` for a :class:`~dp_gp_lvm.DPGPLVM`.
+REFINE_ITERATIONS = 1500
+
 
 class Estimator:
     """Scale the data, train a model with restarts, and make predictions, in the style of scikit-learn.
@@ -180,7 +183,7 @@ class Estimator:
         model: Any = fit_restarts(build, seeds, self.iterations, self.learning_rate).model
         steps = self.refine_iterations
         if steps is None:
-            steps = 1500 if isinstance(model, DPGPLVM) else 0
+            steps = REFINE_ITERATIONS if isinstance(model, DPGPLVM) else 0
         if steps > 0:
             refine(model, steps, seed=self.seed)
         self.model_ = model

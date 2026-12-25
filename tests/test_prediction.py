@@ -5,9 +5,10 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import torch
-from synthetic import smooth_data
+from helpers import randomise
+from synthetic import smooth_data, standardise
 
-from dp_gp_lvm import DPGPLVM, MRD, BayesianGPLVM, LatentPrediction, MissingDataPrediction
+from dp_gp_lvm import DPGPLVM, MRD, BayesianGPLVM, LatentPrediction, MissingDataPrediction, fit
 from dp_gp_lvm._init import pca_latent_init
 from dp_gp_lvm.optim import OptimiserName, minimise
 from dp_gp_lvm.prediction import TestLatents, frozen, optimise_test_latents
@@ -59,7 +60,7 @@ def test_the_fit_of_the_test_latents_uses_its_arguments(optimiser: OptimiserName
         return -(mean - 1.0).pow(2).sum() - variance.sum()
 
     test, train = torch.zeros(2, Q, dtype=torch.float64), torch.zeros(3, Q, dtype=torch.float64)
-    first, second = TestLatents(test, train, train), TestLatents(test, train, train)
+    first, second = (TestLatents(test, test, train, train) for _ in range(2))
     history = optimise_test_latents(bound, first, iterations=5, learning_rate=0.3, optimiser=optimiser)
     assert torch.equal(means[1][:3], train) == (optimiser == "adam-lbfgs")
     adam_parameters = [second.mean, second.variance_raw]
@@ -108,11 +109,28 @@ def test_the_two_forms_of_missing_data_give_the_same_result(data: tuple[np.ndarr
     assert model._rng.bit_generator.state == state
 
 
-def test_initial_test_mean_starts_at_the_nearest_neighbour(data: tuple[np.ndarray, np.ndarray]) -> None:
-    y_train, _ = data
-    model = BayesianGPLVM(y_train, Q, M, seed=0)
-    initial = model._initial_test_free_mean(model.y_train, model.y_train[:3])
-    torch.testing.assert_close(initial, model.x_mean.detach()[:3], atol=0.05, rtol=0.0)
+def test_a_test_point_starts_at_the_nearest_training_point(
+    data: tuple[np.ndarray, np.ndarray], rng: np.random.Generator
+) -> None:
+    model = BayesianGPLVM(data[0], Q, M, seed=0)
+    randomise(model, rng)
+    initial = model._initial_test_latents(model.y_train, model.y_train[:3])
+    torch.testing.assert_close(initial.mean, model.x_mean[:3], atol=0.05, rtol=0.0)
+    assert torch.equal(initial.variance_raw, model.x_covar_raw[:3])
+
+
+@pytest.mark.parametrize("family", [BayesianGPLVM, DPGPLVM])
+def test_missing_data_with_little_noise_are_accurate(family: type[BayesianGPLVM | DPGPLVM]) -> None:
+    """The bound has many local optima here. With a start at the variance 1, the errors are 1.49 and 1.36."""
+    rng = np.random.default_rng(0)
+    x = np.sort(rng.uniform(-2.0, 2.0, 40))[:, None]
+    functions = np.sin(rng.uniform(0.5, 2.0, 8) * x + rng.uniform(0.0, 6.0, 8))
+    y = standardise(functions + 0.01 * rng.standard_normal((40, 8)))
+    is_test = np.arange(40) % 4 == 2
+    model = family(y[~is_test], 2, 10, seed=0)
+    fit(model, 200)
+    prediction = model.predict_missing_data(y[is_test, :4], iterations=200)
+    assert np.sqrt(np.mean((prediction.bound.mean.numpy() - y[is_test, 4:]) ** 2)) < 0.1
 
 
 def test_pca_start_uses_the_columns_without_missing_values(data: tuple[np.ndarray, np.ndarray]) -> None:
@@ -120,9 +138,10 @@ def test_pca_start_uses_the_columns_without_missing_values(data: tuple[np.ndarra
     model = BayesianGPLVM(y_train, Q, M, seed=0)
     y = torch.as_tensor(y_test.copy())
     y[0, 1] = torch.nan
-    initial = model._initial_test_free_mean(model.y_train, y, use_pca=True)
+    initial = model._initial_test_latents(model.y_train, y, use_pca=True)
     expected = pca_latent_init(y_test[:, [0, 2, 3, 4, 5]], Q)
-    np.testing.assert_allclose(initial.numpy(), expected, rtol=1e-12)
+    np.testing.assert_allclose(initial.mean.detach().numpy(), expected, rtol=1e-12)
+    torch.testing.assert_close(initial.variance, torch.ones_like(initial.variance))
 
 
 def test_frozen_restores_gradient_flags(data: tuple[np.ndarray, np.ndarray]) -> None:
@@ -132,11 +151,6 @@ def test_frozen_restores_gradient_flags(data: tuple[np.ndarray, np.ndarray]) -> 
         assert not any(p.requires_grad for p in model.parameters())
     assert not model.x_u.requires_grad
     assert model.x_mean.requires_grad
-
-
-def test_test_latents_start_at_unit_variance() -> None:
-    latents = TestLatents(torch.zeros(3, 2, dtype=torch.float64))
-    torch.testing.assert_close(latents.variance, torch.ones(3, 2, dtype=torch.float64))
 
 
 def test_invalid_test_data_raise(data: tuple[np.ndarray, np.ndarray]) -> None:

@@ -35,6 +35,8 @@ Train more than one seed and compare the objectives. `fit_restarts` does this, a
 samples. This is the code of the method for the `SVIDPGPLVM`:
 
 ```python
+from dp_gp_lvm import SVIDPGPLVM, fit, refine
+
 results = []
 for seed in range(4):
     model = SVIDPGPLVM(y, num_latent_dims=10, num_inducing_points=25, truncation_level=8, seed=seed)

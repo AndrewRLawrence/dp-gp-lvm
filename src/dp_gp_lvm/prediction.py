@@ -9,10 +9,10 @@ from dataclasses import dataclass, field
 import torch
 from torch import nn
 
-from dp_gp_lvm._numerics import inverse_softplus, positive
+from dp_gp_lvm._numerics import positive
 from dp_gp_lvm.optim import OptimiserName, minimise
 
-#: The initial variance of q(X*). The legacy code uses this value for all models.
+#: The initial free variance of a test point that does not start at q(x) of a training point.
 TEST_INITIAL_VARIANCE = 1.0
 
 
@@ -174,10 +174,10 @@ class ViewsInputPrediction:
 class TestLatents(nn.Module):
     """The free parameters that a fit of test data changes.
 
-    With the standard normal prior, they are the means and the variances of q(X*), each with the shape ``(N*, Q)``. A GP
-    prior couples the training and the test points, so the fit also changes a copy of the free parameters of the
-    training points. ``train_mean`` and ``train_variance_raw``, each with the shape ``(N, Q)``, are their initial
-    values. The prior maps the free parameters to the marginals of q(X, X*).
+    With the standard normal prior, they are the means and the variances of q(X*). A GP prior couples the training and
+    the test points, so the fit also changes a copy of the free parameters of the training points. The prior maps the
+    free parameters to the marginals of q(X, X*). The arguments are the initial means and raw variances of the test
+    points, each with the shape ``(N*, Q)``, and of the training points, each with the shape ``(N, Q)``.
     """
 
     __test__ = False  # This is not a pytest test class.
@@ -187,14 +187,14 @@ class TestLatents(nn.Module):
 
     def __init__(
         self,
-        initial_mean: torch.Tensor,
+        mean: torch.Tensor,
+        variance_raw: torch.Tensor,
         train_mean: torch.Tensor | None = None,
         train_variance_raw: torch.Tensor | None = None,
     ) -> None:
         super().__init__()
-        self.mean = nn.Parameter(initial_mean.detach().clone())
-        raw = inverse_softplus(TEST_INITIAL_VARIANCE, tuple(initial_mean.shape))
-        self.variance_raw = nn.Parameter(torch.as_tensor(raw, dtype=initial_mean.dtype, device=initial_mean.device))
+        self.mean = nn.Parameter(mean.detach().clone())
+        self.variance_raw = nn.Parameter(variance_raw.detach().clone())
         for name, value in (("train_mean", train_mean), ("train_variance_raw", train_variance_raw)):
             self.register_parameter(name, None if value is None else nn.Parameter(value.detach().clone()))
 

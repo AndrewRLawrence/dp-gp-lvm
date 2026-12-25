@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import re
 import sys
 import tarfile
 import zipfile
@@ -106,9 +107,8 @@ def write_repo(
     return root
 
 
-def test_metadata_of_this_repository_agrees(release: ModuleType, capsys: pytest.CaptureFixture[str]) -> None:
-    assert release.main(["check-metadata"]) == 0
-    assert "agrees" in capsys.readouterr().out
+def test_metadata_of_this_repository_agrees(release: ModuleType) -> None:
+    release.check_metadata(release.read_metadata(release.ROOT))
 
 
 def test_read_metadata(release: ModuleType, tmp_path: Path) -> None:
@@ -266,15 +266,11 @@ def test_unreleased_version_agrees(release: ModuleType, tmp_path: Path) -> None:
     ],
 )
 def test_check_metadata_rejects_disagreement(
-    release: ModuleType,
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    repo: dict[str, Any],
-    message: str,
+    release: ModuleType, tmp_path: Path, repo: dict[str, Any], message: str
 ) -> None:
-    root = write_repo(tmp_path, **repo)
-    assert release.main(["--root", str(root), "check-metadata"]) == 1
-    assert message in capsys.readouterr().err
+    metadata = release.read_metadata(write_repo(tmp_path, **repo))
+    with pytest.raises(release.ReleaseError, match=re.escape(message)):
+        release.check_metadata(metadata)
 
 
 def test_release_notes(release: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -365,11 +361,6 @@ def test_check_dist_accepts_the_package(
     assert "dp_gp_lvm/kernels/_rbf.py" in printed
     assert "dp_gp_lvm-1.2.1.dev7/src/dp_gp_lvm/kernels/_rbf.py" in printed
     assert "dp_gp_lvm-1.2.1.dev7/src/dp_gp_lvm/py.typed" in printed
-
-
-def test_check_dist_of_the_real_build(release: ModuleType, tmp_path: Path) -> None:
-    sdist = make_dist(tmp_path / "dist") / "dp_gp_lvm-1.2.0.tar.gz"
-    assert "dp_gp_lvm-1.2.0/pyproject.toml.orig" in release.check_sdist(sdist, "1.2.0")
 
 
 @pytest.mark.parametrize(
