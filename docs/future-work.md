@@ -164,6 +164,12 @@ tests. The tests and the development data sets in the list below are those of th
   - A test with the groups as the score, which was not a part of the rule of the two tests.
   - A method that starts one half of the restarts with each option. The two options stop in different local optima.
   - The predictions on test data. The two tests measured only the objective.
+- **Groups from the ARD weights.** Observed dimensions with the same most probable group can have different ARD weights
+  ([the expected GP bound](legacy-quirks.md#the-expected-gp-bound)). On the walks of different persons
+  ([below](#real-data-with-known-groups)) with the time prior, the most probable groups had a mean adjusted Rand index
+  of 0.28. Clusters of the rows of `ard_weights` of the same models (average linkage, cosine distance, silhouette score)
+  had 0.93. On the walkers of `experiments.hidden_groups`, the gain was smaller: from 0.43 to 0.55. Such clusters are a
+  candidate for `Estimator.groups_`, but they need a rule for data with only one group.
 - **Newton steps for other likelihoods.** For counts and binary values, one run with the optimum of q(U) needs 1.4 to
   1.5 times the CPU time of a run with gradient steps. A rule for the number of Newton steps can make this better. For
   binary values, the optimum gave no lower objective.
@@ -266,10 +272,31 @@ are candidates. Read the licence before you add one to the repository.
 
 | Data | Groups | Sequences |
 |---|---|---|
-| Motions of different subjects of the [CMU database](http://mocap.cs.cmu.edu/) (free to use) | The persons. Subjects 18 and 19, 20 and 21, 22 and 23, and 33 and 34 are pairs of persons, recorded at the same time | Joint angles, 120 frames per second |
-| [Appliances energy prediction](https://archive.ics.uci.edu/dataset/374/appliances+energy+prediction) (CC BY 4.0) | Indoor temperatures, indoor humidities, and the weather. The rooms are not the groups: the temperature of a room follows the temperatures of the other rooms, not its own humidity | 10 minutes per row, 4.5 months |
+| Motions of different subjects of the [CMU database](http://mocap.cs.cmu.edu/) (free to use) | The persons. Subjects 18 and 19, 20 and 21, 22 and 23, and 33 and 34 are pairs of persons, recorded at the same time. Some persons have more than one subject number: 18 and 20 have the same skeleton, and also 19 and 21 | Joint angles, 120 frames per second. Some walks contain a turn or a stop |
 | [Daily and sports activities](https://archive.ics.uci.edu/dataset/256/daily+and+sports+activities) (CC BY 4.0) | Five sensor units on the body, each with nine sensors | 25 rows per second, 8 persons, 19 activities |
 | [Gait in Parkinson's disease](https://physionet.org/content/gaitpdb/) (ODC-BY 1.0) | The two feet, each with eight force sensors | 100 rows per second, approximately 2 minutes for each walk |
+
+A first, small test used joint positions from the CMU data and the
+[appliances energy data](https://archive.ics.uci.edu/dataset/374/appliances+energy+prediction). The code of the test is
+not in the repository. These results are with the time prior:
+
+- **Separate walks of different persons, side by side.** Of the three, these data are the best candidate. The test had
+  8 data sets with 3 persons each, without turns and stops. The table gives the mean error, which is the root mean
+  squared error of the standardised data. The last column is a GP on the time with a covariance matrix between the
+  columns.
+
+  | Missing values | Bayesian GP-LVM | MRD, true groups | DP-GP-LVM | GP on the time |
+  |---|---:|---:|---:|---:|
+  | Half of the columns, for 5 rows | 0.64 | 0.52 | 0.44 | 0.47 |
+  | All columns of one person, for 4 rows | 0.52 | 0.43 | 0.38 | 0.20 |
+
+  After 1500 more training steps, the DP-GP-LVM had 0.49 and 0.40, and MRD had 0.57 and 0.42. The values of the
+  Bayesian GP-LVM stayed the same.
+- **Pairs of persons, recorded at the same time.** In 4 recordings, MRD with the true groups was not clearly better than
+  the Bayesian GP-LVM.
+- **Appliances energy data.** The rooms are not the groups. Over the 4.5 months, the temperature of a room follows the
+  temperatures of the other rooms, not its own humidity. The types of the sensors are possible groups. But MRD with
+  these groups was not clearly better than the Bayesian GP-LVM.
 
 ## References
 

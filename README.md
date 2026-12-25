@@ -128,7 +128,7 @@ model = restarts.model  # The model with the lowest final objective.
 result = refine(model, iterations=1500, seed=0)  # Changes the model.
 print(restarts.objectives, result.objective)
 
-groups = model.assignments.argmax(dim=-1)  # The group of each observed dimension.
+groups = model.assignments.argmax(dim=-1)  # The most probable group of each observed dimension.
 used = used_latent_dims(model)  # The latent dimensions that the model uses, the most relevant first.
 latent = model.latent_mean[:, used]  # Shape (N, len(used)).
 

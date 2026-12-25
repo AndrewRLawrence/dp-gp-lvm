@@ -75,7 +75,10 @@ class Estimator:
         The trained model. Its data has the scale of the model.
     groups_ : numpy.ndarray
         The group of each column, with the shape ``(D,)``: the DP group with the highest probability, or the view for a
-        model with ``view_sizes``. The probabilities of the DP groups are ``model_.assignments``.
+        model with ``view_sizes``. The probabilities of the DP groups are ``model_.assignments``. By default, the
+        hyperparameters of a column are the mean over the DP groups, weighted by these probabilities. Thus, columns with
+        the same group can have different kernels. To compare them, use ``model_.ard_weights``, which by default has one
+        row for each column.
     embedding_ : numpy.ndarray
         The latent means of the training data, with the shape ``(N, Q)``.
     objective_ : float
