@@ -33,7 +33,8 @@ This file gives the workflow and the writing rules for this repository.
    uv run pytest --cov
    ```
 
-   CI runs the same checks. During your work, the fast tests are usually sufficient:
+   CI runs the same checks, but only on Linux. During your work, the fast tests are usually sufficient. After a change
+   of the linear algebra, also run them on a Mac:
 
    ```bash
    uv run pytest -m "not slow and not experiments"
@@ -169,7 +170,7 @@ uv pip install --no-deps --default-index https://test.pypi.org/simple/ "dp-gp-lv
 4. In `CITATION.cff`, set `version: X.Y.Z` and `date-released: "YYYY-MM-DD"`. Use the date from the changelog.
 5. Run the checks. `tests/test_ci_scripts.py` checks that `pyproject.toml`, `CHANGELOG.md`, and `CITATION.cff` agree.
 6. Open a pull request with the title `🔖 Release X.Y.Z`. Merge it when CI passes.
-7. Wait until CI passes on `main`. To run the tests also on macOS, start the "CI" workflow by hand in the Actions tab.
+7. Wait until CI passes on `main`.
 8. Make an annotated tag on the merge commit. Then push the tag. Only a repository admin can push a `v*` tag.
 
    ```bash
