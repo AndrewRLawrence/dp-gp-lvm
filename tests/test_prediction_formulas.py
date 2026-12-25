@@ -54,6 +54,7 @@ def make_model(
         "bgplvm": lambda: BayesianGPLVM(y_train, Q, M, mean_function=mean_function, seed=0),
         "mrd": lambda: MRD(views, Q, M, mean_function=mean_function, seed=0),
         "dp_gp_lvm": lambda: DPGPLVM(y_train, Q, M, T, mean_function=mean_function, seed=0),
+        "mixture": lambda: DPGPLVM(y_train, Q, M, T, expectation="mixture", mean_function=mean_function, seed=0),
     }
     model = models[name]()
     randomise(model, rng)
@@ -125,6 +126,27 @@ def test_each_test_point_can_have_different_missing_values(
 
 
 @with_each_mean
+@pytest.mark.parametrize("name", ["bgplvm", "mrd", "dp_gp_lvm", "mixture"])
+def test_predictions_at_points_without_uncertainty(
+    data: tuple[np.ndarray, np.ndarray],
+    test_latents: tuple[torch.Tensor, torch.Tensor],
+    rng: np.random.Generator,
+    name: str,
+    mean_function: MeanFamily,
+) -> None:
+    """The fast formula gives the results of the general formula, which the model uses if one point has a variance."""
+    model = make_model(name, data[0], rng, mean_function)
+    points, variance = test_latents[0], torch.zeros_like(test_latents[1])
+    with torch.no_grad():
+        fast = model.predict_observations(points, variance)
+        variance[-1] = 0.1
+        general = model.predict_observations(points, variance)
+    for value, expected in zip(fast, general, strict=True):
+        torch.testing.assert_close(value[:-1], expected[:-1], rtol=1e-10, atol=0.0)
+        assert not torch.isclose(value[-1], expected[-1]).any()
+
+
+@with_each_mean
 def test_mixture_predictions_are_moments_of_the_mixture_of_the_atoms(
     data: tuple[np.ndarray, np.ndarray],
     test_latents: tuple[torch.Tensor, torch.Tensor],
@@ -133,8 +155,8 @@ def test_mixture_predictions_are_moments_of_the_mixture_of_the_atoms(
 ) -> None:
     """The bound is ``Σ_d Σ_t φ_dt F_d(θ_t)``, and the prediction of dimension ``d`` is a mixture with weights φ_d."""
     y_train, y_test = data
-    model = DPGPLVM(y_train, Q, M, T, expectation="mixture", mean_function=mean_function, seed=0)
-    randomise(model, rng)
+    model = make_model("mixture", y_train, rng, mean_function)
+    assert isinstance(model, DPGPLVM)
     with torch.no_grad():
         bound = model.missing_data_bound(y_test[:, :D_OBS], *test_latents)
         predicted_mean, predicted_variance = model.predict_observations(*test_latents)

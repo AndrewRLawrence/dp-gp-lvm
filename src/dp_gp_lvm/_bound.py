@@ -42,6 +42,10 @@ class KernelWithMean:
         """Return the kernels and the mean functions of some batch entries."""
         return type(self)(self.kernel.select(index), self.mean_function.select(index))
 
+    def covariance_diag(self, input_0: torch.Tensor) -> torch.Tensor:
+        """Return the prior variances at the inputs without uncertainty, with the shape ``(B, N)``."""
+        return self.kernel.covariance_diag(input_0) + self.mean_function.covariance_diag(input_0)
+
     def psi_0(
         self, inducing_input: torch.Tensor, latent_mean: torch.Tensor, latent_variance: torch.Tensor
     ) -> torch.Tensor:
@@ -318,10 +322,17 @@ class View:
         - The variance is ``mᵀ C m + ψ0* - tr[(I - S) (v vᵀ + C)] + β⁻¹``.
 
         With ``weights``, the results are the moments of the mixture of the predictions with each kernel. On each
-        device, the function does some test points at a time, because each one has its own ``(B, M, M)`` matrices.
+        device, the function does some test points at a time, because each one has its own ``(B, M, M)`` matrices. If
+        ``variance`` is zero, ``C`` is zero. The function then does all test points together, which is much faster.
         """
         u_mean, u_covariance = self.posterior(statistics)
         reduction = add_identity(-u_covariance)
+        if not variance.any():
+            psi_1 = self._whitened_psi_1(mean, variance)  # (B, M, N*)
+            f_variance = self.kernel.covariance_diag(mean) - (psi_1 * (reduction @ psi_1)).sum(dim=1)
+            y_mean = (transpose(psi_1) @ u_mean).transpose(0, 1)  # (N*, B, K)
+            y_variance = (f_variance + torch.reciprocal(self.beta)).T.unsqueeze(-1)
+            return self._moments(y_mean, y_variance.expand_as(y_mean))
 
         def predict_point(mean: torch.Tensor, variance: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
             """Return the moments ``(B, K)`` of one test point. The arguments have the shape ``(Q,)``."""
