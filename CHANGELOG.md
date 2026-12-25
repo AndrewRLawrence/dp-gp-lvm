@@ -120,6 +120,10 @@ These changes are compatible:
 - `experiments.synthetic` gives the same data on each computer, except for rounding errors. Before, a rounding error
   could change the samples by up to 2.4 standard deviations. The samples are different from before, but their
   distribution is the same. Thus, the results of `experiments.synthetic` change. Use `--force` to replace old results.
+- `experiments.cmu_swapped_legs` uses the data of supplemental Fig. 2: one walk after the other. Before, the two walks
+  were side by side. The default now trains only the DP-GP-LVM, with 2000 steps. `--variant side-by-side` gives the old
+  data, models, and settings. The `.npz` result files have the new key `used_latent_dims`: the latent dimensions that
+  the model uses, the most relevant first.
 - `standardise` in `experiments/_common.py` finds a constant column with a tolerance. Before, it could make the column
   1 or −1.
 - Two models with the same data and the same seed have exactly the same initial values, also if numpy uses MKL. Before,

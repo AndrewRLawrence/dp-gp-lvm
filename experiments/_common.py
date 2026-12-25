@@ -40,6 +40,7 @@ from dp_gp_lvm import (
     SumKernel,
     SVIBayesianGPLVM,
     fit_restarts,
+    used_latent_dims,
 )
 from dp_gp_lvm._numerics import column_scale
 from dp_gp_lvm.kernels import KernelFamily
@@ -313,6 +314,7 @@ def make_model(
     *,
     mask_size: int = 1,
     times: np.ndarray | None = None,
+    sequence_ids: np.ndarray | None = None,
 ) -> SingleViewModel: ...
 
 
@@ -325,6 +327,7 @@ def make_model(
     *,
     mask_size: int = 1,
     times: np.ndarray | None = None,
+    sequence_ids: np.ndarray | None = None,
 ) -> MRD | SVIMRD: ...
 
 
@@ -336,6 +339,7 @@ def make_model(
     *,
     mask_size: int = 1,
     times: np.ndarray | None = None,
+    sequence_ids: np.ndarray | None = None,
 ) -> Model:
     """Return a new model of one kind, with the inference, kernel, mean function, likelihood, and prior of the run.
 
@@ -353,6 +357,8 @@ def make_model(
         For ``"dp_gp_lvm"``: the number of adjacent observed dimensions that share one group assignment.
     times : numpy.ndarray, optional
         The time of each row, for ``--latent-prior time``. The default is the row number.
+    sequence_ids : numpy.ndarray, optional
+        The sequence of each row, for ``--latent-prior time``. The default is one sequence.
 
     Returns
     -------
@@ -362,7 +368,8 @@ def make_model(
     prior = None
     if run.latent_prior == "time":
         inputs = np.arange(len(data[0] if kind == "mrd" else data)) if times is None else times
-        prior = GPPrior(inputs, KERNELS[run.time_kernel], mean_function=MEAN_FUNCTIONS[run.time_mean])
+        time_mean = MEAN_FUNCTIONS[run.time_mean]
+        prior = GPPrior(inputs, KERNELS[run.time_kernel], mean_function=time_mean, sequence_ids=sequence_ids)
     size = (run.latent_dims, run.inducing_points)
     options: dict[str, Any] = {
         "latent_prior": prior,
@@ -524,6 +531,9 @@ def train[M: Model](
 def model_arrays(model: Model) -> dict[str, np.ndarray]:
     """Return the learned parameters of a model as numpy arrays, with the legacy result names.
 
+    ``used_latent_dims`` gives the latent dimensions that the model uses, the most relevant first. The ARD weights do
+    not give this order. See :func:`~dp_gp_lvm.used_latent_dims`.
+
     For an SVI model, ``final_cost`` is the result of ``evaluate()``, and the hyperparameters of the likelihood have
     names that start with ``likelihood_``.
     """
@@ -538,6 +548,7 @@ def model_arrays(model: Model) -> dict[str, np.ndarray]:
         "x_u": array(model.inducing_input),
         "x_mean": array(model.latent_mean),
         "x_covar": array(model.latent_variance),
+        "used_latent_dims": used_latent_dims(model),
     }
     if isinstance(model, SVIModel):
         with torch.no_grad():

@@ -139,6 +139,24 @@ one model only ([numerical notes](../README.md#numerical-notes)).
 - Three restarts are not sufficient to find the groups. With the seeds 0 to 9, 2 collapsed runs and 5 SVI runs find the
   true groups. [docs/training-methods.md](../docs/training-methods.md) gives the methods that find them more frequently.
 
+### A walk with swapped legs
+
+`experiments.cmu_swapped_legs` trains the DP-GP-LVM on a normal walk and then the same walk with swapped legs
+(supplemental Fig. 2). Thus, each pose of the upper body has two configurations of the legs. In each of the three runs,
+one latent dimension separates the two walks: its values in the two walks do not overlap. In each other used dimension,
+the means of the two walks are almost equal: their distance is less than 0.1 standard deviations. The ranks in the table
+are those of the dimension that separates the walks:
+
+| Options | Seeds | Used latent dimensions | Rank by the effect on the predictions | Rank by the mean ARD weight |
+|---|---|---:|---:|---:|
+| Default | 1 | 7 | 3 | 5 |
+| `--optimiser legacy`, as in the original code | 1 and 2 | 6 | 2 | 5 and 4 |
+
+The ARD weight of this dimension is small because its effect is almost linear. The figure of the paper shows the three
+dimensions with the largest ARD weights, so it does not show this dimension
+([errata](../docs/errata/dp-gp-lvm-errata.pdf)). The plot of the experiment shows the three dimensions with the largest
+effect.
+
 ### Interpolation and forecast of a walk
 
 These are the results of `experiments.cmu_dynamics` for the 12 walks of CMU subject 7, with 56 joint angles. The models

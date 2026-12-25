@@ -7,6 +7,7 @@ import json
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -37,6 +38,7 @@ from experiments import (
 )
 from experiments._common import (
     Defaults,
+    Model,
     block_permute,
     make_model,
     min_max_scale,
@@ -67,7 +69,13 @@ CASES: dict[str, tuple[Callable[[Sequence[str] | None], int], list[str], int, in
         10,  # The legacy missing-data runs use the split seed for the initial model values.
     ),
     "synthetic-four-func": (synthetic.main, ["--variant", "four-func", "--num-samples", "20"], 2, 1),
-    "cmu-swapped-legs": (cmu_swapped_legs.main, ["--frame-step", "20"], 5, 1),
+    "cmu-swapped-legs": (cmu_swapped_legs.main, ["--frame-step", "20"], 1, 1),
+    "cmu-swapped-legs-side-by-side": (
+        cmu_swapped_legs.main,
+        ["--variant", "side-by-side", "--frame-step", "20"],
+        5,
+        1,
+    ),
     "oivae-comparison": (oivae_cmu.main, ["--mode", "comparison", "--num-frames", "20"], 1, 1),
     "oivae-test": (oivae_cmu.main, ["--mode", "test-loglikelihood", "--sequences", "1", "--frame-step", "20"], 1, 1),
     "frey-prediction": (frey_faces.main, ["--variant", "prediction", "--seeds", "0", "--num-train", "15"], 2, 10),
@@ -139,13 +147,16 @@ OPTION_CASES: dict[str, tuple[Callable[[Sequence[str] | None], int], list[str], 
     ),
     "cmu-swapped-legs-time": (
         cmu_swapped_legs.main,
-        ["--frame-step", "20", "--latent-prior", "time", "--models", "dp_gp_lvm", "bgplvm", "mrd"],
+        [
+            *("--variant", "side-by-side", "--frame-step", "20", "--latent-prior", "time"),
+            *("--models", "dp_gp_lvm", "bgplvm", "mrd"),
+        ],
         "time",
         3,
     ),
     "cmu-swapped-legs-svi-time": (
         cmu_swapped_legs.main,
-        ["--frame-step", "20", *SVI, "--latent-prior", "time", "--time-kernel", "rbf"],
+        ["--variant", "side-by-side", "--frame-step", "20", *SVI, "--latent-prior", "time", "--time-kernel", "rbf"],
         "svi-time-rbf",
         5,
     ),
@@ -224,6 +235,42 @@ def test_experiment_options(case: str, tmp_path: Path, capsys: pytest.CaptureFix
     capsys.readouterr()
     assert main(command) == 0
     assert "Skip" in capsys.readouterr().out
+
+
+def test_cmu_swapped_legs_gives_each_upper_body_pose_two_rows(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The data of supplemental Fig. 2: only 8 joints of the legs are different in the two rows of a pose."""
+    assert cmu_swapped_legs.main([*TINY, "--frame-step", "2", "--output", str(tmp_path)]) == 0
+    output = capsys.readouterr().out
+    assert "N=358, D=93" in output
+    (path,) = tmp_path.glob("*.npz")
+    with np.load(path) as saved:
+        normal, swapped = np.split(saved["y_train"], 2)
+        used = saved["used_latent_dims"].tolist()
+        distances = cmu_swapped_legs.walk_distances(saved["x_mean"])
+    assert sorted(used) == [0, 1]
+    assert f"dp_gp_lvm, 2 dimensions: {', '.join(f'X{q} {distances[q]:.2f}' for q in used)}\n" in output
+    assert (normal != swapped).any(axis=0).sum() == 24
+    latent_mean = np.array([[1.0, 0.0], [1.0, 1.0], [-1.0, 0.0], [-1.0, 1.0]])
+    np.testing.assert_allclose(cmu_swapped_legs.walk_distances(latent_mean), [2.0, 0.0])
+
+
+def test_cmu_swapped_legs_gives_the_time_prior_two_sequences(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The second walk does not continue the first walk, so they are independent in the time prior."""
+    models: list[Model] = []
+
+    def record(*args: Any, **kwargs: Any) -> Model:
+        models.append(make_model(*args, **kwargs))
+        return models[-1]
+
+    monkeypatch.setattr(cmu_swapped_legs, "make_model", record)
+    arguments = ["--frame-step", "20", "--latent-prior", "time", "--output", str(tmp_path)]
+    assert cmu_swapped_legs.main([*TINY, *arguments]) == 0
+    (model,) = models
+    assert isinstance(model.latent_prior, GPPrior)
+    assert model.latent_prior.sequence_ids is not None
+    assert model.latent_prior.sequence_ids.tolist() == [0] * 18 + [1] * 18
 
 
 def test_cmu_dynamics_scores_the_removed_frames(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

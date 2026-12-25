@@ -110,8 +110,9 @@ of the training data and the test data.
 - **Fix:** the two terms use the `D / mask_size` free rows of Φ. The plug-in kernels still use the expanded assignments.
 - **Tests:** `test_mask_counts_each_shared_assignment_once` compares the bound with `oracles.dp_elbo` on the free rows.
   It also checks that a masked process equals a process with one item for each block.
-- **Measured effect:** in `experiments.cmu_swapped_legs`, all four runs (mask sizes 3 and 93, with the legacy and the
-  fixed DP terms) find one group. The fix changes the objective, not the groups. See [Measurements](#measurements).
+- **Measured effect:** in `experiments.cmu_swapped_legs --variant side-by-side`, all four runs (mask sizes 3 and 93,
+  with the legacy and the fixed DP terms) find one group. The fix changes the objective, not the groups. See
+  [Measurements](#measurements).
 
 ## 5. The bound for the test data
 
@@ -196,11 +197,11 @@ of the training data and the test data.
   as mean ± standard error over the seeds. For the synthetic data, each seed contributes the sum over the six
   (Ñ, D̃) settings. For oi-VAE, the metric is the test log-likelihood `F(q(X, X*)) − F(q(X))`, over the 9 training
   sequences.
-- **Numerics.** `torch.optim.Adam` (`optimiser="adam"`, the default at the time of these measurements), float64,
-  the CPU, and two threads for each process. All runs use the memory-efficient `psi_1` and `psi_2` that PR #4 added
-  to `kernels.py` (now `kernels/_rbf.py`). The baseline code (`e494060`) did not have them, so the measurement
-  script used them in their place. The values differ by about 1e-13 (relative). Without them, `cmu_swapped_legs`
-  needs 12 to 22 GB of memory.
+- **Numerics.** `torch.optim.Adam` (`optimiser="adam"`, the default at the time of these measurements), float64, the
+  CPU, and two threads for each process. All runs use the memory-efficient `psi_1` and `psi_2` that PR #4 added to
+  `kernels.py` (now `kernels/_rbf.py`). The baseline code (`e494060`) did not have them, so the measurement script used
+  them in their place. The values differ by about 1e-13 (relative). Without them,
+  `cmu_swapped_legs --variant side-by-side` needs 12 to 22 GB of memory.
 - **The present commands** give other values. The default optimiser is now `"adam-lbfgs"`, and the fit of q(X\*) has
   different starts. The synthetic data are different samples of the same distribution. The scripts of the tag give the
   values of this document.
@@ -216,7 +217,7 @@ The settings are the legacy defaults of each command. Only the number of Frey se
 | `frey_faces --variant prediction` | 100 training faces, 10 test faces, D = 560, 50% of the pixels missing | 15 | 20 | 18 | 2500 | 2000 | 0.025 | Seeds 0 to 4 (the default is 0 to 9). |
 | `frey_faces --variant split` | As above, with the bottom half of each test face missing | 15 | 20 | 18 | 2500 | 2000 | 0.025 | Seeds 0 to 4. |
 | `oivae_cmu --mode test-loglikelihood` | Every third frame, D = 62. Training sequences 1 to 4 and 6 to 10. Test sequences 11 and 12. | 16 | 50 | 15 | 2500 | 2000 | 0.025 | 9 training sequences. |
-| `cmu_swapped_legs` | Every fourth frame: N = 90, D = 186 | 20 | 30 | 20 | 5000 | — | 0.01 | Mask sizes 3 and 93. |
+| `cmu_swapped_legs --variant side-by-side` | Every fourth frame: N = 90, D = 186 | 20 | 30 | 20 | 5000 | — | 0.01 | Mask sizes 3 and 93. |
 
 ### Missing data: each fix alone and all fixes
 
@@ -310,8 +311,8 @@ that DP-GP-LVM is better.
 
 ### CMU swapped legs: training objective and groups
 
-`experiments.cmu_swapped_legs`, the two DP-GP-LVM variants with a mask. The objective is the negative lower bound.
-Lower is better. Each objective column uses one definition of the DP terms for both runs.
+`experiments.cmu_swapped_legs --variant side-by-side`, the two DP-GP-LVM models with a mask. The objective is the
+negative lower bound. Lower is better. Each objective column uses one definition of the DP terms for both runs.
 
 | Model | Training | Objective (legacy DP terms) | Objective (fixed DP terms) | Groups | Blocks in each group |
 |---|---|---|---|---|---|
@@ -334,7 +335,7 @@ Lower is better. Each objective column uses one definition of the DP terms for b
   fixes, DP-GP-LVM is better on four-func and on Frey faces prediction, and equal on two-func and Frey faces split.
 - The structure results (the ARD weights and the assignments, for example Fig. 3) come from training only. Items 1, 2,
   3, 5, 6, and 7 do not change them. Item 4 changes the training of the experiments that use a mask. In
-  `cmu_swapped_legs`, it does not change the groups.
+  `cmu_swapped_legs --variant side-by-side`, it does not change the groups.
 - A test log-likelihood from the legacy code (for example `oivae_cmu --mode test-loglikelihood`) is not valid: item 7
   dominates it.
 

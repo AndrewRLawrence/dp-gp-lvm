@@ -181,11 +181,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def plot_latent_space(saved: dict[str, np.ndarray], num_dims: int = 3) -> None:
-    """Plot the latent dimensions with the largest ARD weights against the time, with the predicted frames."""
+    """Plot the most relevant latent dimensions against the time, with the predicted frames."""
     import matplotlib.pyplot as plt
 
-    relevance = saved["ard_weights"].reshape(-1, saved["x_mean"].shape[1]).max(axis=0)
-    for q in np.argsort(relevance)[::-1][:num_dims]:
+    for q in saved["used_latent_dims"][:num_dims]:
         (line,) = plt.plot(saved["train_times"], saved["x_mean"][:, q], ".", label=f"Latent dimension {q}")
         for part in ("gap", "future"):
             plt.plot(saved[f"{part}_times"], saved[f"{part}_latent_mean"][:, q], "x", color=line.get_color())
