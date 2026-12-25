@@ -105,7 +105,8 @@ These changes are compatible:
 - A model gives a warning if its floating point type is not float64.
 - The PCA start is faster for data with fewer observed dimensions than observations. For 5000 observations and 30
   dimensions, the time decreased from 7 s to 1 ms.
-- The skin cancer experiment makes its data from the CSV file. The data are the same as before.
+- The skin cancer experiment makes its data from the CSV file, so the repository no longer has `.npy` files of these
+  data. The data are the same as before.
 
 ### Fixed
 
