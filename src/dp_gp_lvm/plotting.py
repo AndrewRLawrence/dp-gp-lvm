@@ -37,6 +37,9 @@ def plot_ard_weights(
 ) -> Axes:
     """Plot the ARD weights as a heat map: observed dimensions against latent dimensions.
 
+    A small weight does not always mean that the latent dimension has no effect. The effect can also be linear. See
+    :mod:`dp_gp_lvm.kernels`. :func:`~dp_gp_lvm.used_latent_dims` finds the latent dimensions with an effect.
+
     Parameters
     ----------
     ard_weights : array_like or list of array_like

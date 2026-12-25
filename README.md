@@ -156,7 +156,7 @@ a model as follows:
 import torch
 from dp_gp_lvm.plotting import plot_ard_weights, plot_assignments, plot_latent_space
 
-plot_ard_weights(model.ard_weights)  # Shape (D, Q). With a large weight, the dimension uses that latent dimension.
+plot_ard_weights(model.ard_weights)  # Shape (D, Q). With a small weight, the effect is linear, or there is no effect.
 plot_assignments(model.assignments)  # Shape (D, T). The probability of each group.
 plot_latent_space(latent)  # The two most relevant latent dimensions.
 
