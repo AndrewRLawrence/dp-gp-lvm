@@ -232,8 +232,8 @@ cost. Two methods can remove this limit:
 - **Restarts at the same time.** `fit_restarts` trains one model after the other. A test trained 4 `DPGPLVM` models in 4
   processes, on a computer with 4 cores. The final objectives were the same. The training took 34% of the time for 100
   rows, 30 observed dimensions, and 35 inducing points. For 400 rows, 60 observed dimensions, and 50 inducing points, it
-  took 71%. `fit_restarts` and `Estimator` need an argument for the number of processes, and each process needs its own
-  memory.
+  took 71%. `fit_restarts` and `Estimator` need an argument for the number of processes. Each process needs its own
+  memory and only one thread ([numerical notes](../README.md#numerical-notes)).
 - **One kernel for each group after the training.** By default, `DPGPLVM` has one kernel for each observed dimension.
   After the training, each observed dimension frequently has almost all of its probability on one group. `MRD` with
   these groups as views and with the same inducing points then has almost the same bound. In the larger example above

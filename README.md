@@ -318,6 +318,9 @@ in this repository. [data/README.md][data-readme] gives the source and the licen
   largest experiment needs approximately 1 GB. If the memory is not sufficient, use fewer inducing points, or a
   `batch_size` for an SVI model.
 - A `GPPrior` adds a cost of `O(Q N³)` to each evaluation, for `N` rows in the longest sequence.
+- One training run uses all processor cores. If you start several runs at the same time, give each process one thread
+  with `OMP_NUM_THREADS=1`. In a test with 4 runs on 4 cores, this was more than 7 times faster than 4 threads for each
+  process.
 - The value of `elbo()` for `DPGPLVM` and `SVIDPGPLVM` is not always a lower bound. The reason is that these models use
   the expected hyperparameters of each observed dimension ([derivation and measurements][expected-bound]). Thus, do not
   compare it with the value of a different model, for example `BayesianGPLVM`. To get a lower bound for a trained
