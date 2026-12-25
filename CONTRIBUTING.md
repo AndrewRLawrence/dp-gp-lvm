@@ -169,7 +169,7 @@ uv pip install --no-deps --default-index https://test.pypi.org/simple/ "dp-gp-lv
 4. In `CITATION.cff`, set `version: X.Y.Z` and `date-released: "YYYY-MM-DD"`. Use the date from the changelog.
 5. Run the checks. `tests/test_ci_scripts.py` checks that `pyproject.toml`, `CHANGELOG.md`, and `CITATION.cff` agree.
 6. Open a pull request with the title `🔖 Release X.Y.Z`. Merge it when CI passes.
-7. Wait until CI passes on `main`.
+7. Wait until CI passes on `main`. To run the tests also on macOS, start the "CI" workflow by hand in the Actions tab.
 8. Make an annotated tag on the merge commit. Then push the tag. Only a repository admin can push a `v*` tag.
 
    ```bash

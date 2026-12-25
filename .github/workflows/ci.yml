@@ -99,6 +99,9 @@ jobs:
 
   macos:
     name: Test (macOS)
+    # Only a run that you start by hand has this job: Actions, CI, "Run workflow". GitHub has few Mac runners, so a pull
+    # request could wait for a long time. Run the job before a release, or after a change of the linear algebra.
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: macos-latest # An ARM processor, and the linear algebra library of Apple.
     timeout-minutes: 30
     steps:
