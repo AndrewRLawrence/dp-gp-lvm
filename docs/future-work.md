@@ -84,8 +84,9 @@ expectation. It needs a `q(U)` for each pair of an observed dimension and a comp
 ## One time kernel for each latent dimension
 
 With `num_latent_dims`, a `GPPrior` has one kernel for each latent dimension
-([description](svi-bound.md#the-gp-prior-on-the-latent-space)). On real walks, the objective was lower, but most
-predictions were worse ([results](../experiments/README.md#three-time-priors)). Thus, one shared kernel is the default.
+([description](svi-bound.md#the-gp-prior-on-the-latent-space)). On synthetic data with different speeds, the forecasts
+were better. On most real walks, the predictions were worse, although the objective was lower
+([results](../experiments/README.md#three-time-priors)). Thus, one shared kernel is the default.
 These topics are open:
 
 - **A prior on the length scales.** With separate kernels, a latent dimension can learn a length scale of only one or

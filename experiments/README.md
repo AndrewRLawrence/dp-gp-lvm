@@ -207,8 +207,9 @@ These results compare three priors on the time, for the same models and data:
   (`--time-kernel rbf+rbf`).
 - **Separate kernels**: each latent dimension has its own RBF kernel (`--time-kernel rbf --separate-time-kernels`).
 
-One shared kernel stays the default of `GPPrior`. On the real walks, the separate kernels gave a lower objective, but
-most predictions were worse.
+One shared kernel stays the default of `GPPrior`. The separate kernels gave a lower objective on almost all data sets.
+But on most of the real walks, their predictions were worse. They gave better predictions for synthetic sequences with
+different speeds, if the rows had no observed value, and for one walk of a different person.
 
 **The walks.** The table has the 12 walks of the [section above](#interpolation-and-forecast-of-a-walk), with the same
 settings. This command gives one of the runs:
@@ -219,8 +220,9 @@ uv run python -m experiments.cmu_dynamics --frame-step 3 --horizon 16 --model-se
 ```
 
 Each value is the mean of the walks. The number in parentheses is the number of walks on which the prior is better than
-one kernel. The difference is that of the separate kernels and one kernel, with its standard error. The last column has
-the number of walks on which each of the three priors is the best one.
+one kernel. The difference is the value of the separate kernels minus that of one kernel, with its standard error. The
+last column has the number of walks on which each of the three priors is the best one. The other tables of this section
+have the same columns.
 
 | Model | Score | One kernel | A sum | Separate kernels | Difference | Best prior |
 |---|---|---:|---:|---:|---:|---:|
@@ -249,3 +251,76 @@ the number of walks on which each of the three priors is the best one.
   28 rows on the five walks.
 - The means for one kernel are not exactly those of the section above, because rounding errors change the end of the
   training. All walks are from one person, and each model has one run for each walk and each prior.
+
+**Hidden groups.** These are the results of `experiments.hidden_groups --dynamic` for MRD with the true groups on 10
+data sets of each type. The walkers and the data with equal speeds are those of the
+[first section](#hidden-groups-of-observed-dimensions). In the data with different speeds (`--data synthetic-speeds`),
+the length scales of the four groups are 1.5, 3, 8, and 20 rows, and that of the shared latent dimension is 5 rows. With
+equal speeds, all of them are 4 rows. This command trains MRD with the separate kernels:
+
+```bash
+uv run python -m experiments.hidden_groups --data synthetic-speeds --dynamic --separate-time-kernels \
+  --models mrd_true --seeds 0 1 2 3 4 5 6 7 8 9
+```
+
+| Data | Score | One kernel | A sum | Separate kernels | Difference | Best prior |
+|---|---|---:|---:|---:|---:|---:|
+| Walkers | Objective | 3625 | 3543 (10) | 3497 (10) | −128 ± 15 | 0 / 2 / 8 |
+| Walkers | Gap, error | 0.78 | 0.78 (7) | 0.84 (5) | +0.06 ± 0.04 | 3 / 6 / 1 |
+| Walkers | Gap, log density | −1.69 | −1.53 (6) | −1.67 (5) | +0.02 ± 0.14 | 3 / 5 / 2 |
+| Walkers | Half of the columns, error | 0.90 | 0.92 (4) | 0.92 (4) | +0.02 ± 0.03 | 4 / 4 / 2 |
+| Walkers | Half of the columns, log density | −2.46 | −2.65 (4) | −2.78 (4) | −0.31 ± 0.16 | 4 / 4 / 2 |
+| Different speeds | Objective | 1728 | 1525 (9) | 1176 (10) | −552 ± 30 | 0 / 0 / 10 |
+| Different speeds | Gap, error | 0.49 | 0.48 (6) | 0.51 (5) | +0.02 ± 0.06 | 3 / 4 / 3 |
+| Different speeds | Gap, log density | −0.78 | −0.63 (6) | −0.63 (6) | +0.14 ± 0.22 | 3 / 4 / 3 |
+| Different speeds | Half of the columns, error | 0.54 | 0.52 (5) | 0.51 (6) | −0.03 ± 0.03 | 3 / 2 / 5 |
+| Different speeds | Half of the columns, log density | −1.30 | −1.14 (6) | −1.34 (5) | −0.04 ± 0.24 | 4 / 3 / 3 |
+| Equal speeds | Objective | 1215 | 1012 (10) | 1090 (9) | −124 ± 26 | 0 / 10 / 0 |
+| Equal speeds | Gap, error | 0.34 | 0.32 (6) | 0.38 (4) | +0.04 ± 0.03 | 3 / 5 / 2 |
+| Equal speeds | Gap, log density | −0.31 | −0.11 (9) | −0.46 (4) | −0.15 ± 0.11 | 1 / 7 / 2 |
+| Equal speeds | Half of the columns, error | 0.42 | 0.40 (8) | 0.43 (4) | +0.01 ± 0.01 | 0 / 8 / 2 |
+| Equal speeds | Half of the columns, log density | −0.77 | −0.67 (6) | −0.74 (6) | +0.04 ± 0.14 | 2 / 5 / 3 |
+
+- On the real walkers, the separate kernels are also not better than one kernel: they have the lowest objective on 8 of
+  the 10 data sets, but the lowest error in the gap on only one.
+- With different speeds, the objective is much lower, but the errors are not clearly different. The sequences have only
+  10 rows, and the models also use the observed columns of the same rows.
+- With equal speeds, the separate kernels bring no gain. The sum has the lowest objective on each of these data sets.
+
+**Rows without observed values.** This test uses the same synthetic data with different speeds, but with 4 sequences of
+40 rows. MRD with the true groups predicts two gaps of 3 rows and the last 3 rows of each sequence from their times
+only. The table has the means of 10 data sets. The test is not an option of `experiments.hidden_groups`.
+
+| Score | One kernel | A sum | Separate kernels | Difference | Best prior |
+|---|---:|---:|---:|---:|---:|
+| Objective | 1843 | 1537 (10) | 1120 (10) | −723 ± 45 | 0 / 0 / 10 |
+| Gaps, error | 0.46 | 0.42 (8) | 0.39 (9) | −0.07 ± 0.03 | 1 / 2 / 7 |
+| Gaps, log density | −0.43 | −0.28 (8) | −0.11 (10) | +0.32 ± 0.05 | 0 / 0 / 10 |
+| Last rows, error | 0.65 | 0.61 (8) | 0.56 (10) | −0.09 ± 0.01 | 0 / 1 / 9 |
+| Last rows, log density | −0.71 | −0.66 (8) | −0.49 (10) | +0.22 ± 0.02 | 0 / 0 / 10 |
+
+- Here, the separate kernels are the best prior for almost all data sets and scores, and the sum is the second best.
+- The models with separate kernels find the true length scales. On the 8 data sets with 5 used latent dimensions, the
+  learned values for 1.5, 3, 5, 8, and 20 rows are 1.5 to 1.9, 3.3 to 3.9, 4.6 to 5.5, 9 to 11, and 25 to 43. The other
+  four latent dimensions have a very long length scale, so they are constant. The shared kernel has a length scale of
+  3.0 to 4.1 rows.
+
+**The first length scales.** All separate kernels start with the same length scale, one tenth of the range of the times.
+A test on other data compared this start with two others. These have length scales from 1/20 to 1/2 of the range, with
+the shortest or the longest one for the first principal component. The data were 4 data sets of `synthetic-speeds` (MRD)
+and 4 parts of the normal walk of CMU subject 35 (Bayesian GP-LVM). Each model had three restarts. The values are means:
+
+| First length scales | Synthetic: objective | Error in the gap | Error, half of the columns | Walk: objective | Error in the gap | Error, last frames |
+|---|---:|---:|---:|---:|---:|---:|
+| One shared kernel, for comparison | 1731 | 0.76 | 0.52 | −1724 | 0.62 | 1.05 |
+| Equal (default) | 1226 | 0.67 | 0.56 | −2429 | 0.32 | 0.88 |
+| The shortest one first | 1261 | 0.65 | 0.58 | −2353 | 0.29 | 0.81 |
+| The longest one first | 1220 | 0.81 | 0.60 | −1776 | 0.26 | 1.15 |
+
+- The default stays the simplest start. With the shortest length scale first, three of the four errors are lower by 0.02
+  to 0.07, but the two objectives are higher. This is not a clear gain on only 8 data sets.
+- On this walk, the separate kernels predict better than one kernel: the two errors are lower for each of the 4 parts.
+  This is different from the walks of subject 7. But the parts are different frames of the same walk, so this is only
+  one more walk.
+- The two kernels of the sum start with 1/20 and 1/5 of the range. Of three starts on the same data, this one had the
+  lowest mean objective.
