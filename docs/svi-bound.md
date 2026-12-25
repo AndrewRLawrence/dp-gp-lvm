@@ -358,9 +358,9 @@ it to compare different hyperparameters for one observed dimension.
   cases.
 - `"optimal"`: all steps minimise the objective at the optimum of `q(U)`.
 
-If the likelihood is not Gaussian, each evaluation sets `q(U)` to its optimum with Newton steps. The gradient of the other
-parameters needs no derivative through these steps: at the optimum, the derivative of the bound with respect to `q(U)`
-is zero (the envelope theorem).
+If the likelihood is not Gaussian, each evaluation sets `q(U)` to its optimum with Newton steps. The gradient of the
+other parameters needs no derivative through these steps: at the optimum, the derivative of the bound with respect to
+`q(U)` is zero (the envelope theorem).
 
 The objective has many local optima, and the first steps of a run select one of them. Thus, `"after-adam"` and
 `"optimal"` give different results:

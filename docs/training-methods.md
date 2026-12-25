@@ -20,7 +20,8 @@ a lower objective, and the tests that measured these methods.
 ## Which method to use
 
 Train more than one seed and compare the objectives. `fit_restarts` does this, and `Estimator` also does `refine` for a
-`DPGPLVM`. Its argument `fit_options` takes the other options of `fit_restarts`, for example `{"warm_up": 400}`. In the tests of this document, these methods were better than plain restarts with the same CPU time:
+`DPGPLVM`. Its argument `fit_options` takes the other options of `fit_restarts`, for example `{"warm_up": 400}`. In the
+tests of this document, these methods were better than plain restarts with the same CPU time:
 
 | Model | Method | Result on new data |
 |---|---|---|

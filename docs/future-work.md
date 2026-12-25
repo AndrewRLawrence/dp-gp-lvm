@@ -141,8 +141,8 @@ The package has constant and linear mean functions, for the time prior and for t
   function diverges from the data quickly after the last point, so it needs a reason from the data.
 - **The parts of a seasonal decomposition.** The prior of a latent dimension can be the sum of a trend, a season, and a
   remainder. The posterior mean of each part has a closed form: the covariance matrix of the part times the weights `w`
-  of [the GP prior](svi-bound.md#the-gp-prior-on-the-latent-space). The package has no method that returns the parts. The
-  sum of the parts is the latent path. This is not true in the data space, because the mapping is not linear.
+  of [the GP prior](svi-bound.md#the-gp-prior-on-the-latent-space). The package has no method that returns the parts.
+  The sum of the parts is the latent path. This is not true in the data space, because the mapping is not linear.
 - **The DP groups with a linear mean in the mapping.** Restarts and `refine` find the true groups much more frequently
   than plain restarts, but less frequently than with a zero mean: the adjusted Rand index was 0.67 against 0.83
   ([results](mean-functions.md#restarts-and-moves-for-the-dp-groups)). About one half of the results without the true
@@ -159,9 +159,9 @@ For a new sequence with many missing values, the fit of q(X\*) can stop in a loc
 data sets of `experiments.hidden_groups --data synthetic --dynamic`, the MRD model with the true groups, and the test
 sequences without one half of the columns. The reference is a fit that starts at the solution for the complete data,
 which a user does not have. On three of the data sets, the lower bound was less than 3 below the reference. On the other
-two, it was 27 and 188 below the reference. There, the error of one of the four test sequences was 1.6 and 1.7 times that
-of the reference. More than one start is an idea to test. But a start from separate fits of the rows was not better, and
-a start at the mean of five training rows was worse.
+two, it was 27 and 188 below the reference. There, the error of one of the four test sequences was 1.6 and 1.7 times
+that of the reference. More than one start is an idea to test. But a start from separate fits of the rows was not
+better, and a start at the mean of five training rows was worse.
 
 ## Missing values at random
 

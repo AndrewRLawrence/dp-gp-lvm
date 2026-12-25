@@ -1,6 +1,6 @@
 """Hidden groups of observed dimensions: the DP-GP-LVM against the Bayesian GP-LVM and MRD.
 
-The observed dimensions come from some independent sources, and their order is random. There are two types of data:
+The observed dimensions come from some different sources, and their order is random. There are two types of data:
 
 - ``synthetic``: samples of Gaussian processes. Each group is a function of one latent dimension that all groups share,
   and of one latent dimension of its own.

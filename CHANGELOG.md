@@ -24,8 +24,8 @@ This file records the notable changes of each version. The format follows
 - `GPPrior`: a Gaussian process prior on the latent space for sequence data. All models take it in the argument
   `latent_prior`. `predict_from_inputs` then interpolates and forecasts, and the other prediction methods take
   `test_inputs` and `test_sequence_ids`. The default is `StandardNormalPrior`, the prior of version 0.1.0a0. The
-  parameters of q(X) with a `GPPrior` have a new meaning, but the same names. Thus, if you saved a model with a `GPPrior`
-  from an earlier development version, train it again.
+  parameters of q(X) with a `GPPrior` have a new meaning, but the same names. Thus, if you saved a model with a
+  `GPPrior` from an earlier development version, train it again.
 - Mean functions: `ConstantMean` and `LinearMean`, for a `GPPrior` and for the mapping of each model
   (`mean_function`). The default is a zero mean. [docs/mean-functions.md](docs/mean-functions.md) gives the cases in
   which a mean function helps.
@@ -49,8 +49,8 @@ This file records the notable changes of each version. The format follows
 - The base classes and the types for an extension, for example a new kernel, are in the modules `dp_gp_lvm.kernels`,
   `dp_gp_lvm.likelihoods`, `dp_gp_lvm.latent_priors`, `dp_gp_lvm.means`, and `dp_gp_lvm.svi`.
 - `experiments.hidden_groups`: the DP-GP-LVM against the Bayesian GP-LVM and MRD, on data with hidden groups of observed
-  dimensions. `experiments.cmu_dynamics`: interpolation and forecast of a walk with the time prior. The other experiments
-  have new options for the extensions ([experiments/README.md](experiments/README.md)).
+  dimensions. `experiments.cmu_dynamics`: interpolation and forecast of a walk with the time prior. The other
+  experiments have new options for the extensions ([experiments/README.md](experiments/README.md)).
 - [docs/training-methods.md](docs/training-methods.md): the training methods, the tests that compare them, and their
   results. [docs/future-work.md](docs/future-work.md) gives the ideas that stay open.
 - [docs/legacy-quirks.md](docs/legacy-quirks.md#errata-of-the-papers) gives the errata of the papers.
@@ -75,21 +75,25 @@ same names. Change your code as follows:
 - Some functions and classes that no document describes do not exist, or have a different name or different arguments:
   `mvn_log_pdf`, `log_normal_log_pdf`, `make_optimiser`, `initial_test_mean`, `fit_test_latents`, `TestLatents`,
   `frozen`, and `AdamName`.
-- An experiment stops if a saved result has other options. Before, it kept the old result. A result of version 0.1.0a0 has
-  no values for the new options, so it always stops the experiment. Use `--force` or a different `--output`.
+- An experiment stops if a saved result has other options. Before, it kept the old result. A result of version 0.1.0a0
+  has no values for the new options, so it always stops the experiment. Use `--force` or a different `--output`.
 - In the result files of the experiments, the key `predicted_covar` is now `predicted_variance`, with the shape of the
   data.
 
 These changes are compatible:
 
 - One core computes the collapsed lower bound for training data, new data, and missing data of all models. It uses the
-  data only through sums over the rows, so a step of a prediction uses only the test rows. If the noise is not small, the
-  results change only by rounding errors.
+  data only through sums over the rows, so a step of a prediction uses only the test rows. If the noise is not small,
+  the results change only by rounding errors. For 400 rows and 50 inducing points, the time of one training step
+  decreased to 9% for `BayesianGPLVM`, to 8% for `MRD`, and to 73% for `DPGPLVM`. The time of one step of a fit of 20
+  test rows decreased to between 2% and 6%. But for 100 to 200 rows, a training step of `DPGPLVM` takes 10% to 30% more
+  time, because the formula for data with little noise has more operations.
 - The default of the `optimiser` argument of `fit` and `fit_restarts` is `None`. It selects `"adam-lbfgs"`, as before,
   or `"adam"` for a model with new samples in each step.
 - `fit` is faster for `BayesianGPLVM` if `D` is more than `4 N`, and for `MRD` if a view has more than `4 N` columns. It
-  uses an `N x N` matrix in place of the data, as in Damianou et al. (2016), section 3.4. Thus, do not change the training
-  data in a callback of `fit`. For the same speed in your own training loop, use the context `model.constant_data()`.
+  uses an `N x N` matrix in place of the data, as in Damianou et al. (2016), section 3.4. Thus, do not change the
+  training data in a callback of `fit`. For the same speed in your own training loop, use the context
+  `model.constant_data()`.
 - `BayesianGPLVM` and `MRD` allow as many inducing points as observations, as `DPGPLVM`.
 - A second prediction of the same model gives the same result. Before, the first values of q(X\*) had random noise.
 - The fit of q(X\*) to test data has better starts, so the predictions can change. For data with little noise or with

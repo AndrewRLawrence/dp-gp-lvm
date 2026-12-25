@@ -187,9 +187,10 @@ For a model, use the argument `latent_prior=GPPrior(times, ARDMatern32Kernel)` a
 - `predict` needs no test data. It interpolates or forecasts the sequence. To predict missing values of new rows, give
   their times: `estimator.impute(y_test, inputs=np.arange(90, 100))`.
 - For more than one sequence, give `sequence_ids`. The sequences are then independent in the prior.
-- For cyclic motion, for example a walk, use a kernel with a periodic part: `SumKernel.of(ARDRBFKernel,
+- For cyclic motion, for example a walk, try a kernel with a periodic part: `SumKernel.of(ARDRBFKernel,
   ARDPeriodicKernel)`. If you know the period, give it: `GPPrior(times, kernel, initial={"k1_period": 33.0})`. If you
-  do not, the model learns a period, but it can be a wrong one.
+  do not, the model learns a period, but it can be a wrong one. The standard deviations of such a forecast can be too
+  small.
 - To forecast data with a trend, give a linear mean to the prior: `GPPrior(times, mean_function=LinearMean)`. Without
   it, a forecast far from the data returns to the mean. Do not use it for data without a trend.
 - The models also take `mean_function=LinearMean` for the mapping from the latent space to the data. Do not use it to
@@ -276,8 +277,11 @@ Each model has these methods:
 ## Experiments
 
 The `experiments` directory contains the experiments of the paper and of the thesis, with the legacy hyperparameters as
-defaults. It also has two new experiments, `hidden_groups` and `cmu_dynamics`.
-[experiments/README.md][experiments] describes the options, the result files, and some results.
+defaults. It also has two new experiments, `hidden_groups` and `cmu_dynamics`. They show the benefit of the groups. On
+synthetic data with hidden groups of observed dimensions, the error of the DP-GP-LVM for missing values is about one
+half of that of the Bayesian GP-LVM, and near to that of MRD with the true groups. With the time prior, the DP-GP-LVM
+also fills a gap in a walk better than the Bayesian GP-LVM on almost all of 12 walks.
+[experiments/README.md][experiments] gives these results and their limits, the options, and the result files.
 
 | Command | Result | Data |
 |---|---|---|
