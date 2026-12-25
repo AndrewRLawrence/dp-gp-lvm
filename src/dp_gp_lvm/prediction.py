@@ -12,7 +12,7 @@ from torch import nn
 from dp_gp_lvm._numerics import positive
 from dp_gp_lvm.optim import OptimiserName, minimise
 
-#: The initial free variance of a test point that does not start at q(x) of a training point.
+#: The initial free variance of each test point in the first start of a fit.
 TEST_INITIAL_VARIANCE = 1.0
 
 

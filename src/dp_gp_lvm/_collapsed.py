@@ -403,11 +403,12 @@ class SingleViewModel(CollapsedModel):
         y_test : array_like
             The test data, with the shape ``(N*, D)``. ``NaN`` marks a missing value.
         iterations : int, default 1000
-            The maximum number of optimiser steps.
+            The maximum number of optimiser steps from each start.
         learning_rate : float, default 0.05
             The Adam learning rate.
         use_pca : bool, default False
-            If true, start q(X*) at the PCA of the test data. If false, start at the nearest training points.
+            If true, start q(X*) at the PCA of the test data. If false, start at the nearest training points, one time
+            with large variances and one time with their variances, and keep the result with the higher lower bound.
         optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
             The optimiser. See :func:`~dp_gp_lvm.optim.minimise`.
         test_inputs, test_sequence_ids : array_like, optional
@@ -445,11 +446,12 @@ class SingleViewModel(CollapsedModel):
             other ``D - Do`` dimensions. Or give all dimensions with the shape ``(N*, D)`` and ``NaN`` for each
             missing value: the model predicts all ``D`` dimensions.
         iterations : int, default 1000
-            The maximum number of optimiser steps.
+            The maximum number of optimiser steps from each start.
         learning_rate : float, default 0.05
             The Adam learning rate.
         use_pca : bool, default False
-            If true, start q(X*) at the PCA of the test data. If false, start at the nearest training points.
+            If true, start q(X*) at the PCA of the test data. If false, start at the nearest training points, one time
+            with large variances and one time with their variances, and keep the result with the higher lower bound.
         optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
             The optimiser. See :func:`~dp_gp_lvm.optim.minimise`.
         test_inputs, test_sequence_ids : array_like, optional

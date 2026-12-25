@@ -132,6 +132,17 @@ def test_psi_2_with_some_points_at_a_time_is_the_same_statistic(
         torch.testing.assert_close(ours, reference, rtol=1e-11, atol=1e-13)
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_psi_2_covariance_of_a_far_point_has_finite_gradients(dtype: torch.dtype) -> None:
+    """``e^δ`` is very large for a far point. The Cholesky factors of the bound multiply the gradient by up to 1e8."""
+    ones = torch.ones((1, 1), dtype=dtype)
+    inputs = [(value * ones).requires_grad_() for value in (1.0, 100.0, 0.7)]
+    gamma, mean, variance = inputs
+    covariance = ARDRBFKernel(gamma, ones).psi_2_covariance(0.0 * ones, mean, variance)
+    for value in (covariance, *torch.autograd.grad(1e8 * covariance.sum(), inputs)):
+        torch.testing.assert_close(value, torch.zeros_like(value))
+
+
 def test_hyperparameters_build_and_select(setup: dict[str, np.ndarray]) -> None:
     kernel = kernel_of(setup)
     assert ARDRBFKernel.hyperparameter_shapes(Q) == {"ard_weights": (Q,), "signal_variance": (1,)}

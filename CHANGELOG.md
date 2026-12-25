@@ -87,11 +87,20 @@ These changes are compatible:
   change the data in this way.
 - `BayesianGPLVM` and `MRD` allow as many inducing points as observations, as `DPGPLVM`.
 - The first values of q(X\*) have a fixed seed. Thus, a second prediction of the same model gives the same result.
+- The fit of q(X\*) to test data has two starts: the variances 1, as before, and the variances of the nearest training
+  rows. It keeps the result with the higher lower bound. For data with little noise, the predictions are much more
+  accurate. The default predictions can thus change.
+- A model gives a warning if its floating point type is not float64.
 - An experiment stops if a saved result has other options. Before, it kept the old result.
 - The skin cancer experiment makes its data from the CSV file. The data are the same as before.
 
 ### Fixed
 
+- The collapsed lower bound and its predictions are accurate for data with little noise. Before, the rounding errors of
+  the psi statistics could make the bound too high by many nats. The training then stopped too early, or a Cholesky
+  factorisation failed.
+- `fit` does not return a model with `NaN` parameters. Before, an L-BFGS step could accept a point with a finite
+  objective and a `NaN` gradient.
 - The documentation of `DPGPLVM` no longer calls each value of `elbo()` a lower bound. With the default
   `expectation="plug_in"`, the value can be above the log evidence. The computed values do not change.
 - `experiments.synthetic` gives the same data on each computer, except for rounding errors. Before, a rounding error

@@ -20,7 +20,7 @@ from typing import Self
 import torch
 from torch.nn import functional
 
-from dp_gp_lvm._numerics import LOG_2PI, batch_eye, inverse_lower, jittered_cholesky, solve_lower, transpose
+from dp_gp_lvm._numerics import LOG_2PI, add_identity, inverse_lower, jittered_cholesky, solve_lower, transpose
 from dp_gp_lvm._numerics import trace as batch_trace
 from dp_gp_lvm.kernels import ARDRBFKernel
 from dp_gp_lvm.means import MeanFunction, PsiMeanFunction, check_mean_function
@@ -99,10 +99,9 @@ def inducing_cholesky(kernel: CollapsedKernel, inducing_input: torch.Tensor) -> 
     if not isinstance(kernel, KernelWithMean):
         return jittered_cholesky(kernel.covariance_matrix(inducing_input))
     l_uu = inducing_cholesky(kernel.kernel, inducing_input)
-    batch, num_inducing, _ = l_uu.shape
     num_weights = kernel.mean_function.num_weights
-    weight_rows = functional.pad(batch_eye(num_weights, batch, l_uu), (num_inducing, 0))
-    return torch.cat([functional.pad(l_uu, (0, num_weights)), weight_rows], dim=-2)
+    ones = functional.pad(l_uu.new_ones(num_weights), (l_uu.shape[-1], 0))
+    return functional.pad(l_uu, (0, num_weights, 0, num_weights)) + torch.diag(ones)
 
 
 def whiten(l_uu: torch.Tensor, matrices: torch.Tensor) -> torch.Tensor:
@@ -116,8 +115,7 @@ def cholesky_a(beta: torch.Tensor, whitened_psi_2: torch.Tensor) -> torch.Tensor
     ``beta`` has the noise precisions, with the shape ``(B, 1)``, and ``whitened_psi_2`` has the matrices
     ``L⁻¹ Ψ2 L⁻ᵀ``.
     """
-    batch, size, _ = whitened_psi_2.shape
-    return torch.linalg.cholesky(beta.unsqueeze(-1) * whitened_psi_2 + batch_eye(size, batch, whitened_psi_2))
+    return torch.linalg.cholesky(add_identity(beta.unsqueeze(-1) * whitened_psi_2))
 
 
 @dataclass(frozen=True)
@@ -322,8 +320,7 @@ class View:
         With ``weights``, the results are the moments of the mixture of the predictions with each kernel.
         """
         u_mean, u_covariance = self.posterior(statistics)
-        batch, size, _ = u_covariance.shape
-        reduction = batch_eye(size, batch, u_covariance) - u_covariance
+        reduction = add_identity(-u_covariance)
         psi_1 = self._whitened_psi_1(mean, variance)
         variances = []
         for index in range(mean.shape[0]):

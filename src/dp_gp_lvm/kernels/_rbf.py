@@ -164,7 +164,7 @@ class ARDRBFKernel(ElementaryKernel):
         delta_features = torch.cat([linear, z_0 * z_1, (z_0 - z_1) ** 2])
         gamma = self.ard_weights.unsqueeze(1)  # (B, 1, Q)
         log_scale = 2.0 * torch.log(self.signal_variance).unsqueeze(-1)
-        limit = 0.98 * math.log(torch.finfo(gamma.dtype).max)
+        limit = -2.5 * math.log(torch.finfo(gamma.dtype).eps)
         rows = latent_mean.shape[0]
         if latent_mean.device.type == "cpu":
             rows = max(1, PSI_2_ELEMENTS // (gamma.shape[0] * len(first)))
@@ -177,7 +177,7 @@ class ARDRBFKernel(ElementaryKernel):
             product = torch.cat([constant, weight * mean, -0.5 * weight], dim=-1) @ product_features  # (B, N, P)
             constant = (0.5 * torch.log1p(u**2 / (1.0 + 2.0 * u)) + ratio * mean**2).sum(dim=-1, keepdim=True)
             delta = torch.cat([constant, -ratio * mean, ratio, -0.5 * ratio * u], dim=-1) @ delta_features
-            if delta.detach().max() > limit:  # An overflow, but the product of the expected values is then zero.
+            if delta.detach().max() > limit:  # E[k(z, x) k(z', x)] is then less than σ⁴ e^-δ, which is negligible.
                 delta = delta.clamp_max(limit)
             total = total + (torch.exp(product) * torch.expm1(delta)).sum(dim=1)
         pair_of = torch.empty((num_inducing, num_inducing), dtype=torch.long, device=inducing_input.device)

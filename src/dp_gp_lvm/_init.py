@@ -97,15 +97,14 @@ def pca_latent_init(y: np.ndarray, num_latent_dims: int, *, warn: bool = False) 
 def nearest_observed_neighbour(x_train: np.ndarray, x_test: np.ndarray) -> np.ndarray:
     """Return, for each test row, the index of the nearest training row, for data with missing values.
 
-    The distance between two rows is the mean squared difference of the values that the two rows have. The function
-    uses matrix products, so its largest array has the shape ``(N, N*)``. A test row that has no value in common with
-    a training row gets the index 0. ``x_train`` has the shape ``(N, K)`` and ``x_test`` has the shape ``(N*, K)``.
-    ``NaN`` marks a missing value.
+    The distance between two rows is the mean squared difference of the values that the two rows have. A test row that
+    has no value in common with a training row gets the index 0. ``x_train`` has the shape ``(N, K)`` and ``x_test``
+    has the shape ``(N*, K)``. ``NaN`` marks a missing value.
     """
-    observed_train = (~np.isnan(x_train)).astype(np.float64)
-    observed_test = (~np.isnan(x_test)).astype(np.float64)
-    train, test = np.nan_to_num(x_train, nan=0.0), np.nan_to_num(x_test, nan=0.0)
-    sums = (train**2) @ observed_test.T + observed_train @ (test**2).T - 2.0 * train @ test.T
-    counts = observed_train @ observed_test.T
-    distances = np.where(counts > 0.0, np.maximum(sums, 0.0) / np.maximum(counts, 1.0), np.inf)
-    return np.argmin(distances, axis=0)
+    nearest = np.zeros(len(x_test), dtype=np.int64)
+    for index, row in enumerate(x_test):
+        squares = (x_train - row) ** 2
+        counts = np.count_nonzero(~np.isnan(squares), axis=1)
+        distances = np.where(counts > 0, np.nansum(squares, axis=1) / np.maximum(counts, 1), np.inf)
+        nearest[index] = np.argmin(distances)
+    return nearest

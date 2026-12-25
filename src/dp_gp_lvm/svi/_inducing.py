@@ -32,7 +32,7 @@ from collections.abc import Mapping
 
 import torch
 
-from dp_gp_lvm._numerics import LOG_2PI, solve_lower, transpose
+from dp_gp_lvm._numerics import LOG_2PI, add_identity, solve_lower, transpose
 from dp_gp_lvm.likelihoods import GaussianLikelihood, Likelihood
 from dp_gp_lvm.svi._bound import function_moments, whitened_kl
 
@@ -118,12 +118,11 @@ class _Bound:
         definite with them. If the precision of a step is not, the curvatures become zero for that observed dimension.
         """
         curvature = -2.0 * gradient_variance
-        identity = torch.eye(self.features.shape[1], dtype=f_mean.dtype, device=f_mean.device)
-        precision = identity + (self.features * curvature.unsqueeze(1)) @ transpose(self.features)
+        precision = add_identity((self.features * curvature.unsqueeze(1)) @ transpose(self.features))
         if bool((curvature < 0.0).any()):
             indefinite = torch.linalg.cholesky_ex(precision).info > 0
             curvature = torch.where(indefinite.unsqueeze(-1), curvature.clamp_min(0.0), curvature)
-            precision = identity + (self.features * curvature.unsqueeze(1)) @ transpose(self.features)
+            precision = add_identity((self.features * curvature.unsqueeze(1)) @ transpose(self.features))
         linear = self.features @ (gradient_mean + curvature * f_mean).unsqueeze(-1)
         return precision, linear
 
@@ -260,10 +259,9 @@ def gaussian_optimum_bound(
         The bound of each observed dimension with each set of hyperparameters, with the shape ``(B, J)``.
     """
     scaled = weight * noise_precision
-    identity = torch.eye(features.shape[1], dtype=features.dtype, device=features.device)
     projected = features @ transpose(target)
     if observed is None:
-        factor = torch.linalg.cholesky(identity + scaled.unsqueeze(-1) * (features @ transpose(features)))
+        factor = torch.linalg.cholesky(add_identity(scaled.unsqueeze(-1) * (features @ transpose(features))))
         fit = (solve_lower(factor, projected) ** 2).sum(dim=1)
         log_det = torch.log(torch.diagonal(factor, dim1=-2, dim2=-1)).sum(dim=-1, keepdim=True)
         count: float | torch.Tensor = weight * target.shape[-1]
@@ -271,7 +269,7 @@ def gaussian_optimum_bound(
     else:
         # One product for each observed dimension needs much less memory than one product for all.
         gram = torch.stack([(features * row.unsqueeze(1)) @ transpose(features) for row in observed.unbind(1)], dim=1)
-        factor = torch.linalg.cholesky(identity + scaled.reshape(-1, 1, 1, 1) * gram)
+        factor = torch.linalg.cholesky(add_identity(scaled.reshape(-1, 1, 1, 1) * gram))
         fit = (solve_lower(factor, transpose(projected).unsqueeze(-1)) ** 2).sum(dim=(-2, -1))
         log_det = torch.log(torch.diagonal(factor, dim1=-2, dim2=-1)).sum(dim=-1)
         count = weight * observed.sum(dim=-1)

@@ -65,7 +65,6 @@ MODULES: dict[ModuleType, list[str]] = {
         "LatentPrior",
         "Posterior",
         "JointLatents",
-        "INITIAL_LAMBDA",
     ],
     means: [*TOP_LEVEL["mean functions"], "MeanFunction", "PsiMeanFunction"],
     svi: [

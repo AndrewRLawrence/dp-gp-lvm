@@ -188,7 +188,7 @@ def test_nearest_neighbour_returns_the_first_of_ties() -> None:
 
 
 def test_nearest_observed_neighbour_agrees_with_explicit_distances(rng: np.random.Generator) -> None:
-    """The matrix products give the mean squared difference over the values that the two rows have."""
+    """The distance is the mean squared difference of the values that the two rows have."""
     train, test = rng.standard_normal((30, 6)), rng.standard_normal((9, 6))
     train[rng.random(train.shape) < 0.3] = np.nan
     test[rng.random(test.shape) < 0.3] = np.nan
@@ -209,3 +209,14 @@ def test_nearest_observed_neighbour_without_missing_values_is_the_nearest_neighb
     distances = ((test[:, None] - train) ** 2).sum(axis=-1)
     np.testing.assert_array_equal(nearest_observed_neighbour(train, test), distances.argmin(axis=1))
     np.testing.assert_array_equal(nearest_observed_neighbour(train, train[[5, 17]]), [5, 17])
+
+
+@pytest.mark.parametrize(("dtype", "offset"), [(np.float32, 1e3), (np.float64, 1e8)])
+def test_nearest_observed_neighbour_is_correct_for_a_large_offset(
+    dtype: type[np.floating], offset: float, rng: np.random.Generator
+) -> None:
+    """Matrix products ``x² - 2 x x' + x'²`` lose the small distances. The differences of the rows are exact."""
+    train = (offset + rng.standard_normal((50, 5))).astype(dtype)
+    test = (offset + rng.standard_normal((20, 5))).astype(dtype)
+    exact = ((test[:, None].astype(np.longdouble) - train) ** 2).sum(axis=-1)
+    np.testing.assert_array_equal(nearest_observed_neighbour(train, test), exact.argmin(axis=1))

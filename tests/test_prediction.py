@@ -109,19 +109,54 @@ def test_the_two_forms_of_missing_data_give_the_same_result(data: tuple[np.ndarr
     assert model._rng.bit_generator.state == state
 
 
-def test_a_test_point_starts_at_the_nearest_training_point(
+def test_test_points_start_at_the_nearest_training_points(
     data: tuple[np.ndarray, np.ndarray], rng: np.random.Generator
 ) -> None:
     model = BayesianGPLVM(data[0], Q, M, seed=0)
     randomise(model, rng)
-    initial = model._initial_test_latents(model.y_train, model.y_train[:3])
-    torch.testing.assert_close(initial.mean, model.x_mean[:3], atol=0.05, rtol=0.0)
-    assert torch.equal(initial.variance_raw, model.x_covar_raw[:3])
+    wide, narrow = model._initial_test_latents(model.y_train, model.y_train[:3])
+    torch.testing.assert_close(wide.mean, model.x_mean[:3], atol=0.05, rtol=0.0)
+    assert torch.equal(narrow.mean, wide.mean)
+    torch.testing.assert_close(wide.variance, torch.ones_like(wide.variance))
+    assert torch.equal(narrow.variance_raw, model.x_covar_raw[:3])
+
+
+def test_a_fit_of_test_data_keeps_the_better_start(
+    data: tuple[np.ndarray, np.ndarray], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    y_train, y_test = data
+    model = BayesianGPLVM(y_train, Q, M, seed=0)
+    fit(model, 50)
+    starts = model._initial_test_latents
+    fits = []
+    for index in (0, 1):
+        monkeypatch.setattr(model, "_initial_test_latents", lambda *args, i=index, **kw: [starts(*args, **kw)[i]])
+        fits.append(model.predict_new_latent_variables(y_test, iterations=5))
+    monkeypatch.undo()
+    best = max(fits, key=lambda result: float(result.bound.lower_bound))
+    assert fits[0].history != fits[1].history
+    assert model.predict_new_latent_variables(y_test, iterations=5).history == best.history
+
+
+def test_a_fit_of_test_data_can_fail_from_one_start(
+    data: tuple[np.ndarray, np.ndarray], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With little noise, a Cholesky factorisation can fail. NaN in the start has the same effect here."""
+    y_train, y_test = data
+    model = BayesianGPLVM(y_train, Q, M, seed=0)
+    good = model._initial_test_latents(model.y_train, torch.as_tensor(y_test))[1]
+    bad = TestLatents(torch.full_like(good.mean, torch.nan), good.variance_raw)
+    monkeypatch.setattr(model, "_initial_test_latents", lambda *args, **kwargs: [bad, good])
+    assert np.isfinite(model.predict_new_latent_variables(y_test, iterations=5).history).all()
+    monkeypatch.setattr(model, "_initial_test_latents", lambda *args, **kwargs: [bad, bad])
+    with pytest.raises(torch.linalg.LinAlgError):
+        model.predict_new_latent_variables(y_test, iterations=5)
+    assert all(parameter.requires_grad for parameter in model.parameters())
 
 
 @pytest.mark.parametrize("family", [BayesianGPLVM, DPGPLVM])
 def test_missing_data_with_little_noise_are_accurate(family: type[BayesianGPLVM | DPGPLVM]) -> None:
-    """The bound has many local optima here. With a start at the variance 1, the errors are 1.49 and 1.36."""
+    """The bound has many local optima here. From the start with the variances 1, the error can be more than 1."""
     rng = np.random.default_rng(0)
     x = np.sort(rng.uniform(-2.0, 2.0, 40))[:, None]
     functions = np.sin(rng.uniform(0.5, 2.0, 8) * x + rng.uniform(0.0, 6.0, 8))
@@ -138,7 +173,7 @@ def test_pca_start_uses_the_columns_without_missing_values(data: tuple[np.ndarra
     model = BayesianGPLVM(y_train, Q, M, seed=0)
     y = torch.as_tensor(y_test.copy())
     y[0, 1] = torch.nan
-    initial = model._initial_test_latents(model.y_train, y, use_pca=True)
+    (initial,) = model._initial_test_latents(model.y_train, y, use_pca=True)
     expected = pca_latent_init(y_test[:, [0, 2, 3, 4, 5]], Q)
     np.testing.assert_allclose(initial.mean.detach().numpy(), expected, rtol=1e-12)
     torch.testing.assert_close(initial.variance, torch.ones_like(initial.variance))

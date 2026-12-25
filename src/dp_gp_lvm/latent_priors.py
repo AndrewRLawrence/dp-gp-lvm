@@ -5,15 +5,19 @@ other terms use only the marginal mean and variance of each latent point. Thus, 
 from the free parameters of q(X) to the marginals, and the KL divergence.
 
 The GP prior is the dynamical prior of Damianou et al. (2016), section 3.3.2. Each latent dimension is a function of
-an observed input, for example the time:
+an observed input, for example the time. The best Gaussian q(X) has the form of an exact GP regression: each latent
+point has one pseudo-observation :math:`\tilde x_{nq}` with the noise variance :math:`r_{nq}`.
 
 .. math::
 
     p(X \mid t) = \prod_q N(x_q \mid 0, K_t), \qquad
-    q(X) = \prod_q N(x_q \mid K_t \bar\mu_q, (K_t^{-1} + \Lambda_q)^{-1})
+    q(x_q) \propto N(x_q \mid 0, K_t) \prod_n N(\tilde x_{nq} \mid x_{nq}, r_{nq})
 
-The free parameters are :math:`\bar\mu` and the diagonal of :math:`\Lambda_q`, so their number is the same as for the
-standard normal prior.
+The pseudo-observations and their noise variances are the free parameters, so their number is the same as for the
+standard normal prior. Damianou et al. have the free parameters :math:`\Lambda_q = R_q^{-1}` and
+:math:`\bar\mu_q = (K_t + R_q)^{-1} \tilde x_q`, with :math:`R_q = \mathrm{diag}(r_q)`. The two forms give the same
+distributions. But the pseudo-observations have the scale of the latent points, and the training converges faster with
+them.
 
 A mean function with Gaussian weights, for example a linear trend, adds its covariance to :math:`K_t`. The prior
 integrates the weights out (Rasmussen and Williams 2006, eq. 2.40), so the equations above do not change.
@@ -32,24 +36,21 @@ from torch import nn
 
 from dp_gp_lvm._numerics import (
     DTYPE,
+    JITTER,
     ArrayInput,
+    add_identity,
     as_tensor,
     check_dtype,
     inverse_lower,
     inverse_softplus,
     positive,
-    solve_lower,
+    transpose,
 )
 from dp_gp_lvm.distributions import kl_standard_normal
 from dp_gp_lvm.kernels import ARDRBFKernel, Kernel, KernelFamily
 from dp_gp_lvm.means import MeanFunction
 
-__all__ = ["INITIAL_LAMBDA", "GPPrior", "JointLatents", "LatentPrior", "Posterior", "StandardNormalPrior"]
-
-#: The initial value of the diagonal of ``Λ`` for the GP prior. The first q(X) is the GP regression on the initial
-#: means with the noise variance ``1 / Λ``. The marginal variance is 0.5 for a point that is far from the other points,
-#: and less for a point that has near points.
-INITIAL_LAMBDA = 1.0
+__all__ = ["GPPrior", "JointLatents", "LatentPrior", "Posterior", "StandardNormalPrior"]
 
 #: The number of length scales of the time kernel in the range of the inputs, for the initial ARD weights.
 INITIAL_LENGTH_SCALES = 10.0
@@ -57,6 +58,10 @@ INITIAL_LENGTH_SCALES = 10.0
 #: The number of periods in the range of the inputs, for the initial period of a periodic time kernel. This is the
 #: longest period that occurs two times in the data. A first value that is too short stays at a short period.
 INITIAL_PERIODS = 2.0
+
+#: The maximum number of points in a batch of sequences, if a batch has more than one sequence. The kernel has a value
+#: for each pair of points in a batch, also for the pairs in different sequences, so a larger batch is slower.
+SEQUENCE_BATCH = 128
 
 #: The start of the name of each hyperparameter of the mean function, for example ``"mean_slope_variance"``.
 MEAN_PREFIX = "mean_"
@@ -122,25 +127,20 @@ class LatentPrior(nn.Module, ABC):
     def check_num_points(self, num_points: int) -> None:
         """Raise an error if the prior does not fit the number of training points ``N``."""
 
-    @abstractmethod
-    def initial_free_mean(self, mean: torch.Tensor) -> torch.Tensor:
-        """Return the free means that give the marginal means ``mean``, or values near them."""
-
-    @abstractmethod
-    def initial_free_variance(self, variance: float) -> float:
-        """Return the initial value of each free variance, for the marginal variance that the model asks for."""
-
-    @abstractmethod
     def initial_test_free_mean(
         self,
         mean: torch.Tensor,
+        free_mean: torch.Tensor,
+        free_variance: torch.Tensor,
         test_inputs: ArrayInput | None = None,
         test_sequence_ids: ArrayInput | None = None,
     ) -> torch.Tensor:
-        """Return the initial free means of the test points.
+        """Return the initial free means of the test points, with the shape ``(N*, Q)``.
 
-        ``mean`` has the marginal means that the model proposes for the test points, with the shape ``(N*, Q)``.
+        ``mean`` has the values that the model proposes. The default is to use them.
         """
+        del free_mean, free_variance, test_inputs, test_sequence_ids
+        return mean
 
     @abstractmethod
     def posterior(self, free_mean: torch.Tensor, free_variance: torch.Tensor) -> Posterior:
@@ -181,27 +181,6 @@ class StandardNormalPrior(LatentPrior):
     @override
     def check_num_points(self, num_points: int) -> None:
         """Do nothing. The prior fits each number of training points."""
-
-    @override
-    def initial_free_mean(self, mean: torch.Tensor) -> torch.Tensor:
-        """Return ``mean``. The free means are the marginal means."""
-        return mean
-
-    @override
-    def initial_free_variance(self, variance: float) -> float:
-        """Return ``variance``. The free variances are the marginal variances."""
-        return variance
-
-    @override
-    def initial_test_free_mean(
-        self,
-        mean: torch.Tensor,
-        test_inputs: ArrayInput | None = None,
-        test_sequence_ids: ArrayInput | None = None,
-    ) -> torch.Tensor:
-        """Return ``mean``. The free means are the marginal means."""
-        del test_inputs, test_sequence_ids
-        return mean
 
     @override
     def posterior(self, free_mean: torch.Tensor, free_variance: torch.Tensor) -> Posterior:
@@ -305,7 +284,7 @@ class GPPrior(LatentPrior):
     the model.
 
     The cost of one evaluation is ``O(Q N³)`` for a sequence with ``N`` points. The prior does not need the inverse of
-    ``K_t``. It uses the Cholesky factor of ``B_q = I + Λ_q^½ K_t Λ_q^½``, which has no eigenvalue less than one.
+    ``K_t``. It uses the Cholesky factor of ``B_q = I + R_q^-½ K_t R_q^-½``, which has no eigenvalue less than one.
 
     The mean function gets the inputs on a scale where the training inputs are in the range from -1 to 1. Thus, the
     unit of the inputs does not change the prior of the weights. At the ends of the range, a linear mean function adds
@@ -509,38 +488,50 @@ class GPPrior(LatentPrior):
         return self._covariance(self.inputs, self.sequence_ids)
 
     @staticmethod
-    def _cholesky_b(k: torch.Tensor, free_variance: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return ``Λ^½`` with the shape ``(Q, N)`` and the Cholesky factors of ``B_q`` with the shape ``(Q, N, N)``.
+    def _regression(k: torch.Tensor, free_mean: torch.Tensor, noise: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return ``F_q`` with ``F_qᵀ F_q = (K + R_q)⁻¹``, and the weights ``(K + R_q)⁻¹ x̃_q``.
 
-        ``Λ`` can be zero: that point then adds no evidence to q(X). The lower limit keeps the gradient of the square
-        root finite at zero.
+        ``k`` has the shape ``(..., N, N)``. ``free_mean``, ``noise``, and the weights have the shape ``(..., N, Q)``.
+        ``F`` has the shape ``(Q, ..., N, N)``.
         """
-        sqrt_lambda = torch.sqrt(free_variance.clamp_min(torch.finfo(free_variance.dtype).tiny)).T
-        eye = torch.eye(k.shape[0], dtype=k.dtype, device=k.device)
-        return sqrt_lambda, torch.linalg.cholesky(sqrt_lambda.unsqueeze(-1) * k * sqrt_lambda.unsqueeze(-2) + eye)
+        scale = torch.rsqrt(noise).movedim(-1, 0)
+        l_b = torch.linalg.cholesky(add_identity(scale.unsqueeze(-1) * k * scale.unsqueeze(-2)))
+        factor = inverse_lower(l_b) * scale.unsqueeze(-2)
+        weights = transpose(factor) @ (factor @ free_mean.movedim(-1, 0).unsqueeze(-1))
+        return factor, weights.squeeze(-1).movedim(0, -1)
+
+    @staticmethod
+    def _sequence_rows(ids: torch.Tensor) -> list[torch.Tensor]:
+        """Return the rows of each sequence, in batches ``(S, L)`` of ``S`` sequences with the same length ``L``."""
+        lengths = ids.unique(return_counts=True)[1].tolist()
+        rows = torch.argsort(ids, stable=True).split(lengths)
+        batches = []
+        for length in sorted(set(lengths)):
+            same_length = torch.stack([row for row in rows if len(row) == length])
+            batches += same_length.split(max(1, SEQUENCE_BATCH // length))
+        return batches
 
     def _posterior(
         self, inputs: torch.Tensor, ids: torch.Tensor | None, free_mean: torch.Tensor, free_variance: torch.Tensor
     ) -> Posterior:
         """Return :meth:`posterior` for points with some inputs and sequence ids.
 
-        For each latent dimension, the mean is ``K μ̄_q``, the variances are the diagonal of
-        ``(K⁻¹ + Λ_q)⁻¹ = K - K Λ^½ B⁻¹ Λ^½ K``, and the KL divergence is
-        ``½ [tr(B_q⁻¹) + μ̄_qᵀ K μ̄_q - N + log|B_q|]``. Sequences are independent, so each one has its own matrices.
+        For each latent dimension, the mean is ``K w_q`` with the weights ``w_q = (K + R_q)⁻¹ x̃_q``. The variances are
+        the diagonal of ``R_q - R_q (K + R_q)⁻¹ R_q``. With ``B_q = I + R_q^-½ K R_q^-½``, the KL divergence is
+        ``½ [log|B_q| + w_qᵀ K w_q - tr(R_q⁻¹ S_q)]``, where ``S_q`` is the covariance matrix of q(x_q).
         """
-        if ids is not None:
-            rows = [torch.nonzero(ids == value).squeeze(-1) for value in ids.unique()]
-            parts = [self._posterior(inputs[row], None, free_mean[row], free_variance[row]) for row in rows]
-            order = torch.argsort(torch.cat(rows))
-            means, variances, divergences = zip(*parts, strict=True)
-            return Posterior(torch.cat(means)[order], torch.cat(variances)[order], torch.stack(divergences).sum())
-        k = self._covariance(inputs, None)
-        mean = k @ free_mean
-        sqrt_lambda, l_b = self._cholesky_b(k, free_variance)
-        variance = (torch.diagonal(k) - (solve_lower(l_b, sqrt_lambda.unsqueeze(-1) * k) ** 2).sum(dim=1)).T
-        trace = (inverse_lower(l_b) ** 2).sum()
-        log_det = 2.0 * torch.log(torch.diagonal(l_b, dim1=-2, dim2=-1)).sum()
-        kl = 0.5 * (trace + (free_mean * mean).sum() - free_mean.numel() + log_det)
+        ids = inputs.new_zeros(len(inputs)) if ids is None else ids
+        noise = free_variance + JITTER
+        mean, variance, weights = (torch.empty_like(free_mean) for _ in range(3))
+        log_det = -torch.log(noise).sum()
+        for rows in self._sequence_rows(ids):
+            blocks = self._covariance(inputs[rows.flatten()], None).reshape(*rows.shape, *rows.shape)
+            k = torch.diagonal(blocks, dim1=0, dim2=2).movedim(-1, 0)
+            factor, weights[rows] = self._regression(k, free_mean[rows], noise[rows])
+            mean[rows] = k @ weights[rows]
+            variance[rows] = noise[rows] * (1.0 - noise[rows] * (factor**2).sum(dim=-2).movedim(0, -1))
+            log_det = log_det - 2.0 * torch.log(torch.diagonal(factor, dim1=-2, dim2=-1)).sum()
+        kl = 0.5 * (log_det + (weights * mean).sum() - (variance / noise).sum())
         return Posterior(mean, variance, kl)
 
     @override
@@ -560,53 +551,24 @@ class GPPrior(LatentPrior):
             raise ValueError(msg)
 
     @override
-    def initial_free_mean(self, mean: torch.Tensor) -> torch.Tensor:
-        """Return the free means ``(K_t + Λ⁻¹)⁻¹ mean``, with the initial ``Λ``.
-
-        The first q(X) is then the GP regression on ``mean`` with the noise variance ``1 / Λ``, so the marginal means
-        are a smooth version of ``mean``. Free means that give ``mean`` exactly have a very large KL divergence,
-        because ``mean`` is not smooth. Training then removes the latent dimensions, and it does not recover them.
-        """
-        with torch.no_grad():
-            k = self._train_covariance()
-            eye = torch.eye(k.shape[0], dtype=k.dtype, device=k.device)
-            return torch.linalg.solve(k + eye / INITIAL_LAMBDA, mean)
-
-    @override
-    def initial_free_variance(self, variance: float) -> float:
-        """Return :data:`INITIAL_LAMBDA`, the initial value of each entry of ``Λ``. ``variance`` is not used."""
-        del variance
-        return INITIAL_LAMBDA
-
-    @override
     def initial_test_free_mean(
         self,
         mean: torch.Tensor,
+        free_mean: torch.Tensor,
+        free_variance: torch.Tensor,
         test_inputs: ArrayInput | None = None,
         test_sequence_ids: ArrayInput | None = None,
     ) -> torch.Tensor:
-        """Return the initial free means of the test points.
+        """Return the initial pseudo-observations of the test points.
 
-        The value is zero for a test point in a sequence of the training data. Its marginal mean is then the GP
-        prediction from the training points of that sequence. A sequence that is not in the training data has no
-        such prediction: with zeros, all its points start at the prior mean. Thus, the points of such a sequence
-        start at ``(K_** + Λ⁻¹)⁻¹ mean`` with the initial ``Λ``, as the training points do in
-        :meth:`initial_free_mean`. Their marginal means are then a smooth version of ``mean``.
+        In a sequence of the training data, they are the GP prediction from the training points. In a new sequence,
+        this prediction is the prior mean for each point. Thus, a new sequence starts at ``mean``.
         """
-        free_mean = torch.zeros_like(mean)
-        if test_inputs is None:
-            return free_mean
         inputs, ids = self._test_inputs(test_inputs, test_sequence_ids)
-        train_ids = self.sequence_ids
-        if ids is None or train_ids is None:
-            return free_mean
-        new = ~torch.isin(ids, train_ids)
-        if new.any():
-            with torch.no_grad():
-                k = self._covariance(inputs[new], ids[new])
-                eye = torch.eye(k.shape[0], dtype=k.dtype, device=k.device)
-                free_mean[new] = torch.linalg.solve(k + eye / INITIAL_LAMBDA, mean[new])
-        return free_mean
+        predicted, _ = self.predict(free_mean, free_variance, inputs, ids)
+        if ids is None or self.sequence_ids is None:
+            return predicted
+        return torch.where(torch.isin(ids, self.sequence_ids).unsqueeze(-1), predicted, mean)
 
     @override
     def posterior(self, free_mean: torch.Tensor, free_variance: torch.Tensor) -> Posterior:
@@ -650,12 +612,10 @@ class GPPrior(LatentPrior):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Return the marginals of q(X*) at new inputs, without test data (Damianou et al. 2016, section 4.2).
 
-        The result is the GP prediction ``μ* = K_*n μ̄`` and ``var* = K_** - K_*n (K_t + Λ⁻¹)⁻¹ K_n*``.
+        The result is the GP prediction ``μ* = K_*n (K_t + R)⁻¹ x̃`` and ``var* = K_** - K_*n (K_t + R)⁻¹ K_n*``.
         """
         inputs, ids = self._test_inputs(test_inputs, test_sequence_ids)
-        k = self._train_covariance()
         k_test_train = self._covariance(inputs, ids, self.inputs, self.sequence_ids)
-        sqrt_lambda, l_b = self._cholesky_b(k, free_variance)
-        w = solve_lower(l_b, sqrt_lambda.unsqueeze(-1) * k_test_train.T)
-        variance = (self._covariance_diag(inputs) - (w**2).sum(dim=1)).T
-        return k_test_train @ free_mean, variance
+        factor, weights = self._regression(self._train_covariance(), free_mean, free_variance + JITTER)
+        variance = self._covariance_diag(inputs) - ((factor @ k_test_train.T) ** 2).sum(dim=1)
+        return k_test_train @ weights, variance.T

@@ -96,9 +96,9 @@ def expand_test_views(
 class LatentVariableModel(nn.Module, ABC):
     """The base class for models with a Gaussian q(X) over ``N`` latent points.
 
-    The model keeps two free parameters for q(X), each with the shape ``(N, Q)``: ``x_mean`` and ``x_covar_raw``.
-    The prior maps them to the marginal means and variances of q(X). With the standard normal prior, they are the
-    means and the raw variances of a factorised q(X).
+    The model keeps two free parameters for q(X), each with the shape ``(N, Q)``: ``x_mean`` and ``x_covar_raw``. With
+    the standard normal prior, they are the means and the raw variances of q(X). With a
+    :class:`~dp_gp_lvm.GPPrior`, they are the pseudo-observations of the latent points and their raw noise variances.
 
     Parameters
     ----------
@@ -118,7 +118,7 @@ class LatentVariableModel(nn.Module, ABC):
         The device of the parameters.
     """
 
-    #: The initial variance of each entry of q(X).
+    #: The initial value of each free variance of q(X).
     initial_latent_variance = 1.0
 
     def __init__(
@@ -155,9 +155,9 @@ class LatentVariableModel(nn.Module, ABC):
         self.latent_prior = StandardNormalPrior() if latent_prior is None else latent_prior
         self.latent_prior.check_num_points(num_samples)
         self.latent_prior.to(dtype=dtype, device=device)
-        self.x_mean = nn.Parameter(self.latent_prior.initial_free_mean(self._tensor(self.x_init)))
-        free_variance = self.latent_prior.initial_free_variance(self.initial_latent_variance)
-        self.x_covar_raw = nn.Parameter(self._tensor(inverse_softplus(free_variance, (num_samples, num_latent_dims))))
+        self.x_mean = nn.Parameter(self._tensor(self.x_init))
+        shape = (num_samples, num_latent_dims)
+        self.x_covar_raw = nn.Parameter(self._tensor(inverse_softplus(self.initial_latent_variance, shape)))
 
     def _tensor(self, value: ArrayInput) -> torch.Tensor:
         """Convert a value to a tensor with the model type and device."""
@@ -222,33 +222,35 @@ class LatentVariableModel(nn.Module, ABC):
         test_sequence_ids: ArrayInput | None = None,
         *,
         use_pca: bool = False,
-    ) -> TestLatents:
-        """Return the free parameters that a fit of test data changes, at their initial values.
+    ) -> list[TestLatents]:
+        """Return the starts of a fit of test data: the free parameters that the fit changes, at their initial values.
 
         ``y_train`` has the shape ``(N, D)``, and ``y_test`` has the shape ``(N*, D)`` with ``NaN`` for a missing value.
-        By default, each test row starts at q(x) of its nearest training row, with a little noise on the mean. The
-        distance between two rows is the mean squared difference of the values that the two rows have. The noise has a
-        fixed seed, so each call gives the same values. With ``use_pca``, the rows start at the PCA of the observed
-        dimensions without missing values, with the variance :data:`~dp_gp_lvm.prediction.TEST_INITIAL_VARIANCE`.
+        By default, each test row starts at the mean of its nearest training row, with a little noise. The distance
+        between two rows is the mean squared difference of the values that the two rows have. The noise has a fixed
+        seed, so each call gives the same values. There are two starts. The first one has the free variances 1, which
+        lets the means move far. The second one has the free variances of the nearest training rows. If the data have
+        little noise, the second one is much better in most cases. With ``use_pca``, the only start is the PCA of the
+        observed dimensions without missing values, with the free variances 1.
 
         A GP prior couples the points. Thus, the result also has a copy of the free parameters of the training points
-        (Damianou et al. 2016, section 4.2 and appendix D.1). The free means of a test point in a training sequence
-        start at zero. The latent means are then the GP prediction at the test inputs. See
-        :meth:`~dp_gp_lvm.GPPrior.initial_test_free_mean` for a sequence that is not in the training data.
+        (Damianou et al. 2016, section 4.2 and appendix D.1). A test point in a training sequence starts at the GP
+        prediction from the training points.
         """
         train, test = y_train.detach().cpu().numpy(), y_test.detach().cpu().numpy()
-        shape, coupled = (test.shape[0], self.num_latent_dims), self.latent_prior.coupled
-        variance_raw = self._tensor(inverse_softplus(TEST_INITIAL_VARIANCE, shape))
+        shape = (test.shape[0], self.num_latent_dims)
+        variances_raw = [self._tensor(inverse_softplus(TEST_INITIAL_VARIANCE, shape))]
         if use_pca:
             mean = self._tensor(pca_latent_init(test[:, ~np.isnan(test).any(axis=0)], self.num_latent_dims))
         else:
             index = torch.as_tensor(nearest_observed_neighbour(train, test), device=self.x_mean.device)
             noise = np.random.default_rng(TEST_FIT_SEED).normal(scale=INIT_NOISE_SCALE, size=shape)
             mean = self.latent_mean[index] + self._tensor(noise)
-            if not coupled:
-                variance_raw = self.x_covar_raw[index]
-        mean = self.latent_prior.initial_test_free_mean(mean, test_inputs, test_sequence_ids)
-        return TestLatents(mean, variance_raw, *((self.x_mean, self.x_covar_raw) if coupled else ()))
+            variances_raw.append(self.x_covar_raw[index])
+        free_parameters = self.x_mean, positive(self.x_covar_raw)
+        mean = self.latent_prior.initial_test_free_mean(mean, *free_parameters, test_inputs, test_sequence_ids)
+        train_parameters = (self.x_mean, self.x_covar_raw) if self.latent_prior.coupled else ()
+        return [TestLatents(mean, variance_raw, *train_parameters) for variance_raw in variances_raw]
 
     def _fit_test_latents(
         self,
@@ -265,20 +267,31 @@ class LatentVariableModel(nn.Module, ABC):
         """Maximise a lower bound with respect to q(X*). The parameters of the model do not change.
 
         ``inputs`` has the inputs and the sequences of the test points for a :class:`~dp_gp_lvm.GPPrior`. The result
-        has the best q(X, X*), and the lower bound before each optimiser step.
+        has the best q(X, X*) of all starts, and the lower bound before each optimiser step of its fit. If the noise is
+        small, a Cholesky factorisation can fail in the fit from one start. This is an error only if each fit fails.
         """
         with torch.no_grad():
-            latents = self._initial_test_latents(y_train, y_test, *inputs, use_pca=use_pca)
-        with frozen(self.parameters()):
-            history = optimise_test_latents(
-                lambda mean, variance: lower_bound(self._joint_latents(mean, variance, *inputs)),
-                latents,
-                iterations=iterations,
-                learning_rate=learning_rate,
-                optimiser=optimiser,
-            )
-        with torch.no_grad():
-            return self._joint_latents(latents.free_mean.detach(), latents.free_variance, *inputs), history
+            starts = self._initial_test_latents(y_train, y_test, *inputs, use_pca=use_pca)
+        fits, failures = [], []
+        for latents in starts:
+            try:
+                with frozen(self.parameters()):
+                    history = optimise_test_latents(
+                        lambda mean, variance: lower_bound(self._joint_latents(mean, variance, *inputs)),
+                        latents,
+                        iterations=iterations,
+                        learning_rate=learning_rate,
+                        optimiser=optimiser,
+                    )
+                with torch.no_grad():
+                    joint = self._joint_latents(latents.free_mean.detach(), latents.free_variance, *inputs)
+                    fits.append((float(lower_bound(joint)), joint, history))
+            except torch.linalg.LinAlgError as error:
+                failures.append(error)
+        if not fits:
+            raise failures[0]
+        _, joint, history = max(fits, key=lambda fit: fit[0])
+        return joint, history
 
     @abstractmethod
     def _raw_hyperparameters(self) -> list[torch.Tensor]:

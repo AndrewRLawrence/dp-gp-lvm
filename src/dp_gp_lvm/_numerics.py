@@ -127,9 +127,9 @@ def column_scale(values: np.ndarray) -> np.ndarray:
     return scale
 
 
-def batch_eye(size: int, batch: int, like: torch.Tensor) -> torch.Tensor:
-    """Return ``batch`` identity matrices ``(batch, size, size)`` with the type and the device of ``like``."""
-    return torch.eye(size, dtype=like.dtype, device=like.device).expand(batch, size, size)
+def add_identity(matrices: torch.Tensor, scale: float = 1.0) -> torch.Tensor:
+    """Return each matrix in a batch ``(..., K, K)`` plus ``scale`` times the identity matrix."""
+    return matrices + scale * torch.eye(matrices.shape[-1], dtype=matrices.dtype, device=matrices.device)
 
 
 def trace(matrices: torch.Tensor) -> torch.Tensor:
@@ -138,9 +138,8 @@ def trace(matrices: torch.Tensor) -> torch.Tensor:
 
 
 def jittered_cholesky(matrices: torch.Tensor) -> torch.Tensor:
-    """Return the Cholesky factor of each matrix ``(B, K, K)`` in a batch, with :data:`JITTER` on its diagonal."""
-    batch, size, _ = matrices.shape
-    return torch.linalg.cholesky(matrices + JITTER * batch_eye(size, batch, matrices))
+    """Return the Cholesky factor of each matrix in a batch ``(..., K, K)``, with :data:`JITTER` on its diagonal."""
+    return torch.linalg.cholesky(add_identity(matrices, JITTER))
 
 
 def solve_lower(lower: torch.Tensor, rhs: torch.Tensor) -> torch.Tensor:
@@ -149,9 +148,8 @@ def solve_lower(lower: torch.Tensor, rhs: torch.Tensor) -> torch.Tensor:
 
 
 def inverse_lower(lower: torch.Tensor) -> torch.Tensor:
-    """Return the inverse of each lower triangular matrix in a batch with the shape ``(B, K, K)``."""
-    batch, size, _ = lower.shape
-    return solve_lower(lower, batch_eye(size, batch, lower))
+    """Return the inverse of each lower triangular matrix in a batch ``(..., K, K)``."""
+    return solve_lower(lower, add_identity(torch.zeros_like(lower)))
 
 
 def transpose(matrices: torch.Tensor) -> torch.Tensor:

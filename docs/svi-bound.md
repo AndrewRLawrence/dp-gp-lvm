@@ -171,17 +171,18 @@ same functions, because the ARD weights of the kernel on the latent space can sc
 hyperparameters of this kernel and of the time mean have no hyperprior.
 
 The variational distribution has a full covariance for each latent dimension, but only `2 N Q` free parameters
-(Opper and Archambeau, 2009):
+(Opper and Archambeau, 2009). Each latent point has one pseudo-observation `x̃_nq` with the noise variance `r_nq`, and
+`q(x_q)` is the exact GP regression on these pseudo-observations:
 
 ```text
-q(x_q) = N(K_t μ̄_q, (K_t⁻¹ + Λ_q)⁻¹),      Λ_q = diag(λ_q),  λ_q ≥ 0.
+q(x_q) = N(K_t w_q, (K_t⁻¹ + R_q⁻¹)⁻¹),      w_q = (K_t + R_q)⁻¹ x̃_q,      R_q = diag(r_q).
 ```
 
-The package never inverts `K_t`. With `B_q = I + Λ_q^½ K_t Λ_q^½`:
+The package never inverts `K_t`. With `B_q = I + R_q^-½ K_t R_q^-½`:
 
 ```text
-marginal variance   diag(K_t − K_t Λ_q^½ B_q⁻¹ Λ_q^½ K_t)
-KL divergence       ½ Σ_q [tr(B_q⁻¹) + μ̄_qᵀ K_t μ̄_q − N + log |B_q|]
+marginal variance   s_q = diag(R_q − R_q (K_t + R_q)⁻¹ R_q)
+KL divergence       ½ Σ_q [log |B_q| + w_qᵀ K_t w_q − Σ_n s_nq / r_nq]
 ```
 
 `B_q` has no eigenvalue less than one, so its Cholesky factorisation is stable. The cost is `O(Q N³)`, also with
@@ -192,23 +193,27 @@ The prior changes only the marginals of `q(X)` and the KL term. Thus, the collap
 prior, and `BayesianGPLVM`, `MRD`, and `DPGPLVM` take the prior too.
 
 **Why this form is correct.** Let `F` be the term of the data, which uses only the marginal means `μ` and variances
-`s` of `q(X)`. At the optimum of the bound, the free parameters are the gradients of `F` (Damianou et al. 2016,
-eq. 34):
+`s` of `q(X)`. At the optimum of the bound, the noise variances and the weights are gradients of `F` (Damianou et al.
+2016, eq. 34):
 
 ```text
-λ = −2 ∂F/∂s,      μ̄ = ∂F/∂μ.
+1 / r = −2 ∂F/∂s,      w = ∂F/∂μ.
 ```
 
-Thus, the diagonal `Λ` is not an approximation in addition to the Gaussian `q(X)`. It is the form of the best
-Gaussian. `λ_nq` is the precision of the evidence that row `n` gives about latent dimension `q`. If `F` is the
-log-likelihood of direct observations of `x(t)` with Gaussian noise, `q(X)` is the exact posterior of GP regression,
-and the bound is the exact log evidence. `tests/test_latent_priors.py` checks this, the gradients of appendix C.1 of
-Damianou et al. (2016), and each formula against explicit matrix inverses.
+Thus, the diagonal `R` is not an approximation in addition to the Gaussian `q(X)`. It is the form of the best Gaussian.
+`1 / r_nq` is the precision of the evidence that row `n` gives about latent dimension `q`. If `F` is the log-likelihood
+of direct observations of `x(t)` with Gaussian noise, `q(X)` is the exact posterior of GP regression, and the bound is
+the exact log evidence. `tests/test_latent_priors.py` checks this, the gradients of appendix C.1 of Damianou et al.
+(2016), and each formula against explicit matrix inverses.
 
-**The first values.** `q(X)` starts as the GP regression on the PCA values, with the noise variance `1 / λ = 1`. The
-PCA values themselves are not a good start, because they are not smooth functions of `t`. On a CMU walk with the RBF
-kernel, they make the first objective 140 times larger. The optimiser then removes the latent dimensions, and it does
-not recover them.
+**The free parameters.** Damianou et al. (2016) optimise `λ = 1 / r` and `μ̄ = w`. The distributions are the same, but
+the best values of `λ` are between 1 and more than 10,000, and a step of Adam changes a parameter by approximately
+the learning rate. The pseudo-observations have the scale of the latent points. In 27 tests with walks and
+synthetic data, 600 training steps gave a lower objective with the pseudo-observations each time, by 35 to 654.
+
+**The first values.** The PCA values are the first pseudo-observations, so `q(X)` starts as the GP regression on them.
+The noise must not start near zero: the PCA values are not smooth functions of `t`, and the KL divergence is then very
+large.
 
 **The kernel on the inputs.** Each kernel family works:
 
@@ -229,7 +234,7 @@ have this method.
 **Prediction at new inputs.** Without test data, `q(X*)` is the GP prediction:
 
 ```text
-μ* = K_*n μ̄,      var* = K_** − K_*n Λ^½ B⁻¹ Λ^½ K_n*.
+μ* = K_*n (K_t + R)⁻¹ x̃,      var* = K_** − K_*n (K_t + R)⁻¹ K_n*.
 ```
 
 **Test data.** With test data, the training points and the test points are not independent. The models use one
@@ -237,12 +242,10 @@ have this method.
 al. 2016, section 4.2 and appendix D.1). The hyperparameters and the inducing inputs do not change. The fit uses a
 copy of the free parameters of the training points, so the model does not change. The training points start at their
 optimum. Thus, the Adam steps change only the test points, and then the L-BFGS steps change all points. The fit can
-need more than the default 1000 steps to converge. In 43 of 48 cases on two CMU walks, it gave a better lower bound
-after 1000 steps than a fit of the test points only.
+need more than the default 1000 steps to converge.
 
-A test point in a training sequence starts at the GP prediction from the training points. The points of a new sequence
-start at the GP regression on the latent means of the nearest training rows. In 24 tests with a new CMU walk, this start
-gave a lower error than a start at zero in 14 tests, and about the same error in the other 10.
+A test point in a training sequence starts at the GP prediction from the training points. For a new sequence, the first
+pseudo-observations are the latent means of the nearest training rows.
 
 `test_log_likelihood` is the new lower bound minus the lower bound of the training data. If the training did not
 converge, a part of this difference can come from a better `q(X)` of the training points.
