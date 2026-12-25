@@ -26,6 +26,9 @@ This file records the notable changes of each version. The format follows
   `test_inputs` and `test_sequence_ids`. The default is `StandardNormalPrior`, the prior of version 0.1.0a0. The
   parameters of q(X) with a `GPPrior` have a new meaning, but the same names. Thus, if you saved a model with a
   `GPPrior` from an earlier development version, train it again.
+- The argument `num_latent_dims` of `GPPrior`: each latent dimension then has its own hyperparameters of the time kernel
+  and of the time mean, so the latent dimensions can change at different speeds. The default is one set of
+  hyperparameters for all latent dimensions, as before. The saved parameters of such a prior do not change.
 - Mean functions: `ConstantMean` and `LinearMean`, for a `GPPrior` and for the mapping of each model
   (`mean_function`). The default is a zero mean. [docs/mean-functions.md](docs/mean-functions.md) gives the cases in
   which a mean function helps.

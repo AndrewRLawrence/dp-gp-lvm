@@ -80,7 +80,8 @@ exact.
 - The mean function uses the inputs on a scale where the training inputs are in the range from −1 to 1. Thus, the unit
   of the times has no effect on the prior of the weights. The first value of each variance is 1.
 - All latent dimensions share the variances, but each latent dimension has its own weights. With `sequence_ids`, each
-  sequence also has its own weights.
+  sequence also has its own weights. With `num_latent_dims`, each latent dimension also has its own variances: the ratio
+  of the variances of the slope and of the kernel sets the size of the trend, and the kernels are then different too.
 - `initial=` and `fixed=` take the names `"mean_offset_variance"` and `"mean_slope_variance"`.
 - With a zero mean, the signal variance of one time kernel has the fixed value 1. With a mean function, the model also
   learns this variance. The ratio of the variances of the kernel and of the slope is then free, so the trend can be the

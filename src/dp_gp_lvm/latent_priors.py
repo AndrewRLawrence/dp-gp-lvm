@@ -19,6 +19,9 @@ standard normal prior. Damianou et al. have the free parameters :math:`\Lambda_q
 distributions. But the pseudo-observations have the scale of the latent points, and the training converges faster with
 them.
 
+By default, all latent dimensions have the same :math:`K_t`, as in the paper. They can also have one covariance matrix
+:math:`K_{t,q}` each. The equations above do not change, because the latent dimensions are independent in the prior.
+
 A mean function with Gaussian weights, for example a linear trend, adds its covariance to :math:`K_t`. The prior
 integrates the weights out (Rasmussen and Williams 2006, eq. 2.40), so the equations above do not change.
 """
@@ -41,6 +44,7 @@ from dp_gp_lvm._numerics import (
     add_identity,
     as_tensor,
     check_dtype,
+    check_positive_int,
     inverse_lower,
     inverse_softplus,
     positive,
@@ -130,6 +134,10 @@ class LatentPrior(nn.Module, ABC):
     @abstractmethod
     def check_num_points(self, num_points: int) -> None:
         """Raise an error if the prior does not fit the number of training points ``N``."""
+
+    def check_num_latent_dims(self, num_latent_dims: int) -> None:
+        """Raise an error if the prior does not fit the number of latent dimensions ``Q``. The default is no error."""
+        del num_latent_dims
 
     def initial_test_free_mean(
         self,
@@ -237,8 +245,9 @@ class GPPrior(LatentPrior):
     r"""A Gaussian process prior on the latent space: each latent dimension is a function of an observed input.
 
     For sequence data, the input is the time. The prior is :math:`p(X \mid t) = \prod_q N(x_q \mid 0, K_t)`, where
-    :math:`K_t` is the covariance matrix of a kernel on the inputs. All latent dimensions share the kernel. The
-    model learns the hyperparameters of the kernel, so make a new prior for each model.
+    :math:`K_t` is the covariance matrix of a kernel on the inputs. By default, all latent dimensions share the kernel.
+    With ``num_latent_dims``, each one has its own hyperparameters. The model learns the hyperparameters of the kernel,
+    so make a new prior for each model.
 
     Parameters
     ----------
@@ -251,17 +260,23 @@ class GPPrior(LatentPrior):
         The mean function of the inputs: :class:`~dp_gp_lvm.LinearMean` for a trend, or
         :class:`~dp_gp_lvm.ConstantMean` for an offset. The default is a zero mean. Far from the data, the forecast
         with a zero mean returns to zero. With a linear mean, it continues the trend. Each latent dimension and each
-        sequence has its own weights. All of them share the prior variances of the weights.
+        sequence has its own weights. All of them share the prior variances of the weights, unless you give
+        ``num_latent_dims``.
     sequence_ids : array_like, optional
         The sequence of each training point, as integers with the shape ``(N,)``. Points of different sequences are
         independent in the prior. If you do not give this argument, all points are in one sequence.
+    num_latent_dims : int, optional
+        The number of latent dimensions ``Q`` of the model, to give each latent dimension its own hyperparameters of the
+        kernel and of the mean function. The latent dimensions can then change at different speeds. The default
+        ``None`` gives one set of hyperparameters for all latent dimensions.
     initial : mapping of str to float or array_like, optional
         The initial value of some hyperparameters of the kernel. The default for the ARD weights gives a length
         scale of one tenth of the range of the inputs. The default period of a periodic kernel is one half of the
         range, with ARD weights of 1. If you know the period, give it: the bound has many local optima in the period.
         The default ARD weight of a linear kernel is ``1 / max(t²)``, so the prior variance is not more than 1.
         The default for the other hyperparameters is 1. The names of the hyperparameters of the mean function start
-        with ``"mean_"``, for example ``"mean_slope_variance"``.
+        with ``"mean_"``, for example ``"mean_slope_variance"``. With ``num_latent_dims``, you can give each latent
+        dimension its own value, with the shape ``(Q, 1)``, or ``(Q, P)`` for the ARD weights and the periods.
     fixed : collection of str, optional
         The names of the hyperparameters that the model does not learn. They keep their initial values. The default
         is ``("signal_variance",)`` for a kernel that has this hyperparameter. With a fixed signal variance of 1, the
@@ -319,6 +334,7 @@ class GPPrior(LatentPrior):
         *,
         mean_function: type[MeanFunction] | None = None,
         sequence_ids: ArrayInput | None = None,
+        num_latent_dims: int | None = None,
         initial: Mapping[str, float | ArrayInput] | None = None,
         fixed: Collection[str] | None = None,
         dtype: torch.dtype = DTYPE,
@@ -332,6 +348,9 @@ class GPPrior(LatentPrior):
             self.register_buffer("sequence_ids", None)
         else:
             self.register_buffer("sequence_ids", self._as_ids(sequence_ids, num_points, device).clone())
+        if num_latent_dims is not None:
+            check_positive_int("num_latent_dims", num_latent_dims)
+        self.num_latent_dims = num_latent_dims
         self.kernel_family = kernel
         self.mean_function_family = mean_function
         shapes = kernel.hyperparameter_shapes(num_input_dims)
@@ -356,12 +375,13 @@ class GPPrior(LatentPrior):
     ) -> nn.ParameterDict:
         """Return the raw hyperparameters to learn. The fixed hyperparameters become buffers of the prior.
 
+        Each one has a first dimension with the size 1 for shared hyperparameters, or ``Q`` for separate ones.
         ``prefix`` is the start of each name in ``initial`` and ``fixed``, and in the names of the buffers.
         """
-        parameters = nn.ParameterDict()
+        parameters, batch_size = nn.ParameterDict(), self.num_latent_dims or 1
         for name, shape in shapes.items():
             value = initial[prefix + name] if prefix + name in initial else self._default_initial(name, shapes)
-            values = np.broadcast_to(np.asarray(value, dtype=np.float64), (1, *shape))
+            values = np.broadcast_to(np.asarray(value, dtype=np.float64), (batch_size, *shape))
             raw = as_tensor(inverse_softplus(values), dtype=self.inputs.dtype, device=self.inputs.device)
             if prefix + name in fixed:
                 self.register_buffer(f"fixed_{prefix}{name}", raw)
@@ -418,13 +438,13 @@ class GPPrior(LatentPrior):
 
     @property
     def kernel(self) -> Kernel:
-        """The kernel on the inputs with the current hyperparameters. The batch size is one."""
+        """The kernel on the inputs with the current hyperparameters. The batch size is 1 or ``Q``."""
         names = self.kernel_family.hyperparameter_shapes(self.inputs.shape[1])
         return self.kernel_family.build(self._positive_values(self.kernel_raw, names, ""))
 
     @property
     def mean_function(self) -> MeanFunction | None:
-        """The mean function of the scaled inputs, or ``None`` for a zero mean. The batch size is one."""
+        """The mean function of the scaled inputs, or ``None`` for a zero mean. The batch size is 1 or ``Q``."""
         if self.mean_function_family is None:
             return None
         names = self.mean_function_family.hyperparameter_shapes(self.inputs.shape[1])
@@ -484,40 +504,51 @@ class GPPrior(LatentPrior):
         inputs_1: torch.Tensor | None = None,
         ids_1: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Return the prior covariance between two sets of inputs. Points of different sequences have zero."""
-        k = self.kernel.covariance_matrix(inputs_0, inputs_1)[0]
+        """Return the prior covariance between two sets of inputs. Points of different sequences have zero.
+
+        The shape is ``(B, N0, N1)``. The batch size ``B`` is 1 for a shared kernel, or ``Q`` for separate kernels.
+        """
+        k = self.kernel.covariance_matrix(inputs_0, inputs_1)
         mean_function = self.mean_function
         if mean_function is not None:
             scaled_1 = None if inputs_1 is None else self.scaled_inputs(inputs_1)
-            k = k + mean_function.covariance_matrix(self.scaled_inputs(inputs_0), scaled_1)[0]
+            k = k + mean_function.covariance_matrix(self.scaled_inputs(inputs_0), scaled_1)
         if ids_0 is None:
             return k
         same_sequence = ids_0.unsqueeze(-1) == (ids_0 if ids_1 is None else ids_1).unsqueeze(0)
         return k * same_sequence
 
     def _covariance_diag(self, inputs: torch.Tensor) -> torch.Tensor:
-        """Return the prior variance of each input, with the shape ``(N,)``."""
-        mean_function, variance = self.mean_function, self.kernel.covariance_diag(inputs)[0]
+        """Return the prior variance of each input, with the shape ``(B, N)``."""
+        mean_function, variance = self.mean_function, self.kernel.covariance_diag(inputs)
         if mean_function is None:
             return variance
-        return variance + mean_function.covariance_diag(self.scaled_inputs(inputs))[0]
+        return variance + mean_function.covariance_diag(self.scaled_inputs(inputs))
 
     def _train_covariance(self) -> torch.Tensor:
-        """Return ``K_t`` of the training inputs, with the shape ``(N, N)``."""
+        """Return ``K_t`` of the training inputs, with the shape ``(B, N, N)``."""
         return self._covariance(self.inputs, self.sequence_ids)
 
     @staticmethod
     def _regression(k: torch.Tensor, free_mean: torch.Tensor, noise: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Return ``F_q`` with ``F_qᵀ F_q = (K + R_q)⁻¹``, and the weights ``(K + R_q)⁻¹ x̃_q``.
 
-        ``k`` has the shape ``(..., N, N)``. ``free_mean``, ``noise``, and the weights have the shape ``(..., N, Q)``.
-        ``F`` has the shape ``(Q, ..., N, N)``.
+        ``k`` has the shape ``(B, ..., N, N)``, and ``F`` has the shape ``(Q, ..., N, N)``. ``free_mean``, ``noise``,
+        and the weights have the shape ``(..., N, Q)``.
         """
         scale = torch.rsqrt(noise).movedim(-1, 0)
         l_b = torch.linalg.cholesky(add_identity(scale.unsqueeze(-1) * k * scale.unsqueeze(-2)))
         factor = inverse_lower(l_b) * scale.unsqueeze(-2)
         weights = transpose(factor) @ (factor @ free_mean.movedim(-1, 0).unsqueeze(-1))
         return factor, weights.squeeze(-1).movedim(0, -1)
+
+    @staticmethod
+    def _weighted_sums(k: torch.Tensor, weights: torch.Tensor) -> torch.Tensor:
+        """Return ``K_q w_q`` for each latent dimension, with the shape ``(..., N0, Q)``.
+
+        ``k`` has the shape ``(B, ..., N0, N)``, and ``weights`` has the shape ``(..., N, Q)``.
+        """
+        return (k @ weights.movedim(-1, 0).unsqueeze(-1)).squeeze(-1).movedim(0, -1)
 
     @staticmethod
     def _sequence_rows(ids: torch.Tensor) -> list[torch.Tensor]:
@@ -545,10 +576,10 @@ class GPPrior(LatentPrior):
         mean, variance, weights = (torch.empty_like(free_mean) for _ in range(3))
         log_det = -torch.log(noise).sum()
         for rows in self._sequence_rows(ids):
-            blocks = self._covariance(inputs[rows.flatten()], None).reshape(*rows.shape, *rows.shape)
-            k = torch.diagonal(blocks, dim1=0, dim2=2).movedim(-1, 0)
+            blocks = self._covariance(inputs[rows.flatten()], None).reshape(-1, *rows.shape, *rows.shape)
+            k = torch.diagonal(blocks, dim1=1, dim2=3).movedim(-1, 1)  # (B, S, L, L)
             factor, weights[rows] = self._regression(k, free_mean[rows], noise[rows])
-            mean[rows] = k @ weights[rows]
+            mean[rows] = self._weighted_sums(k, weights[rows])
             variance[rows] = noise[rows] * (1.0 - noise[rows] * (factor**2).sum(dim=-2).movedim(0, -1))
             log_det = log_det - 2.0 * torch.log(torch.diagonal(factor, dim1=-2, dim2=-1)).sum()
         kl = 0.5 * (log_det + (weights * mean).sum() - (variance / noise).sum())
@@ -567,6 +598,22 @@ class GPPrior(LatentPrior):
             msg = (
                 f"The GP prior has {self.inputs.shape[0]} inputs, but the model has {num_points} training points. "
                 "Give one input for each training point."
+            )
+            raise ValueError(msg)
+
+    @override
+    def check_num_latent_dims(self, num_latent_dims: int) -> None:
+        """Raise an error if the prior has separate hyperparameters for a different number of latent dimensions.
+
+        Raises
+        ------
+        ValueError
+            If ``num_latent_dims`` of the prior is not the number of latent dimensions of the model.
+        """
+        if self.num_latent_dims not in (None, num_latent_dims):
+            msg = (
+                f"The GP prior has num_latent_dims={self.num_latent_dims}, but the model has {num_latent_dims} latent "
+                "dimensions. Give the same number to the prior and to the model."
             )
             raise ValueError(msg)
 
@@ -637,5 +684,5 @@ class GPPrior(LatentPrior):
         inputs, ids = self._test_inputs(test_inputs, test_sequence_ids)
         k_test_train = self._covariance(inputs, ids, self.inputs, self.sequence_ids)
         factor, weights = self._regression(self._train_covariance(), free_mean, free_variance + JITTER)
-        variance = self._covariance_diag(inputs) - ((factor @ k_test_train.T) ** 2).sum(dim=1)
-        return k_test_train @ weights, variance.T
+        variance = self._covariance_diag(inputs) - ((factor @ transpose(k_test_train)) ** 2).sum(dim=1)
+        return self._weighted_sums(k_test_train, weights), variance.T

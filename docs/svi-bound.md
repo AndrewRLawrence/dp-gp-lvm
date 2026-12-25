@@ -166,12 +166,32 @@ p(X | t) = Π_q N(x_q | 0, K_t).
 
 The GP has a zero mean by default. [Mean functions](mean-functions.md#the-time-prior) describes the prior with a trend.
 
-All latent dimensions share one kernel on `t`. By default, its signal variance has the fixed value 1. A different value
-gives the same functions, because the ARD weights of the kernel on the latent space can scale each latent dimension.
-With a mean function, and for a sum or a product of kernels, the model learns each signal variance. The hyperparameters
-of the kernel on `t` and of the time mean have no hyperprior.
+By default, all latent dimensions share one kernel on `t`, and its signal variance has the fixed value 1. A different
+value gives the same functions, because the ARD weights of the kernel on the latent space can scale each latent
+dimension. With a mean function, and for a sum or a product of kernels, the model learns each signal variance. The
+hyperparameters of the kernel on `t` and of the time mean have no hyperprior.
 
-The variational distribution has a full covariance for each latent dimension, but only `2 N Q` free parameters
+**One kernel for each latent dimension.** With `GPPrior(times, num_latent_dims=Q)`, each latent dimension has its own
+hyperparameters, so the latent dimensions can change at different speeds:
+
+```text
+p(X | t) = Π_q N(x_q | 0, K_q).
+```
+
+The latent dimensions are independent in the prior and in `q(X)`. Thus, each equation below stays correct with `K_q` in
+place of `K_t`. The order of the cost also stays the same, because each latent dimension already has its own Cholesky
+factorisation. The option has these properties:
+
+- `Q` is an argument, because the prior exists before the model. The model gives an error if its number of latent
+  dimensions is different. For an `Estimator`, use `prior=partial(GPPrior, num_latent_dims=Q)`.
+- All hyperparameters are separate: also the periods, the signal variances, and the variances of the mean function. A
+  trend is thus possible in some latent dimensions only.
+- All kernels start with the same values. To give each latent dimension its own first value, use an array with the shape
+  `(Q, 1)`, for example `initial={"ard_weights": ...}`.
+- With equal hyperparameters, the result is that of the shared kernel. The code is the same for the two cases: a shared
+  kernel is a batch with one kernel.
+
+**The variational distribution** has a full covariance for each latent dimension, but only `2 N Q` free parameters
 (Opper and Archambeau, 2009). Each latent point has one pseudo-observation `x̃_nq` with the noise variance `r_nq`, and
 `q(x_q)` is the exact GP regression on these pseudo-observations:
 

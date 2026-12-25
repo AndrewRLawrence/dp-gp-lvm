@@ -283,6 +283,42 @@ def kernel_matrix(name, x0, x1, gamma, alpha=1.0, extra=1.0):
     return k
 
 
+def gp_posterior(covariances, x, noise):
+    """The posterior of Q independent GPs with one observation of each point, and the KL divergence to the prior.
+
+    covariances is (Q, N, N), the prior covariance K of each GP. The observations x and their noise variances are
+    (N, Q). With R = diag(noise), the posterior covariance is S = (K⁻¹ + R⁻¹)⁻¹, and the posterior mean is S R⁻¹ x.
+    Returns the means (N, Q), the variances (N, Q), and the sum of the KL divergences.
+    """
+    n, num_gps = x.shape
+    means, variances, kl = np.zeros((n, num_gps)), np.zeros((n, num_gps)), 0.0
+    for q in range(num_gps):
+        k_inverse = np.linalg.inv(covariances[q])
+        s = np.linalg.inv(k_inverse + np.diag(1.0 / noise[:, q]))
+        mean = s @ (x[:, q] / noise[:, q])
+        log_ratio = np.linalg.slogdet(covariances[q])[1] - np.linalg.slogdet(s)[1]
+        kl += 0.5 * (np.trace(k_inverse @ s) + mean @ k_inverse @ mean - n + log_ratio)
+        means[:, q], variances[:, q] = mean, np.diag(s)
+    return means, variances, kl
+
+
+def gp_prediction(covariances, cross_covariances, test_variances, x, noise):
+    """The means and variances of Q independent GPs at N* new points (Rasmussen and Williams 2006, eqs. 2.23, 2.24).
+
+    covariances is (Q, N, N), cross_covariances is (Q, N*, N), and test_variances is (Q, N*). The observations x and
+    their noise variances are (N, Q). Returns the means (N*, Q) and the variances (N*, Q).
+    """
+    num_gps, num_test = test_variances.shape
+    means, variances = np.zeros((num_test, num_gps)), np.zeros((num_test, num_gps))
+    for q in range(num_gps):
+        inverse = np.linalg.inv(covariances[q] + np.diag(noise[:, q]))
+        for i in range(num_test):
+            k = cross_covariances[q, i]
+            means[i, q] = k @ inverse @ x[:, q]
+            variances[i, q] = test_variances[q, i] - k @ inverse @ k
+    return means, variances
+
+
 def linear_basis(x):
     """The basis functions h(x) = (1, x) of a linear mean function, with explicit loops."""
     n, q = x.shape
