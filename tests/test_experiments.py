@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+from sklearn.metrics import adjusted_rand_score
 
 from dp_gp_lvm import (
     DPGPLVM,
@@ -24,7 +25,16 @@ from dp_gp_lvm import (
     LinearMean,
     SVIBayesianGPLVM,
 )
-from experiments import cmu_dynamics, cmu_swapped_legs, colposcopy, frey_faces, oivae_cmu, skin_cancer, synthetic
+from experiments import (
+    cmu_dynamics,
+    cmu_swapped_legs,
+    colposcopy,
+    frey_faces,
+    hidden_groups,
+    oivae_cmu,
+    skin_cancer,
+    synthetic,
+)
 from experiments._common import (
     Defaults,
     block_permute,
@@ -415,6 +425,33 @@ def test_a_saved_result_with_other_options_stops_the_run(tmp_path: Path, capsys:
     assert "Skip" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("options", [["--data", "synthetic"], ["--data", "walkers", "--dynamic"]])
+def test_hidden_groups(options: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "results.jsonl"
+    steps = ["--iterations", "2", "--refine-iterations", "2", "--predict-iterations", "2", "--restarts", "1"]
+    command = [*options, *steps, "--seeds", "0", "--output", str(path)]
+    assert hidden_groups.main(command) == 0
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [row["model"] for row in rows] == list(hidden_groups.MODELS)
+    scores = np.array([[value for value in row.values() if isinstance(value, float)] for row in rows])
+    assert scores.shape == (4, 6 if "--dynamic" in options else 4)
+    assert np.isfinite(scores).all()
+    assert rows[hidden_groups.MODELS.index("mrd_true")]["rand_index"] == 1.0
+    # A second run uses the saved results. With other options, it does not.
+    monkeypatch.setattr(hidden_groups, "evaluate", lambda *_: rows[0])
+    assert hidden_groups.main(command) == 0
+    assert len(path.read_text().splitlines()) == 4
+    assert hidden_groups.main([*command, "--restarts", "2"]) == 0
+    assert len(path.read_text().splitlines()) == 8
+
+
+def test_adjusted_rand_index_is_that_of_scikit_learn(rng: np.random.Generator) -> None:
+    for size in (1, 2, 4):
+        groups, truth = rng.integers(size, size=30), rng.integers(3, size=30)
+        expected = adjusted_rand_score(truth, groups)
+        np.testing.assert_allclose(hidden_groups.adjusted_rand_index(groups, truth), expected, atol=1e-12)
+
+
 @pytest.mark.parametrize("value", ["0", "-1", "two"])
 def test_restarts_must_be_a_positive_integer(value: str, capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
@@ -467,9 +504,7 @@ def test_summarise() -> None:
         (tuple(range(7)), (65, 448), "961317b14a6eb966"),
     ],
 )
-def test_skin_cancer_data_match_the_legacy_files(
-    labels: tuple[int, ...], shape: tuple[int, int], checksum: str
-) -> None:
+def test_skin_cancer_data_is_the_legacy_data(labels: tuple[int, ...], shape: tuple[int, int], checksum: str) -> None:
     """The checksums are those of the arrays that the legacy experiments saved."""
     images = skin_cancer_conditions(labels)
     assert images.shape == shape

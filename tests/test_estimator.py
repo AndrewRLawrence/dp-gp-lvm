@@ -43,7 +43,7 @@ MODELS: dict[Any, dict[str, Any]] = {
     MRD: {"view_sizes": [2, 4]},
     SVIDPGPLVM: {"truncation_level": 3},
     SVIBayesianGPLVM: {},
-    SVIMRD: {"view_sizes": [2, 4]},
+    SVIMRD: {"view_sizes": np.array([2, 4])},
 }
 
 

@@ -310,7 +310,7 @@ class Estimator:
     def _predicted(self, moments: object) -> tuple[np.ndarray, np.ndarray]:
         """Return the predictive means and standard deviations of all columns, with the scale of the data."""
         mean, variance = (
-            torch.hstack(getattr(moments, f"{name}s")) if self.view_sizes else getattr(moments, name)
+            getattr(moments, name) if self.view_sizes is None else torch.hstack(getattr(moments, f"{name}s"))
             for name in ("mean", "variance")
         )
         return self.mean_ + self.scale_ * _array(mean), self.scale_ * _array(variance.sqrt())
