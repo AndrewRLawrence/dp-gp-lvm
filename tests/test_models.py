@@ -13,7 +13,7 @@ from synthetic import smooth_data
 
 from dp_gp_lvm import DPGPLVM, MRD, ARDRBFKernel, BayesianGPLVM, SVIBayesianGPLVM, fit
 from dp_gp_lvm._bound import View
-from dp_gp_lvm._numerics import positive
+from dp_gp_lvm._numerics import inverse_softplus, positive
 from dp_gp_lvm.distributions import log_normal_prior
 from dp_gp_lvm.dp_gp_lvm import Expectation
 
@@ -67,6 +67,24 @@ class TestBayesianGPLVM:
         f_hat = view.bounds(view.statistics(mean, var, torch.as_tensor(y))).sum()
         exact = oracles.gp_log_marginal_likelihood(y, mean.numpy(), np.ones(Q), 1.0, 1.0)
         assert float(f_hat) < exact
+
+    @pytest.mark.parametrize(("noise", "variance"), [(1e-3, 1e-3), (1e-4, 1e-6)])
+    def test_bound_is_exact_for_data_with_little_noise(
+        self, noise: float, variance: float, rng: np.random.Generator
+    ) -> None:
+        """The rounding errors must not grow with the condition number of K_uu, which is about 1e9 here."""
+        x, x_u = np.linspace(-1.5, 1.5, 15)[:, None], np.linspace(-1.6, 1.6, 12)[:, None]
+        y = np.concatenate([np.sin(2.0 * x), np.cos(2.0 * x)], axis=1) + noise * rng.standard_normal((15, 2))
+        model = BayesianGPLVM(y, 1, 12, seed=0)
+        with torch.no_grad():
+            values = (variance, 2.0, 1.0, noise**-2)
+            for parameter, value in zip((model.x_covar_raw, *model.kernel_raw), values, strict=True):
+                parameter.fill_(float(inverse_softplus(value)))
+            copy_(model.x_mean, torch.tensor(x))
+            copy_(model.x_u, torch.tensor(x_u))
+            variances, gamma, alpha, beta = (positive(p).numpy() for p in (model.x_covar_raw, *model.kernel_raw))
+            expected = oracles.exact_free_energy(y, x, variances, x_u, gamma[0], alpha.item(), beta.item())
+            assert model.free_energy().item() == pytest.approx(expected, rel=1e-6)
 
     def test_gradients_match_finite_differences(self, y: np.ndarray) -> None:
         model = BayesianGPLVM(y[:8], 2, 3, seed=0)

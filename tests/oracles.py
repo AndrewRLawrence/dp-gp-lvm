@@ -6,6 +6,8 @@ supplemental material, not the stable formulation of the package. Most of them a
 
 from __future__ import annotations
 
+from decimal import Decimal, localcontext
+
 import numpy as np
 from scipy.integrate import quad
 from scipy.special import digamma, gammaln
@@ -114,6 +116,41 @@ def free_energy_of_statistics(y, beta, k_uu, p0, p1, p2):
         + 0.5 * d * beta * np.trace(np.linalg.inv(k_uu) @ p2)
         - 0.5 * np.trace(w @ yy_t)
     )
+
+
+def _solve(a, b):
+    """Return a⁻¹ b and log|a| for a positive definite matrix of decimal numbers, by Gaussian elimination."""
+    a, b, log_det = a.copy(), b.copy(), Decimal(0)
+    for i in range(len(a)):
+        log_det += a[i, i].ln()
+        a[i], b[i] = a[i] / a[i, i], b[i] / a[i, i]
+        for j in range(len(a)):
+            if j != i:
+                a[j], b[j] = a[j] - a[j, i] * a[i], b[j] - a[j, i] * b[i]
+    return b, log_det
+
+
+def exact_free_energy(y, x_mean, x_var, x_u, gamma, alpha, beta):
+    """The free energy F of one RBF kernel (supplemental eq. 14), calculated with 50 digits."""
+    exp, ln, number = (np.vectorize(f, otypes=[object]) for f in (Decimal.exp, Decimal.ln, Decimal))
+    with localcontext(prec=50):
+        y, x_mean, x_var, x_u, gamma = (number(value) for value in (y, x_mean, x_var, x_u, gamma))
+        alpha, beta, (n, d) = Decimal(alpha), Decimal(beta), y.shape
+        difference, middle = x_u[:, None] - x_u, (x_u[:, None] + x_u) / 2
+        k_uu = alpha * exp(-(difference**2 @ gamma) / 2) + Decimal(JITTER) * np.eye(len(x_u), dtype=int)
+        s = 1 + gamma * x_var
+        exponent = ((x_mean[:, None] - x_u) ** 2 * (gamma / s)[:, None]).sum(axis=2)
+        projected = (alpha * exp(-(exponent + ln(s).sum(axis=1, keepdims=True)) / 2)).T @ y
+        s = 1 + 2 * gamma * x_var
+        p2 = sum(
+            alpha**2 * exp(-(difference**2 @ gamma) / 4 - (mean - middle) ** 2 @ (gamma / si) - ln(si).sum() / 2)
+            for mean, si in zip(x_mean, s, strict=True)
+        )
+        ratio, log_det_k = _solve(k_uu, p2)
+        posterior, log_det = _solve(k_uu + beta * p2, projected)
+        total = n * d * (beta.ln() - Decimal(np.log(2.0 * np.pi))) + d * (log_det_k - log_det)
+        total += d * beta * (np.trace(ratio) - n * alpha) - beta * (y**2).sum()
+        return float(total + beta**2 * (projected * posterior).sum()) / 2
 
 
 def kl_standard_normal(x_mean, x_var):

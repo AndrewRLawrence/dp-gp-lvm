@@ -4,6 +4,12 @@ A mean function changes only the inducing variables. The function is :math:`f(x)
 scaled basis functions :math:`\phi` and the weights :math:`v \sim N(0, I)`. The weights are ``K`` more inducing
 variables after the ``M`` values :math:`g(X_u)`. Their covariance matrix is :math:`\mathrm{diag}(K_{uu}, I)`, and their
 psi statistics have ``K`` more rows and columns. The bound then has the same formula.
+
+The Cholesky factor ``L`` of ``K_uu`` can be ill-conditioned. Then ``L⁻¹ Ψ2 L⁻ᵀ`` multiplies the rounding errors of
+``Ψ2`` by up to 1 / :data:`~dp_gp_lvm._numerics.JITTER`. For data with little noise, the bound is then not correct.
+Thus, the functions divide the statistic into two parts, ``Ψ2 = Ψ1ᵀ Ψ1 + C``. They calculate the first part as
+``V Vᵀ`` with ``V = L⁻¹ Ψ1ᵀ``. The second part ``C`` has the covariances of the features under q(X), which are small if
+the data has little noise.
 """
 
 from __future__ import annotations
@@ -51,16 +57,19 @@ class KernelWithMean:
         basis = scale * self.mean_function.expected_basis(latent_mean, latent_variance)
         return torch.cat([self.kernel.psi_1(inducing_input, latent_mean, latent_variance), basis], dim=-1)
 
-    def psi_2(
+    def psi_2_covariance(
         self, inducing_input: torch.Tensor, latent_mean: torch.Tensor, latent_variance: torch.Tensor
     ) -> torch.Tensor:
-        """Return the expected products of all inducing features, summed over the data, ``(B, M + K, M + K)``."""
+        """Return the covariances of all inducing features under q(X), summed over the data, ``(B, M + K, M + K)``."""
         latents = (latent_mean, latent_variance)
         scale = torch.sqrt(self.mean_function.weight_variances).unsqueeze(1)  # (B, 1, K)
-        cross = scale * self.mean_function.expected_kernel_product(self.kernel, inducing_input, *latents)
-        basis = transpose(scale) * self.mean_function.expected_basis_product(*latents) * scale
-        kernel_rows = torch.cat([self.kernel.psi_2(inducing_input, *latents), cross], dim=-1)
-        return torch.cat([kernel_rows, torch.cat([transpose(cross), basis], dim=-1)], dim=-2)
+        basis = self.mean_function.expected_basis(*latents)
+        psi_1_basis = transpose(self.kernel.psi_1(inducing_input, *latents)) @ basis
+        cross = self.mean_function.expected_kernel_product(self.kernel, inducing_input, *latents) - psi_1_basis
+        product = self.mean_function.expected_basis_product(*latents) - basis.T @ basis
+        kernel_rows = torch.cat([self.kernel.psi_2_covariance(inducing_input, *latents), scale * cross], dim=-1)
+        weight_rows = torch.cat([transpose(scale * cross), transpose(scale) * product * scale], dim=-1)
+        return torch.cat([kernel_rows, weight_rows], dim=-2)
 
 
 #: A kernel batch with psi statistics: an RBF kernel, or an RBF kernel with a mean function.
@@ -96,16 +105,16 @@ def inducing_cholesky(kernel: CollapsedKernel, inducing_input: torch.Tensor) -> 
     return torch.cat([functional.pad(l_uu, (0, num_weights)), weight_rows], dim=-2)
 
 
-def whiten(l_uu: torch.Tensor, psi_2: torch.Tensor) -> torch.Tensor:
-    """Return ``L⁻¹ Ψ2 L⁻ᵀ``, where ``L`` is the Cholesky factor of ``K_uu``. Each shape is ``(B, M, M)``."""
-    return transpose(solve_lower(l_uu, transpose(solve_lower(l_uu, psi_2))))
+def whiten(l_uu: torch.Tensor, matrices: torch.Tensor) -> torch.Tensor:
+    """Return ``L⁻¹ C L⁻ᵀ`` for symmetric matrices ``C``, where ``L`` is ``l_uu``. Each shape is ``(B, M, M)``."""
+    return transpose(solve_lower(l_uu, transpose(solve_lower(l_uu, matrices))))
 
 
 def cholesky_a(beta: torch.Tensor, whitened_psi_2: torch.Tensor) -> torch.Tensor:
     """Return the Cholesky factors of ``A = β L⁻¹ Ψ2 L⁻ᵀ + I``, with the shape ``(B, M, M)``.
 
-    ``beta`` has the noise precisions, with the shape ``(B, 1)``, and ``whitened_psi_2`` is the output of
-    :func:`whiten`.
+    ``beta`` has the noise precisions, with the shape ``(B, 1)``, and ``whitened_psi_2`` has the matrices
+    ``L⁻¹ Ψ2 L⁻ᵀ``.
     """
     batch, size, _ = whitened_psi_2.shape
     return torch.linalg.cholesky(beta.unsqueeze(-1) * whitened_psi_2 + batch_eye(size, batch, whitened_psi_2))
@@ -116,7 +125,7 @@ class Statistics:
     """The sums over some latent points that the lower bound of ``B`` kernels needs.
 
     The lower bound uses the data and q(X) only through these sums. Thus, the statistics of the training points and the
-    test points together are the sum of two objects of this class.
+    test points together are the sum of two objects of this class. ``L`` is the output of :func:`inducing_cholesky`.
 
     Attributes
     ----------
@@ -125,9 +134,9 @@ class Statistics:
     psi_0 : torch.Tensor
         The psi-0 statistics, with the shape ``(B, 1)``.
     psi_1_y : torch.Tensor
-        The products ``Ψ1ᵀ Y`` of the Psi-1 statistics and the data, with the shape ``(B, M, K)``.
+        The products ``L⁻¹ Ψ1ᵀ Y`` of the Psi-1 statistics and the data, with the shape ``(B, M, K)``.
     psi_2 : torch.Tensor
-        The Psi-2 statistics, with the shape ``(B, M, M)``.
+        The Psi-2 statistics ``L⁻¹ Ψ2 L⁻ᵀ``, with the shape ``(B, M, M)``.
     y_squared : torch.Tensor
         The sums of the squared data, with the shape ``(B, K)``, or ``(1, K)`` if all kernels have the same data.
     """
@@ -216,19 +225,22 @@ class View:
         """Return the statistics of latent points with the moments ``(N, Q)`` and the data ``(N, D)``."""
         points = (self.inducing_input, mean, variance)
         data = y.T.unsqueeze(-1) if self.paired else y.unsqueeze(0)
-        psi_1_y = transpose(self.kernel.psi_1(*points)) @ data
-        psi_0, psi_2 = self.kernel.psi_0(*points), self.kernel.psi_2(*points)
-        return Statistics(y.shape[0], psi_0, psi_1_y, psi_2, (data**2).sum(dim=1))
+        psi_1 = self._whitened_psi_1(mean, variance)
+        psi_2 = psi_1 @ transpose(psi_1) + whiten(self.l_uu, self.kernel.psi_2_covariance(*points))
+        return Statistics(y.shape[0], self.kernel.psi_0(*points), psi_1 @ data, psi_2, (data**2).sum(dim=1))
+
+    def _whitened_psi_1(self, mean: torch.Tensor, variance: torch.Tensor) -> torch.Tensor:
+        """Return ``L⁻¹ Ψ1ᵀ`` of ``N`` latent points, with the shape ``(B, M, N)``."""
+        return solve_lower(self.l_uu, transpose(self.kernel.psi_1(self.inducing_input, mean, variance)))
 
     def _terms(self, statistics: Statistics) -> tuple[torch.Tensor, torch.Tensor]:
         """Return the terms of the bound without the data ``(B, 1)``, and the terms with the data ``(B, K)``."""
         beta = self.beta
-        whitened = whiten(self.l_uu, statistics.psi_2)
-        l_a = cholesky_a(beta, whitened)
-        c_y = solve_lower(l_a, solve_lower(self.l_uu, statistics.psi_1_y))
+        l_a = cholesky_a(beta, statistics.psi_2)
+        c_y = solve_lower(l_a, statistics.psi_1_y)
         constant = (
             0.5 * statistics.num_points * (torch.log(beta) - LOG_2PI)
-            + 0.5 * beta * (batch_trace(whitened).unsqueeze(-1) - statistics.psi_0)
+            + 0.5 * beta * (batch_trace(statistics.psi_2).unsqueeze(-1) - statistics.psi_0)
             - torch.log(torch.diagonal(l_a, dim1=-2, dim2=-1)).sum(dim=-1, keepdim=True)
         )
         return constant, 0.5 * beta**2 * (c_y**2).sum(dim=1) - 0.5 * beta * statistics.y_squared
@@ -258,15 +270,14 @@ class View:
         The means are ``β A⁻¹ L⁻¹ Ψ1ᵀ y``, with the shape ``(B, M, K)``. The covariances are ``A⁻¹``, with the shape
         ``(B, M, M)``.
         """
-        l_a_inv = inverse_lower(cholesky_a(self.beta, whiten(self.l_uu, statistics.psi_2)))
-        projected = l_a_inv @ solve_lower(self.l_uu, statistics.psi_1_y)
-        return self.beta.unsqueeze(-1) * (transpose(l_a_inv) @ projected), transpose(l_a_inv) @ l_a_inv
+        l_a_inv = inverse_lower(cholesky_a(self.beta, statistics.psi_2))
+        covariance = transpose(l_a_inv) @ l_a_inv
+        return self.beta.unsqueeze(-1) * (transpose(l_a_inv) @ (l_a_inv @ statistics.psi_1_y)), covariance
 
     def predict_mean(self, statistics: Statistics, mean: torch.Tensor, variance: torch.Tensor) -> torch.Tensor:
         """Return the predictive means of :meth:`predict` for a view without ``weights``, with the shape ``(N*, D)``."""
         u_mean, _ = self.posterior(statistics)
-        scale = torch.linalg.solve_triangular(transpose(self.l_uu), u_mean, upper=True)
-        return (self.kernel.psi_1(self.inducing_input, mean, variance) @ scale).transpose(0, 1).flatten(1)
+        return (transpose(self._whitened_psi_1(mean, variance)) @ u_mean).transpose(0, 1).flatten(1)
 
     def _moments(self, mean: torch.Tensor, variance: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Return the moments ``(P, D)`` of ``P`` values of each observed dimension from those of each kernel.
@@ -303,24 +314,23 @@ class View:
         ``mean`` and ``variance`` are the moments of the new points, each ``(N*, Q)``. ``statistics`` has the statistics
         of the training points. The formulas are those of one test point in Titsias and Lawrence (2010), section 4, and
         Damianou et al. (2016), eqs. (40) and (41), plus the noise variance. ``m`` and ``S`` are the moments of
-        :meth:`posterior`, and ``s = L⁻ᵀ m``:
+        :meth:`posterior`, ``v = L⁻¹ ψ1*ᵀ``, and ``C`` has the covariances of the features, ``L⁻¹ Ψ2* L⁻ᵀ - v vᵀ``:
 
-        - The mean is ``ψ1* s``.
-        - The variance is ``sᵀ (Ψ2* - ψ1*ᵀ ψ1*) s + ψ0* - tr[L⁻ᵀ (I - S) L⁻¹ Ψ2*] + β⁻¹``.
+        - The mean is ``vᵀ m``.
+        - The variance is ``mᵀ C m + ψ0* - tr[(I - S) (v vᵀ + C)] + β⁻¹``.
 
         With ``weights``, the results are the moments of the mixture of the predictions with each kernel.
         """
         u_mean, u_covariance = self.posterior(statistics)
-        l_uu_inv = inverse_lower(self.l_uu)
-        scale = transpose(l_uu_inv) @ u_mean
         batch, size, _ = u_covariance.shape
-        difference = transpose(l_uu_inv) @ (batch_eye(size, batch, u_covariance) - u_covariance) @ l_uu_inv
-        means = (self.kernel.psi_1(self.inducing_input, mean, variance) @ scale).transpose(0, 1)  # (N*, B, K)
+        reduction = batch_eye(size, batch, u_covariance) - u_covariance
+        psi_1 = self._whitened_psi_1(mean, variance)
         variances = []
-        for point_mean, *moments in zip(means, mean.split(1), variance.split(1), strict=True):
-            psi_2 = self.kernel.psi_2(self.inducing_input, *moments)
-            model_term = (scale * (psi_2 @ scale)).sum(dim=1) - point_mean**2
-            trace_term = (difference * psi_2).sum(dim=(1, 2)).unsqueeze(-1)
-            psi_0 = self.kernel.psi_0(self.inducing_input, *moments)
-            variances.append(model_term + psi_0 - trace_term + torch.reciprocal(self.beta))
-        return self._moments(means, torch.stack(variances))
+        for index in range(mean.shape[0]):
+            point = (self.inducing_input, mean[index : index + 1], variance[index : index + 1])
+            covariance = whiten(self.l_uu, self.kernel.psi_2_covariance(*point))
+            psi_2 = psi_1[:, :, index : index + 1] * psi_1[:, :, index : index + 1].transpose(1, 2) + covariance
+            trace_term = (reduction * psi_2).sum(dim=(1, 2)).unsqueeze(-1)
+            model_term = (u_mean * (covariance @ u_mean)).sum(dim=1)
+            variances.append(model_term + self.kernel.psi_0(*point) - trace_term + torch.reciprocal(self.beta))
+        return self._moments((transpose(psi_1) @ u_mean).transpose(0, 1), torch.stack(variances))

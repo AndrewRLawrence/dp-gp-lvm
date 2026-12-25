@@ -130,6 +130,12 @@ def matching_svi_bgplvm(model: BayesianGPLVM, y: np.ndarray, **kwargs: object) -
     return svi_model
 
 
+def psi_2(kernel: CollapsedKernel, *latents: torch.Tensor) -> torch.Tensor:
+    """The Psi-2 statistic of a kernel that can have a mean function."""
+    psi_1 = kernel.psi_1(*latents)
+    return transpose(psi_1) @ psi_1 + kernel.psi_2_covariance(*latents)
+
+
 def gaussian_rbf_expected_log_likelihood(
     kernel: CollapsedKernel,
     beta: torch.Tensor,
@@ -149,9 +155,8 @@ def gaussian_rbf_expected_log_likelihood(
     num_samples, num_dims = y.shape
     psi_0 = kernel.psi_0(x_u, mean, variance).expand(-1, 1)
     psi_1 = kernel.psi_1(x_u, mean, variance)
-    psi_2 = kernel.psi_2(x_u, mean, variance)
     l_uu = inducing_cholesky(kernel, x_u)
-    whitened = whiten(l_uu, psi_2)
+    whitened = whiten(l_uu, psi_2(kernel, x_u, mean, variance))
     projected = solve_lower(l_uu, transpose(psi_1)) @ y.T.unsqueeze(-1)  # (B, M, N) @ (D, N, 1) -> (D, M, 1)
     covariance = u_tril @ transpose(u_tril)
     m = u_mean.unsqueeze(-1)
@@ -182,11 +187,10 @@ def optimal_inducing_distribution(
     """
     num_dims = y.shape[1]
     psi_1 = kernel.psi_1(x_u, mean, variance)
-    psi_2 = kernel.psi_2(x_u, mean, variance)
     l_uu = inducing_cholesky(kernel, x_u)
     num_inducing = l_uu.shape[-1]
     beta_b11 = beta.unsqueeze(-1)
-    a = beta_b11 * whiten(l_uu, psi_2) + torch.eye(num_inducing, dtype=y.dtype)
+    a = beta_b11 * whiten(l_uu, psi_2(kernel, x_u, mean, variance)) + torch.eye(num_inducing, dtype=y.dtype)
     covariance = torch.linalg.inv(a)
     projected = solve_lower(l_uu, transpose(psi_1)) @ y.T.unsqueeze(-1)
     u_mean = (beta_b11 * (covariance @ projected)).squeeze(-1)

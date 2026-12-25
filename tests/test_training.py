@@ -202,6 +202,19 @@ def test_minimise_rejects_a_trial_point_that_is_not_finite(value: float) -> None
     assert x.detach().max() <= 0.5
 
 
+def test_minimise_rejects_a_trial_point_with_a_gradient_that_is_not_finite() -> None:
+    """The square root has a finite value and an infinite gradient at zero. The parameters must not become NaN."""
+    x = torch.zeros(2, dtype=torch.float64, requires_grad=True)
+
+    def objective() -> torch.Tensor:
+        square_root = torch.sqrt((x + 1.0) * (x <= 0.5))  # This is zero if x is above 0.5.
+        return ((x - 1.0) ** 2 + 0.0 * square_root).sum()
+
+    history = minimise(objective, [x], 3)
+    assert history[-1] < history[0]
+    assert x.detach().max() <= 0.5
+
+
 def test_minimise_shortens_a_step_after_a_cholesky_error() -> None:
     """A failed factorisation at a line-search trial point gives an infinite objective, so the line search goes on."""
     x = torch.zeros(2, dtype=torch.float64, requires_grad=True)

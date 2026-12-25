@@ -139,9 +139,9 @@ class _CachedClosure:
     evaluated the objective at that point already, so the closure returns the kept result.
 
     A trial point of the line search can be far from the current point. There, a Cholesky factorisation can fail, or the
-    objective can be infinite or NaN. Then the closure returns a value that is larger than all values so far, with a
-    zero gradient. The line search rejects the trial point and makes the step shorter. An infinite or NaN value would
-    stop the interpolation of the line search.
+    objective or its gradient can be infinite or NaN. Then the closure returns a value that is larger than all values so
+    far, with a zero gradient. The line search rejects the trial point and makes the step shorter. An infinite or NaN
+    value would stop the interpolation of the line search. An infinite or NaN gradient would make all parameters NaN.
 
     The first evaluation is at the start point, not at a trial point. If it fails, the closure raises the error. If its
     value is infinite or NaN, the closure returns that value.
@@ -177,19 +177,17 @@ class _CachedClosure:
             if self._point is None:
                 raise
             value = torch.tensor(math.nan, dtype=point.dtype, device=point.device)
-        if torch.isfinite(value):
+        gradients = [parameter.grad for parameter in self._parameters]
+        if torch.isfinite(value) and all(torch.isfinite(item).all() for item in gradients if item is not None):
             self._largest = max(self._largest, float(value))
         elif self._point is not None:
             value = torch.tensor(self._largest + max(abs(self._largest), 1.0), dtype=point.dtype, device=point.device)
-            for parameter in self._parameters:
-                parameter.grad = None
+            gradients = [None] * len(gradients)
         self.evaluations += 1
         self._point, self._value = point, value
         # L-BFGS reads each gradient with ``view``, which needs contiguous memory. A gradient that passes through a
         # transpose is not contiguous.
-        self._gradients = [
-            None if parameter.grad is None else parameter.grad.contiguous() for parameter in self._parameters
-        ]
+        self._gradients = [None if item is None else item.contiguous() for item in gradients]
 
 
 def _adam_steps(

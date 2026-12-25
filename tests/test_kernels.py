@@ -200,9 +200,9 @@ def test_psi_2_with_some_points_at_a_time_is_the_same_statistic(
 ) -> None:
     b, n, m, q = 3, 7, 5, 4
     inputs = random_inputs(rng, b, n, m, q)
-    monkeypatch.setattr("dp_gp_lvm.kernels._rbf.PSI_2_ELEMENTS", rows * q * m * (m + 1) // 2)
+    monkeypatch.setattr("dp_gp_lvm.kernels._rbf.PSI_2_ELEMENTS", rows * b * m * (m + 1) // 2)
     actual, expected = psi_statistics(*inputs)[1], psi_2_broadcast(*inputs)
-    torch.testing.assert_close(actual, expected, rtol=1e-13, atol=0.0)
+    torch.testing.assert_close(actual, expected, rtol=1e-13, atol=1e-15)
     assert torch.equal(actual, actual.transpose(1, 2))
     for ours, reference in zip(
         torch.autograd.grad(actual[:, 0].sum(), inputs), torch.autograd.grad(expected[:, 0].sum(), inputs), strict=True

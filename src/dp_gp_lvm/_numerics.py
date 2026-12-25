@@ -29,8 +29,12 @@ type ArrayInput = npt.ArrayLike | torch.Tensor
 
 
 def positive(raw: torch.Tensor) -> torch.Tensor:
-    """Map raw, unconstrained values to positive values with the softplus function."""
-    return functional.softplus(raw)
+    """Map raw, unconstrained values to positive values with the softplus function.
+
+    For a very small raw value, the softplus function is zero, and the gradient of a square root is then infinite. Thus,
+    the result is not less than the smallest normal number of the floating point type.
+    """
+    return functional.softplus(raw).clamp_min(torch.finfo(raw.dtype).tiny)
 
 
 def inverse_positive(value: torch.Tensor) -> torch.Tensor:

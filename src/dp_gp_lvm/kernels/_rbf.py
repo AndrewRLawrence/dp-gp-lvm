@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import override
 
@@ -10,8 +11,8 @@ import torch
 from dp_gp_lvm._numerics import transpose
 from dp_gp_lvm.kernels._base import ElementaryKernel, _centred
 
-#: The number of elements of the largest temporary array of :meth:`ARDRBFKernel.psi_2` on a CPU. If an array is larger
-#: than the cache of the CPU, the function is approximately two times slower.
+#: The number of elements of the largest temporary array of :meth:`ARDRBFKernel.psi_2_covariance` on a CPU. If an array
+#: is larger than the cache of the CPU, the function is approximately two times slower.
 PSI_2_ELEMENTS = 2**18
 
 
@@ -123,33 +124,62 @@ class ARDRBFKernel(ElementaryKernel):
         Returns
         -------
         torch.Tensor
-            The statistic, with the shape ``(B, M, M)``.
+            The statistic ``Ψ1ᵀ Ψ1`` plus :meth:`psi_2_covariance`, with the shape ``(B, M, M)``.
+        """
+        psi_1 = self.psi_1(inducing_input, latent_mean, latent_variance)
+        return transpose(psi_1) @ psi_1 + self.psi_2_covariance(inducing_input, latent_mean, latent_variance)
+
+    def psi_2_covariance(
+        self, inducing_input: torch.Tensor, latent_mean: torch.Tensor, latent_variance: torch.Tensor
+    ) -> torch.Tensor:
+        r"""Return the covariances of the cross-covariances under q(X), summed over the data: ``Ψ2 - Ψ1ᵀ Ψ1``.
+
+        The parameters are those of :meth:`psi_2`, and the result has the same shape.
 
         Notes
         -----
+        For the inducing inputs ``z`` and ``z'`` and one latent point with the mean ``μ`` and the variance ``s``:
+
+        .. math::
+
+            \mathrm{Cov}[k(z, x), k(z', x)] = E[k(z, x)] \, E[k(z', x)] \, (e^δ - 1), \quad
+            δ = \sum_q \tfrac{1}{2} \log\Bigl(1 + \frac{u_q^2}{1 + 2 u_q}\Bigr)
+            + \frac{γ_q u_q}{(1 + u_q) (1 + 2 u_q)}
+            \Bigl((μ_q - z_q) (μ_q - z'_q) - \frac{u_q}{2} (z_q - z'_q)^2\Bigr),
+
+        with ``u = γ s``. This form has no difference of two almost equal numbers. For small latent variances, the
+        result is small, and so are its rounding errors.
+
         The matrix is symmetric, so the function calculates only the ``P = M (M + 1) / 2`` different pairs of inducing
-        inputs. The pairs are one axis, and a batched matrix product calculates the sum over the latent dimensions.
-        The squared distances do not depend on the kernel batch. Thus, the intermediate tensors have the shapes
-        ``(N, B, Q)``, ``(N, Q, P)``, and ``(N, B, P)``. The legacy code made a ``(B, N, M, M, Q)`` tensor. Each term
-        is the same. On a CPU, the function does some latent points at a time. See :data:`PSI_2_ELEMENTS`.
+        inputs. The two exponents are linear functions of ``F`` features of a pair. Thus, products of ``(B, N, F)`` and
+        ``(F, P)`` matrices calculate them. On a CPU, the function does some latent points at a time. See
+        :data:`PSI_2_ELEMENTS`.
         """
-        gamma, num_inducing = self.ard_weights, inducing_input.shape[0]
+        num_inducing, centre = inducing_input.shape[0], inducing_input.detach().mean(dim=0)
+        inducing_input, latent_mean = inducing_input - centre, latent_mean - centre
         first, second = torch.triu_indices(num_inducing, num_inducing, device=inducing_input.device)
-        centre = (0.5 * (inducing_input[first] + inducing_input[second])).T  # (Q, P)
-        pair_distance = (0.25 * (inducing_input[first] - inducing_input[second]) ** 2).T  # (Q, P)
-        pair_terms = 2.0 * torch.log(self.signal_variance) - gamma @ pair_distance  # (B, P)
+        z_0, z_1 = inducing_input[first].T, inducing_input[second].T  # (Q, P)
+        linear = torch.cat([torch.ones_like(z_0[:1]), z_0 + z_1])
+        product_features = torch.cat([linear, z_0**2 + z_1**2])
+        delta_features = torch.cat([linear, z_0 * z_1, (z_0 - z_1) ** 2])
+        gamma = self.ard_weights.unsqueeze(1)  # (B, 1, Q)
+        log_scale = 2.0 * torch.log(self.signal_variance).unsqueeze(-1)
+        limit = 0.98 * math.log(torch.finfo(gamma.dtype).max)
         rows = latent_mean.shape[0]
         if latent_mean.device.type == "cpu":
-            rows = max(1, PSI_2_ELEMENTS // (max(gamma.shape) * len(first)))
-        total = torch.zeros_like(pair_terms)
+            rows = max(1, PSI_2_ELEMENTS // (gamma.shape[0] * len(first)))
+        total = torch.zeros_like(log_scale[:, 0])
         for mean, variance in zip(latent_mean.split(rows), latent_variance.split(rows), strict=True):
-            denominator = 2.0 * gamma * variance.unsqueeze(1) + 1.0  # (N, B, Q)
-            mean_distance = (mean.unsqueeze(-1) - centre) ** 2  # (N, Q, P)
-            log_scale = -0.5 * torch.log(denominator).sum(dim=-1, keepdim=True)  # (N, B, 1)
-            log_psi_2 = torch.baddbmm(log_scale, gamma / denominator, mean_distance, alpha=-1.0)
-            # The in-place addition keeps only one (N, B, P) tensor in memory before the exponential.
-            log_psi_2 += pair_terms
-            total = total + torch.exp(log_psi_2).sum(dim=0)
+            u = gamma * variance  # (B, N, Q)
+            weight = gamma / (1.0 + u)
+            ratio = weight * u / (1.0 + 2.0 * u)
+            constant = log_scale - (torch.log1p(u) + weight * mean**2).sum(dim=-1, keepdim=True)
+            product = torch.cat([constant, weight * mean, -0.5 * weight], dim=-1) @ product_features  # (B, N, P)
+            constant = (0.5 * torch.log1p(u**2 / (1.0 + 2.0 * u)) + ratio * mean**2).sum(dim=-1, keepdim=True)
+            delta = torch.cat([constant, -ratio * mean, ratio, -0.5 * ratio * u], dim=-1) @ delta_features
+            if delta.detach().max() > limit:  # An overflow, but the product of the expected values is then zero.
+                delta = delta.clamp_max(limit)
+            total = total + (torch.exp(product) * torch.expm1(delta)).sum(dim=1)
         pair_of = torch.empty((num_inducing, num_inducing), dtype=torch.long, device=inducing_input.device)
         pair_of[first, second] = pair_of[second, first] = torch.arange(len(first), device=inducing_input.device)
         return total[:, pair_of]
