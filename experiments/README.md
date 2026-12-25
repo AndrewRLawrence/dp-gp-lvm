@@ -46,7 +46,8 @@ uv run python -m experiments.synthetic --variant two-func --restarts 5 --model-s
 | `--kernel` | `rbf` (default), `matern52`, `matern32`, `matern12`, `rational-quadratic`, `periodic`, `linear`, `rbf+linear`, `rbf+periodic` | The kernel on the latent space. Other kernels than `rbf` need `--inference svi`. |
 | `--likelihood` | `gaussian` (default), `student-t`, `laplace`, `poisson`, `bernoulli`, `beta` | The likelihood. Other likelihoods than `gaussian` need `--inference svi`. The experiment does not standardise the data for `poisson`, `bernoulli`, and `beta`. |
 | `--latent-prior` | `standard` (default), `time` | `time` puts a GP prior on the latent space. The row number is the time. `cmu_dynamics` always uses `time`. |
-| `--time-kernel` | The values of `--kernel`. The default is `matern32`. | The kernel of the `time` prior. |
+| `--time-kernel` | The values of `--kernel`, and `rbf+rbf`. The default is `matern32`. | The kernel of the `time` prior. |
+| `--separate-time-kernels` | - | Each latent dimension has its own hyperparameters of the `time` prior. |
 | `--time-mean` | `zero` (default), `constant`, `linear` | The mean function of the `time` prior. |
 | `--mean-function` | `zero` (default), `constant`, `linear` | The mean function of the mapping from the latent space to the data. |
 | `--sampling`, `--samples`, `--batch-size`, `--inducing` | - | For `--inference svi`: the samples, the mini-batches, and the training of q(U). |

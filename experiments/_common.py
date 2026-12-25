@@ -65,7 +65,7 @@ type SingleViewModel = BayesianGPLVM | DPGPLVM | SVIBayesianGPLVM | SVIDPGPLVM
 #: The kind of a model. The ``--inference`` option selects the collapsed model or the SVI model of each kind.
 type ModelKind = Literal["bgplvm", "mrd", "dp_gp_lvm"]
 
-#: The kernel families of the ``--kernel`` and ``--time-kernel`` options.
+#: The kernel families of the ``--kernel`` option.
 KERNELS: dict[str, KernelFamily] = {
     "rbf": ARDRBFKernel,
     "matern12": ARDMatern12Kernel,
@@ -77,6 +77,13 @@ KERNELS: dict[str, KernelFamily] = {
     "rbf+linear": SumKernel.of(ARDRBFKernel, ARDLinearKernel),
     "rbf+periodic": SumKernel.of(ARDRBFKernel, ARDPeriodicKernel),
 }
+
+#: The kernel families of the ``--time-kernel`` option: also a sum of two RBF kernels, for paths with two speeds.
+TIME_KERNELS: dict[str, KernelFamily] = KERNELS | {"rbf+rbf": SumKernel.of(ARDRBFKernel, ARDRBFKernel)}
+
+#: The initial length scales of ``rbf+rbf``, as numbers of length scales in the range of the times. They must be
+#: different: from equal values, the two kernels get the same gradients and stay equal.
+RBF_RBF_LENGTH_SCALES = (20.0, 5.0)
 
 #: The likelihoods of the ``--likelihood`` option.
 LIKELIHOODS: dict[str, Callable[[], Likelihood]] = {
@@ -135,6 +142,7 @@ class Settings:
     likelihood: str = "gaussian"
     latent_prior: Literal["standard", "time"] = "standard"
     time_kernel: str = "matern32"
+    separate_time_kernels: bool = False
     mean_function: str = "zero"
     time_mean: str = "zero"
     sampling: Literal["fresh", "fixed"] | None = None
@@ -165,6 +173,7 @@ class Settings:
         parts += [f"mean-{self.mean_function}"] if self.mean_function != "zero" else []
         if self.latent_prior == "time":
             parts += ["time"] if self.time_kernel == "matern32" else ["time", self.time_kernel]
+            parts += ["separate"] if self.separate_time_kernels else []
             parts += [f"timemean-{self.time_mean}"] if self.time_mean != "zero" else []
         parts += ["fresh"] if self.inference == "svi" and self.sampling == "fresh" else []
         parts += [f"warm{self.warm_up}"] if self.warm_up > 0 else []
@@ -234,7 +243,14 @@ def parser(description: str, defaults: Defaults, name: str) -> argparse.Argument
         default="standard",
         help="'time' puts a GP prior on the latent space. The row number of the training data is the time.",
     )
-    p.add_argument("--time-kernel", choices=sorted(KERNELS), default="matern32", help="The kernel of the time prior.")
+    p.add_argument(
+        "--time-kernel", choices=sorted(TIME_KERNELS), default="matern32", help="The kernel of the time prior."
+    )
+    p.add_argument(
+        "--separate-time-kernels",
+        action="store_true",
+        help="Give each latent dimension its own hyperparameters of the time prior.",
+    )
     p.add_argument(
         "--mean-function",
         choices=sorted(MEAN_FUNCTIONS),
@@ -305,6 +321,49 @@ def scale_data(run: Settings, train: np.ndarray, *others: np.ndarray) -> tuple[n
     return (train, *others) if run.raw_data else standardise(train, *others)
 
 
+def time_prior(
+    inputs: np.ndarray,
+    kernel: str,
+    *,
+    mean_function: str = "zero",
+    num_latent_dims: int | None = None,
+    sequence_ids: np.ndarray | None = None,
+) -> GPPrior:
+    """Return a GP prior on the latent space with a kernel of :data:`TIME_KERNELS`.
+
+    Parameters
+    ----------
+    inputs : numpy.ndarray
+        The time of each row, with the shape ``(N,)``.
+    kernel : str
+        The name of the kernel.
+    mean_function : str, default "zero"
+        The name of the mean function in :data:`MEAN_FUNCTIONS`.
+    num_latent_dims : int, optional
+        The number of latent dimensions, to give each one its own hyperparameters. The default is to share them.
+    sequence_ids : numpy.ndarray, optional
+        The sequence of each row, with the shape ``(N,)``. The default is one sequence.
+
+    Returns
+    -------
+    GPPrior
+        The prior. The two kernels of ``rbf+rbf`` start with different length scales and with the total variance 1.
+    """
+    initial = {}
+    if kernel == "rbf+rbf":
+        for position, number in enumerate(RBF_RBF_LENGTH_SCALES):
+            initial[f"k{position}_ard_weights"] = (number / float(np.ptp(inputs))) ** 2
+            initial[f"k{position}_signal_variance"] = 1.0 / len(RBF_RBF_LENGTH_SCALES)
+    return GPPrior(
+        inputs,
+        TIME_KERNELS[kernel],
+        mean_function=MEAN_FUNCTIONS[mean_function],
+        sequence_ids=sequence_ids,
+        num_latent_dims=num_latent_dims,
+        initial=initial,
+    )
+
+
 @overload
 def make_model(
     kind: Literal["bgplvm", "dp_gp_lvm"],
@@ -368,8 +427,13 @@ def make_model(
     prior = None
     if run.latent_prior == "time":
         inputs = np.arange(len(data[0] if kind == "mrd" else data)) if times is None else times
-        time_mean = MEAN_FUNCTIONS[run.time_mean]
-        prior = GPPrior(inputs, KERNELS[run.time_kernel], mean_function=time_mean, sequence_ids=sequence_ids)
+        prior = time_prior(
+            inputs,
+            run.time_kernel,
+            mean_function=run.time_mean,
+            num_latent_dims=run.latent_dims if run.separate_time_kernels else None,
+            sequence_ids=sequence_ids,
+        )
     size = (run.latent_dims, run.inducing_points)
     options: dict[str, Any] = {
         "latent_prior": prior,
