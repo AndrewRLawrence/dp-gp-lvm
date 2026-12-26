@@ -128,9 +128,9 @@ def run_structure(name: str, y: np.ndarray, truth: np.ndarray, run: Settings, st
     """Train the Bayesian GP-LVM and DP-GP-LVM on all data, and plot the learned structure."""
     config = {"variant": name, "num_samples": len(y)}
     learn_structure(builders(y, run), run, store, name, config, y_train=y, truth=truth)
-    groups = store.load(f"dp_gp_lvm_{name}")["assignments"].argmax(axis=-1)
+    components = store.load(f"dp_gp_lvm_{name}")["assignments"].argmax(axis=-1)
     print(f"  True functions: {truth.tolist()}")
-    print(f"  DP groups:      {groups.tolist()}")
+    print(f"  DP components:  {components.tolist()}")
 
 
 def run_missing(

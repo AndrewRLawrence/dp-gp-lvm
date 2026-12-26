@@ -34,8 +34,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     name = f"colposcopy_{args.modality}"
     build = partial(make_model, "dp_gp_lvm", y, run)
     learn_structure({"dp_gp_lvm": build}, run, store, name, {"modality": args.modality}, y_train=y)
-    groups = store.load(f"dp_gp_lvm_{name}")["assignments"].argmax(axis=-1)
-    print(f"  DP groups of the 7 assessments: {groups[-7:].tolist()}")
+    components = store.load(f"dp_gp_lvm_{name}")["assignments"].argmax(axis=-1)
+    print(f"  Most probable DP components of the 7 assessments: {components[-7:].tolist()}")
     return 0
 
 
