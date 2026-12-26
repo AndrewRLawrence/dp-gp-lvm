@@ -370,8 +370,9 @@ The difference is not small after usual training, and it grows with the number o
   figures for the PoseTrack, horse, and CMU data show the same.
 
 `plug_in` is the default because it is the method of [P]. On the same eight data sets, it also found the groups better:
-the mean adjusted Rand index was 0.30, against 0.08 with `mixture`. Thus, use `elbo()` as a bound only with
-`expectation="mixture"`.
+the mean adjusted Rand index was 0.30, against 0.08 with `mixture`. With a GP prior on the latent space, the most
+probable groups can be better with `mixture`. But the best groups were the clusters of the ARD weights with `plug_in`
+([results](future-work.md#ideas-that-stay-open)). Use `elbo()` as a bound only with `expectation="mixture"`.
 
 ### Errata of [J]
 

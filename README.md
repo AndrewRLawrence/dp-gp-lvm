@@ -128,7 +128,7 @@ model = restarts.model  # The model with the lowest final objective.
 result = refine(model, iterations=1500, seed=0)  # Changes the model.
 print(restarts.objectives, result.objective)
 
-groups = model.assignments.argmax(dim=-1)  # The group of each observed dimension.
+groups = model.assignments.argmax(dim=-1)  # The most probable group of each observed dimension.
 used = used_latent_dims(model)  # The latent dimensions that the model uses, the most relevant first.
 latent = model.latent_mean[:, used]  # Shape (N, len(used)).
 
@@ -145,12 +145,17 @@ uses the training method that we recommend:
    lower.
 
 At equal CPU time, this method reached a lower objective than restarts alone on 12 of 14 data sets, and it found better
-groups. A result with one group is usually a local optimum: use more seeds before you use such a result, for example
-`Estimator(restarts=10)`. [docs/training-methods.md][training-methods] gives the tests, the causes of the local optima,
-and the other methods, for example `cluster_start`.
+groups. [docs/training-methods.md][training-methods] gives the tests, the causes of the local optima, and the other
+methods, for example `cluster_start`.
 
-The attribute `model_` of an estimator is such a model. To save a complete estimator, use `pickle`. Plot, save, and load
-a model as follows:
+Observed dimensions with the same most probable group can have different kernels, most frequently with a GP prior on the
+latent space ([results][group-results]). Thus, also compare the rows of `model.ard_weights`: observed dimensions with
+similar rows are one group. If all rows are almost the same, the model has only one group, which is frequently a local
+optimum. Then use more seeds, for example `Estimator(restarts=10)`. If the result stays the same, the data possibly have
+only one group.
+
+The attribute `model_` of an estimator is its trained model. To save a complete estimator, use `pickle`. Plot, save, and
+load a model as follows:
 
 ```python
 import torch
@@ -182,7 +187,8 @@ estimator.fit(y_train, inputs=times)
 forecast, std = estimator.predict(np.arange(90, 100), return_std=True)  # The next 10 time steps.
 ```
 
-For a model, use the argument `latent_prior=GPPrior(times, ARDMatern32Kernel)` and the method `predict_from_inputs`.
+The rows of `y_train` have no order in time, so this example only shows the interface. For a model, use the argument
+`latent_prior=GPPrior(times, ARDMatern32Kernel)` and the method `predict_from_inputs`.
 
 - `predict` needs no test data. It interpolates or forecasts the sequence. To predict missing values of new rows, give
   their times: `estimator.impute(y_test, inputs=np.arange(90, 100))`.
@@ -391,6 +397,7 @@ The code has the [MIT license][license]. The data sets have their own licences. 
 [expected-bound]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/legacy-quirks.md#the-expected-gp-bound
 [experiments]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/experiments/README.md
 [future-work]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/future-work.md
+[group-results]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/future-work.md#ideas-that-stay-open
 [legacy-quirks]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/legacy-quirks.md
 [mean-functions]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/mean-functions.md
 [license]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/LICENSE

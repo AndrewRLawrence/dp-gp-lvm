@@ -1,11 +1,12 @@
 """Hidden groups of observed dimensions: the DP-GP-LVM against the Bayesian GP-LVM and MRD.
 
-The observed dimensions come from some different sources, and their order is random. There are two types of data:
+The observed dimensions come from some different sources, and their order is random. There are three types of data:
 
 - ``synthetic``: samples of Gaussian processes. Each group is a function of one latent dimension that all groups share,
   and of one latent dimension of its own.
 - ``synthetic-speeds``: the same, but each latent dimension has a different length scale in time.
-- ``walkers``: joint angles of three walks of CMU subject 7, side by side, as if three people walk at the same time.
+- ``walkers``: joint angles of CMU subject 7 for three walkers side by side, as if three people walk at the same time.
+  Each walker has four of the 12 walks.
 
 The rows are independent points. With ``--dynamic``, they are short sequences, and all models have a Gaussian process
 prior on the latent space. All latent dimensions share its kernel, or each one has its own

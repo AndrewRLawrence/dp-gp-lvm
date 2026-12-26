@@ -162,11 +162,7 @@ testpaths = ["tests"]
 pythonpath = [".", "tests"]
 addopts = ["--strict-markers", "--strict-config", "-ra", "--import-mode=importlib"]
 xfail_strict = true
-filterwarnings = [
-    "error",
-    # PyTorch gives this warning on the virtual Macs of GitHub Actions. The tests use only the CPU.
-    "ignore:Skipping device Apple Paravirtual device:UserWarning",
-]
+filterwarnings = ["error"]
 markers = [
     "slow: training tests that take more than a few seconds",
     "parity: comparisons with the legacy TensorFlow 1.15 golden values",

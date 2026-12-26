@@ -28,6 +28,10 @@ After training, an :class:`~dp_gp_lvm.SVIDPGPLVM` can have mixed assignments: an
 probability on two DP components, and its hyperparameters are a mix of the two. To put all assignments on one group
 each makes the objective of such a model much higher. Thus, a move on an :class:`~dp_gp_lvm.SVIDPGPLVM` changes only
 the assignments that it moves, and ``"reassign"`` moves an assignment only if one group is better than its mix.
+
+A :class:`~dp_gp_lvm.DPGPLVM` can also have mixed assignments, most frequently with a GP prior on the latent space. But
+there, ``"reassign"``, ``"merge"``, and ``"split"`` put all assignments on one group each. Thus, the function frequently
+keeps no move for such a model.
 """
 
 from __future__ import annotations

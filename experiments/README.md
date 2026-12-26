@@ -74,8 +74,9 @@ uv run python -m experiments.frey_faces --variant split --inference svi --likeli
 
 These are the results of `experiments.hidden_groups` with its default options. The columns come from different sources,
 and their order is random. The synthetic data have 4 groups of 10 columns. The walkers data have 12 joint angles of each
-of 3 walks, side by side, as if 3 people walk at the same time. Each data set has 120 training rows and 40 test rows.
-The rows are independent points, or sequences of 10 rows with the time prior (`--dynamic`).
+of 3 walkers, side by side, as if 3 people walk at the same time. All walks are from one person (CMU subject 7), and
+each walker has 4 of the 12 walks. Each data set has 120 training rows and 40 test rows. The rows are independent
+points, or sequences of 10 rows with the time prior (`--dynamic`).
 
 The models predict missing values of the test rows: one half of the columns, or 4 rows of one group in each sequence.
 The error is the root mean squared error of the standardised data, and the log density is the mean for each value. Each
