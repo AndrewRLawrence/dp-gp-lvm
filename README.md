@@ -199,6 +199,10 @@ The rows of `y_train` have no order in time, so this example only shows the inte
   small.
 - To forecast data with a trend, give a linear mean to the prior: `GPPrior(times, mean_function=LinearMean)`. Without
   it, a forecast far from the data returns to the mean. Do not use it for data without a trend.
+- If the parts of the data change at different speeds, try one kernel for each latent dimension:
+  `GPPrior(times, num_latent_dims=5)`, with the number of latent dimensions of the model. On synthetic data of this
+  type, the forecasts were better. On most real walks, the predictions were worse, although the objective was lower
+  ([results][time-priors]). Thus, compare the errors on rows that the model did not see.
 - The models also take `mean_function=LinearMean` for the mapping from the latent space to the data. Do not use it to
   find groups: the training then finds the true groups less frequently.
 
@@ -398,4 +402,5 @@ The code has the [MIT license][license]. The data sets have their own licences. 
 [mean-functions]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/mean-functions.md
 [license]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/LICENSE
 [svi-bound]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/svi-bound.md
+[time-priors]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/experiments/README.md#three-time-priors
 [training-methods]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/training-methods.md

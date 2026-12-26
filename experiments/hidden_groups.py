@@ -1,40 +1,50 @@
 """Hidden groups of observed dimensions: the DP-GP-LVM against the Bayesian GP-LVM and MRD.
 
-The observed dimensions come from some different sources, and their order is random. There are two types of data:
+The observed dimensions come from some different sources, and their order is random. There are three types of data:
 
 - ``synthetic``: samples of Gaussian processes. Each group is a function of one latent dimension that all groups share,
   and of one latent dimension of its own.
+- ``synthetic-speeds``: the same, but each latent dimension has a different length scale in time.
 - ``walkers``: joint angles of CMU subject 7 for three walkers side by side, as if three people walk at the same time.
   Each walker has four of the 12 walks.
 
 The rows are independent points. With ``--dynamic``, they are short sequences, and all models have a Gaussian process
-prior on the latent space. The Bayesian GP-LVM has one kernel for all observed dimensions. MRD has one kernel for each
-view, so it needs the groups: ``mrd_true`` has the true groups, and ``mrd_random`` has random groups of the same size.
-The DP-GP-LVM must find the groups. Each model then predicts missing values of new rows: one half of the observed
+prior on the latent space. All latent dimensions share its kernel, or each one has its own
+(``--separate-time-kernels``). The Bayesian GP-LVM has one kernel for all observed dimensions. MRD has one kernel for
+each view, so it needs the groups: ``mrd_true`` has the true groups, and ``mrd_random`` has random groups of the same
+size. The DP-GP-LVM must find the groups. Each model then predicts missing values of new rows: one half of the observed
 dimensions and, with ``--dynamic``, one complete group in the middle of each sequence.
 
 Run ``uv run python -m experiments.hidden_groups --help`` for the options. Examples::
 
     uv run python -m experiments.hidden_groups --data synthetic
     uv run python -m experiments.hidden_groups --data walkers --dynamic
+    uv run python -m experiments.hidden_groups --data synthetic-speeds --dynamic --separate-time-kernels
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 
 from dp_gp_lvm import DPGPLVM, MRD, BayesianGPLVM, Estimator
-from experiments._common import RESULTS_DIR, positive_int, summarise
+from experiments._common import RESULTS_DIR, TIME_KERNELS, positive_int, summarise, time_prior
 from experiments._data import cmu_subject7
 
 MODELS = ("bgplvm", "mrd_random", "mrd_true", "dp_gp_lvm")
 NUM_TRAIN, NUM_TEST = 120, 40
+NUM_LATENT_DIMS = 9
+
+#: The length scales in time of the latent dimensions of the synthetic data, in rows. The first latent dimension is the
+#: one that all groups share. Each other one belongs to one group.
+EQUAL_LENGTH_SCALES = (4.0, 4.0, 4.0, 4.0, 4.0)
+DIFFERENT_LENGTH_SCALES = (5.0, 1.5, 3.0, 8.0, 20.0)
 
 #: The length of a sequence with ``--dynamic``, and the number of frames between two rows of a walk (0.05 s).
 LENGTH, FRAME_STEP = 10, 6
@@ -53,12 +63,20 @@ def rbf(x: np.ndarray, weights: np.ndarray) -> np.ndarray:
     return np.exp(-0.5 * ((scaled[:, None] - scaled) ** 2).sum(axis=-1)) + 1e-8 * np.eye(len(x))
 
 
-def synthetic(rng: np.random.Generator, sequences: np.ndarray, times: np.ndarray) -> list[np.ndarray]:
-    """Return four groups of ten smooth functions with noise. The latent points of a sequence are smooth in time."""
+def synthetic(
+    rng: np.random.Generator, sequences: np.ndarray, times: np.ndarray, length_scales: Sequence[float]
+) -> list[np.ndarray]:
+    """Return four groups of ten smooth functions with noise. The latent points of a sequence are smooth in time.
+
+    ``length_scales`` has the length scale of the shared latent dimension, and then that of each group.
+    """
     num_groups, num_dims, noise = 4, 10, 0.1
-    x = rng.standard_normal((len(times), 1 + num_groups))
+    white = rng.standard_normal((len(times), 1 + num_groups))
     same_sequence = sequences[:, None] == sequences
-    x = np.linalg.cholesky(np.where(same_sequence, rbf(times[:, None], np.array([1 / 16])), 0.0)) @ x
+    x = np.empty_like(white)
+    for q, length_scale in enumerate(length_scales):
+        k = np.where(same_sequence, rbf(times[:, None], np.array([length_scale**-2.0])), 0.0)
+        x[:, q] = (np.linalg.cholesky(k) @ white)[:, q]
     groups = []
     for group in range(num_groups):
         weights = np.zeros(1 + num_groups)
@@ -88,6 +106,13 @@ def walkers(rng: np.random.Generator, sequences: np.ndarray, times: np.ndarray) 
     return groups
 
 
+DATA: dict[str, Callable[[np.random.Generator, np.ndarray, np.ndarray], list[np.ndarray]]] = {
+    "synthetic": partial(synthetic, length_scales=EQUAL_LENGTH_SCALES),
+    "synthetic-speeds": partial(synthetic, length_scales=DIFFERENT_LENGTH_SCALES),
+    "walkers": walkers,
+}
+
+
 @dataclass(frozen=True)
 class Problem:
     """One data set. The first ``NUM_TRAIN`` rows are the training data, and the others are the test data.
@@ -109,7 +134,7 @@ def make_problem(data: str, dynamic: bool, seed: int) -> Problem:
     rng = np.random.default_rng(seed)
     length = LENGTH if dynamic else 1
     sequences, times = np.divmod(np.arange(NUM_TRAIN + NUM_TEST), length)
-    groups = {"synthetic": synthetic, "walkers": walkers}[data](rng, sequences, times.astype(np.float64))
+    groups = DATA[data](rng, sequences, times.astype(np.float64))
     truth = np.repeat(np.arange(len(groups)), [group.shape[1] for group in groups])
     order = rng.permutation(len(truth))
     truth = truth[order]
@@ -139,8 +164,13 @@ def evaluate(name: str, problem: Problem, args: argparse.Namespace) -> dict[str,
         restarts=args.restarts,
         refine_iterations=args.refine_iterations if name == "dp_gp_lvm" else 0,
         test_iterations=args.predict_iterations,
+        prior=partial(
+            time_prior,
+            kernel=args.time_kernel,
+            num_latent_dims=NUM_LATENT_DIMS if args.separate_time_kernels else None,
+        ),
         view_sizes=None if views is None else np.bincount(views).tolist(),
-        num_latent_dims=9,
+        num_latent_dims=NUM_LATENT_DIMS,
         num_inducing_points=30,
     )
 
@@ -173,8 +203,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     p = argparse.ArgumentParser(
         description=__doc__.splitlines()[0], formatter_class=argparse.ArgumentDefaultsHelpFormatter
     )
-    p.add_argument("--data", choices=["synthetic", "walkers"], default="synthetic", help="The type of the data.")
+    p.add_argument("--data", choices=list(DATA), default="synthetic", help="The type of the data.")
     p.add_argument("--dynamic", action="store_true", help="Use short sequences and a GP prior on the latent space.")
+    p.add_argument(
+        "--time-kernel", choices=sorted(TIME_KERNELS), default="rbf", help="With --dynamic: the kernel of the prior."
+    )
+    p.add_argument(
+        "--separate-time-kernels",
+        action="store_true",
+        help="With --dynamic: give each latent dimension its own hyperparameters of the prior.",
+    )
     p.add_argument("--models", nargs="+", choices=MODELS, default=list(MODELS), help="The models to train.")
     p.add_argument("--seeds", type=int, nargs="+", default=list(range(5)), help="The seeds of the data sets.")
     p.add_argument("--restarts", type=positive_int, default=3, help="The number of models to train for each result.")

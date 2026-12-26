@@ -7,6 +7,7 @@ import math
 import os
 import warnings
 from collections.abc import Mapping
+from numbers import Integral
 from pathlib import Path
 
 import numpy as np
@@ -32,6 +33,13 @@ PACKAGE_DIRECTORY = f"{Path(__file__).parent}{os.sep}"
 
 #: The type of array input that the public functions accept.
 type ArrayInput = npt.ArrayLike | torch.Tensor
+
+
+def check_positive_int(name: str, value: int) -> None:
+    """Raise an error if ``value`` is not a positive integer. ``name`` is its name in the error message."""
+    if isinstance(value, bool) or not isinstance(value, Integral) or value <= 0:
+        msg = f"{name} must be a positive integer. The value is {value!r}."
+        raise ValueError(msg)
 
 
 def check_dtype(dtype: torch.dtype) -> None:

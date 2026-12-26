@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import Any, override
@@ -28,13 +29,17 @@ from dp_gp_lvm import (
     ConstantMean,
     GPPrior,
     LinearMean,
+    ProductKernel,
     StandardNormalPrior,
     SumKernel,
     SVIBayesianGPLVM,
     fit,
+    refine,
+    used_latent_dims,
 )
 from dp_gp_lvm._numerics import JITTER, ArrayInput, positive
 from dp_gp_lvm.distributions import kl_standard_normal
+from dp_gp_lvm.kernels import KernelFamily
 from dp_gp_lvm.latent_priors import JointLatents
 from dp_gp_lvm.prediction import TestLatents, ViewsInputPrediction, ViewsMissingDataBound, frozen, optimise_test_latents
 from dp_gp_lvm.svi._bound import whitened_kl
@@ -181,7 +186,7 @@ class TestGPPrior:
     def test_identity_covariance_gives_the_standard_prior(self, free: tuple[torch.Tensor, torch.Tensor]) -> None:
         """Inputs that are far apart are independent. The prior is then the standard normal prior."""
         prior = GPPrior(100.0 * np.arange(N), initial={"ard_weights": 1.0})
-        torch.testing.assert_close(prior._train_covariance(), torch.eye(N, dtype=torch.float64))
+        torch.testing.assert_close(prior._train_covariance()[0], torch.eye(N, dtype=torch.float64))
         free_mean, noise = free[0], free[1] + JITTER
         posterior = prior.posterior(*free)
         torch.testing.assert_close(posterior.mean, free_mean / (1.0 + noise))
@@ -201,7 +206,7 @@ class TestGPPrior:
         monkeypatch.setattr("dp_gp_lvm.latent_priors.SEQUENCE_BATCH", batch)
         ids = rng.permutation(np.repeat([3, 7, 8, 9], [N - 5, 2, 2, 1]))
         prior = GPPrior(times, sequence_ids=ids, initial={"ard_weights": 2.0})
-        k = prior._train_covariance().detach()
+        k = prior._train_covariance()[0].detach()
         assert torch.count_nonzero(k[torch.as_tensor(ids[:, None] != ids)]) == 0
         posterior = [value.detach() for value in prior.posterior(*free)]
         assert_posteriors_close(posterior, dense_posterior(k, *free))
@@ -291,7 +296,7 @@ class TestGPPrior:
     def test_gaussian_likelihood_gives_exact_gp_regression(self, times: np.ndarray, rng: np.random.Generator) -> None:
         """With Gaussian observations of x(t) as the pseudo-observations, the bound is the exact evidence."""
         prior = GPPrior(times, ARDMatern32Kernel)
-        k = prior._train_covariance().detach()
+        k = prior._train_covariance()[0].detach()
         targets = t(rng.standard_normal((N, Q)))
         mean, variance, kl = prior.posterior(targets, torch.full((N, Q), 0.25 - JITTER, dtype=torch.float64))
         expected_log_likelihood = Normal(mean, 0.5).log_prob(targets).sum() - 0.5 * (4.0 * variance).sum()
@@ -314,7 +319,7 @@ class TestGPPrior:
         f_hat = view.total(view.statistics(mean, variance, model.y_train), D)
         mean_gradient, variance_gradient = torch.autograd.grad(f_hat, (mean, variance), retain_graph=True)
         actual = torch.autograd.grad(f_hat - kl, (free_mean, free_variance))
-        k = model.latent_prior._train_covariance().detach()  # ty: ignore[not-callable]
+        k = model.latent_prior._train_covariance()[0].detach()  # ty: ignore[not-callable]
         for q in range(Q):
             noise = free_variance[:, q].detach() + JITTER
             inverse = torch.linalg.inv(k + torch.diag(noise))
@@ -355,7 +360,7 @@ class TestGPPrior:
         """The principal components of the data are the first pseudo-observations."""
         prior = GPPrior(times, ARDMatern32Kernel)
         model = BayesianGPLVM(y, Q, M, latent_prior=prior, seed=0)
-        k = prior._train_covariance().detach()
+        k = prior._train_covariance()[0].detach()
         noise = (model.initial_latent_variance + JITTER) * torch.eye(N, dtype=torch.float64)
         torch.testing.assert_close(model.latent_mean.detach(), k @ torch.linalg.solve(k + noise, t(model.x_init)))
 
@@ -387,7 +392,7 @@ class TestGPPrior:
         for name, value in expected.items():
             torch.testing.assert_close(values[name], torch.full((1, 1), value, dtype=torch.float64))
         # With a period of 1, the covariance of integer inputs is one for all pairs of points.
-        assert int(torch.linalg.matrix_rank(GPPrior(frames, ARDPeriodicKernel)._train_covariance().detach())) > 5
+        assert int(torch.linalg.matrix_rank(GPPrior(frames, ARDPeriodicKernel)._train_covariance()[0].detach())) > 5
 
     def test_initial_ard_weight_of_a_linear_kernel(self) -> None:
         """The prior variance of a linear kernel is the ARD weight times ``t²``. The default keeps it at 1 or less."""
@@ -396,7 +401,7 @@ class TestGPPrior:
         expected = {"k0_ard_weights": (10.0 / 59.0) ** 2, "k1_ard_weights": 1.0 / 59.0**2}
         for name, value in expected.items():
             torch.testing.assert_close(values[name], torch.full((1, 1), value, dtype=torch.float64))
-        variance = torch.diagonal(GPPrior(frames - 20.0, ARDLinearKernel)._train_covariance().detach())
+        variance = torch.diagonal(GPPrior(frames - 20.0, ARDLinearKernel)._train_covariance()[0].detach())
         torch.testing.assert_close(variance.max(), torch.ones((), dtype=torch.float64), rtol=1e-6, atol=0.0)
         # An input dimension that is zero for all points has the default 1.
         inputs = np.stack([frames, np.zeros(60)], axis=1)
@@ -420,7 +425,7 @@ class TestGPPrior:
         variances = {"k0_signal_variance": 0.75, "k1_signal_variance": 0.25}
         prior = GPPrior(times, kernel, initial=variances, fixed=variances)
         assert set(prior.kernel_raw) == names - set(variances)
-        torch.testing.assert_close(torch.diagonal(prior._train_covariance()), torch.ones(N, dtype=torch.float64))
+        torch.testing.assert_close(torch.diagonal(prior._train_covariance()[0]), torch.ones(N, dtype=torch.float64))
 
     def test_inputs_with_more_dimensions_and_constant_inputs(self, rng: np.random.Generator) -> None:
         inputs = np.stack([np.linspace(0.0, 2.0, N), np.ones(N)], axis=1)
@@ -471,8 +476,8 @@ class TestGPPriorWithAMeanFunction:
     def test_covariance_matches_the_dense_formula(
         self, prior: GPPrior, times: np.ndarray, test_times: np.ndarray
     ) -> None:
-        torch.testing.assert_close(prior._train_covariance(), dense_covariance(prior, times, times))
-        cross = prior._covariance(t(test_times[:, None]), None, prior.inputs)
+        torch.testing.assert_close(prior._train_covariance()[0], dense_covariance(prior, times, times))
+        cross = prior._covariance(t(test_times[:, None]), None, prior.inputs)[0]
         torch.testing.assert_close(cross, dense_covariance(prior, test_times, times))
 
     def test_a_linear_kernel_on_centred_inputs_is_the_same_prior(
@@ -506,7 +511,7 @@ class TestGPPriorWithAMeanFunction:
     ) -> None:
         ids = np.repeat([0, 1], N // 2)
         prior = GPPrior(times, sequence_ids=ids, mean_function=LinearMean)
-        assert torch.count_nonzero(prior._train_covariance()[: N // 2, N // 2 :]) == 0
+        assert torch.count_nonzero(prior._train_covariance()[0, : N // 2, N // 2 :]) == 0
         # Data of the second sequence does not change the forecast of the first sequence.
         changed = free[0].clone()
         changed[N // 2 :] += t(rng.standard_normal((N // 2, Q)))
@@ -600,7 +605,196 @@ class TestGPPriorWithAMeanFunction:
         expected = prior.kernel.covariance_matrix(t(test_times[:, None]), prior.inputs)[0] + 1.0
         expected = expected + 0.3 * t(np.outer(h**2, h1**2))
         inputs = prior._test_inputs(test_times, None)[0]
-        torch.testing.assert_close(prior._covariance(inputs, None, prior.inputs, None), expected)
+        torch.testing.assert_close(prior._covariance(inputs, None, prior.inputs, None)[0], expected)
+
+
+COMBINATIONS: dict[str, type[SumKernel | ProductKernel]] = {"sum": SumKernel, "product": ProductKernel}
+
+#: The hyperparameters of the two latent dimensions, for a Matérn 3/2 kernel, a periodic kernel, and a line.
+SEPARATE = {
+    "k0_ard_weights": [[6.0], [0.5]],
+    "k0_signal_variance": [[0.7], [1.3]],
+    "k1_ard_weights": [[0.4], [1.1]],
+    "k1_signal_variance": [[0.5], [0.9]],
+    "k1_period": [[1.7], [0.8]],
+    "mean_offset_variance": [[0.2], [1.5]],
+    "mean_slope_variance": [[2.5], [0.3]],
+}
+
+
+def separate_covariances(
+    combination: str, a: np.ndarray, ids_a: np.ndarray, b: np.ndarray, ids_b: np.ndarray
+) -> np.ndarray:
+    """The covariance of each latent dimension for :data:`SEPARATE`, between points with the times ``a`` and ``b``."""
+    lines = [oracles.linear_basis((times[:, None] - 1.5) / 1.5) for times in (a, b)]  # The training times are 0 to 3.
+    covariances = []
+    for q in range(Q):
+        value = {name: values[q][0] for name, values in SEPARATE.items()}
+        points = a[:, None], b[:, None]
+        matern = oracles.kernel_matrix(
+            "matern32", *points, np.array([value["k0_ard_weights"]]), value["k0_signal_variance"]
+        )
+        periodic = oracles.kernel_matrix(
+            "periodic", *points, np.array([value["k1_ard_weights"]]), value["k1_signal_variance"], value["k1_period"]
+        )
+        k = matern + periodic if combination == "sum" else matern * periodic
+        k = k + lines[0] @ np.diag([value["mean_offset_variance"], value["mean_slope_variance"]]) @ lines[1].T
+        covariances.append(np.where(ids_a[:, None] == ids_b, k, 0.0))
+    return np.stack(covariances)
+
+
+class TestSeparateHyperparameters:
+    """With ``num_latent_dims``, each latent dimension has its own kernel and its own variances of the mean function."""
+
+    @pytest.fixture
+    def ids(self, rng: np.random.Generator) -> np.ndarray:
+        """Sequences with the lengths 5, 5, and 2, in a mixed order."""
+        return rng.permutation(np.repeat([0, 1, 2], [5, 5, 2]))
+
+    @pytest.fixture
+    def test_free(self, rng: np.random.Generator) -> tuple[torch.Tensor, torch.Tensor]:
+        return t(rng.standard_normal((N_TEST, Q))), t(np.exp(0.5 * rng.standard_normal((N_TEST, Q))))
+
+    @pytest.mark.parametrize("combination", COMBINATIONS)
+    @pytest.mark.parametrize("sequences", [False, True])
+    def test_each_latent_dimension_is_the_gp_regression_of_the_oracle(
+        self,
+        combination: str,
+        sequences: bool,
+        times: np.ndarray,
+        test_times: np.ndarray,
+        ids: np.ndarray,
+        free: tuple[torch.Tensor, torch.Tensor],
+        test_free: tuple[torch.Tensor, torch.Tensor],
+    ) -> None:
+        test_ids = np.array([0, 2, 3, 3])  # The last two points are a new sequence.
+        if not sequences:
+            ids, test_ids = np.zeros_like(ids), np.zeros_like(test_ids)
+        prior = GPPrior(
+            times,
+            COMBINATIONS[combination].of(ARDMatern32Kernel, ARDPeriodicKernel),
+            mean_function=LinearMean,
+            sequence_ids=ids if sequences else None,
+            num_latent_dims=Q,
+            initial=SEPARATE,
+        )
+        given_ids = test_ids if sequences else None
+        train, test = (times, ids), (test_times, test_ids)
+        every = np.concatenate([times, test_times]), np.concatenate([ids, test_ids])
+        x, noise = free[0].numpy(), free[1].numpy() + JITTER
+        k, cross = separate_covariances(combination, *train, *train), separate_covariances(combination, *test, *train)
+        k_all = separate_covariances(combination, *every, *every)
+
+        for actual, expected in zip(prior.posterior(*free), oracles.gp_posterior(k, x, noise), strict=True):
+            np.testing.assert_allclose(actual.detach().numpy(), expected, rtol=1e-8, atol=1e-9)
+        joint = prior.joint(*free, *test_free, test_times, given_ids)
+        x_all, noise_all = np.vstack([x, test_free[0]]), np.vstack([noise, test_free[1].numpy() + JITTER])
+        mean, variance, kl = oracles.gp_posterior(k_all, x_all, noise_all)
+        for actual, expected in (
+            (torch.cat([joint.train_mean, joint.test_mean]), mean),
+            (torch.cat([joint.train_variance, joint.test_variance]), variance),
+            (joint.kl, kl),
+        ):
+            np.testing.assert_allclose(actual.detach().numpy(), expected, rtol=1e-8, atol=1e-9)
+        test_variances = np.diagonal(k_all[:, N:, N:], axis1=1, axis2=2)
+        expected_prediction = oracles.gp_prediction(k, cross, test_variances, x, noise)
+        for actual, expected in zip(prior.predict(*free, test_times, given_ids), expected_prediction, strict=True):
+            np.testing.assert_allclose(actual.detach().numpy(), expected, rtol=1e-8, atol=1e-9)
+
+    @pytest.mark.parametrize(
+        "kernel",
+        [
+            ARDRBFKernel,
+            ARDMatern32Kernel,
+            SumKernel.of(ARDRBFKernel, ARDPeriodicKernel),
+            ProductKernel.of(ARDRBFKernel, ARDPeriodicKernel),
+        ],
+        ids=["rbf", "matern32", "sum", "product"],
+    )
+    @pytest.mark.parametrize("mean_function", [None, LinearMean])
+    @pytest.mark.parametrize("sequences", [False, True])
+    def test_equal_hyperparameters_give_the_shared_kernel(
+        self,
+        kernel: KernelFamily,
+        mean_function: type[LinearMean] | None,
+        sequences: bool,
+        times: np.ndarray,
+        test_times: np.ndarray,
+        ids: np.ndarray,
+        free: tuple[torch.Tensor, torch.Tensor],
+        test_free: tuple[torch.Tensor, torch.Tensor],
+    ) -> None:
+        inputs = (test_times, np.array([0, 1, 3, 3]) if sequences else None)
+        results = []
+        for num_latent_dims in (None, Q):
+            prior = GPPrior(
+                times,
+                kernel,
+                mean_function=mean_function,
+                sequence_ids=ids if sequences else None,
+                num_latent_dims=num_latent_dims,
+            )
+            joint = prior.joint(*free, *test_free, *inputs)
+            marginals = joint.train_mean, joint.train_variance, joint.test_mean, joint.test_variance, joint.kl
+            results.append([*prior.posterior(*free), *marginals, *prior.predict(*free, *inputs)])
+        for shared, separate in zip(*results, strict=True):
+            torch.testing.assert_close(separate, shared, rtol=1e-11, atol=1e-11)
+
+    def test_two_input_dimensions(self, free: tuple[torch.Tensor, torch.Tensor], rng: np.random.Generator) -> None:
+        """The result is that of one prior for each latent dimension."""
+        inputs, weights = rng.standard_normal((N, 2)), rng.uniform(0.5, 3.0, (Q, 2))
+        prior = GPPrior(inputs, num_latent_dims=Q, initial={"ard_weights": weights})
+        posterior = prior.posterior(*free)
+        alone = [
+            GPPrior(inputs, initial={"ard_weights": weights[q]}).posterior(*(value[:, q : q + 1] for value in free))
+            for q in range(Q)
+        ]
+        torch.testing.assert_close(posterior.mean, torch.hstack([one.mean for one in alone]))
+        torch.testing.assert_close(posterior.variance, torch.hstack([one.variance for one in alone]))
+        torch.testing.assert_close(posterior.kl, torch.stack([one.kl for one in alone]).sum())
+
+    def test_gradients_match_finite_differences(self, rng: np.random.Generator) -> None:
+        prior = GPPrior(
+            np.linspace(0.0, 1.0, 5),
+            ARDMatern32Kernel,
+            mean_function=LinearMean,
+            sequence_ids=[0, 0, 0, 1, 1],
+            num_latent_dims=Q,
+            initial={"ard_weights": [[50.0], [2.0]]},
+        )
+        assert {tuple(parameter.shape) for parameter in prior.parameters()} == {(Q, 1)}
+        gradcheck_module(PriorTerms(prior), t(rng.standard_normal((5, Q))), t(rng.standard_normal((5, Q))))
+
+    def test_hyperparameters(self, times: np.ndarray) -> None:
+        prior = GPPrior(times, num_latent_dims=Q)
+        assert [name for name, _ in prior.named_parameters()] == ["kernel_raw.ard_weights"]
+        # All latent dimensions start with the length scale of a shared kernel, and with the fixed signal variance 1.
+        torch.testing.assert_close(prior.kernel.ard_weights, GPPrior(times).kernel.ard_weights.expand(Q, 1))
+        ones = torch.ones(Q, 1, dtype=torch.float64)
+        torch.testing.assert_close(prior.kernel.hyperparameters["signal_variance"], ones)
+        slopes = {"mean_slope_variance": [[1.0], [3.0]]}
+        line = GPPrior(times, mean_function=LinearMean, num_latent_dims=Q, initial=slopes).mean_function
+        assert line is not None
+        torch.testing.assert_close(line.weight_variances, t([[1.0, 1.0], [1.0, 3.0]]))
+
+    def test_state_dict_of_a_shared_kernel_does_not_change(self, times: np.ndarray) -> None:
+        """A model that was saved without the option has these names and shapes."""
+        state = GPPrior(times, mean_function=LinearMean, fixed=("signal_variance",)).state_dict()
+        shapes = {name: tuple(value.shape) for name, value in state.items()}
+        assert shapes == {
+            "inputs": (N, 1),
+            "fixed_signal_variance": (1, 1),
+            "kernel_raw.ard_weights": (1, 1),
+            "mean_raw.offset_variance": (1, 1),
+            "mean_raw.slope_variance": (1, 1),
+        }
+
+    def test_number_of_latent_dimensions_must_be_that_of_the_model(self, y: np.ndarray, times: np.ndarray) -> None:
+        with pytest.raises(ValueError, match="num_latent_dims=3, but the model has 2 latent dimensions"):
+            BayesianGPLVM(y, Q, M, latent_prior=GPPrior(times, num_latent_dims=3))
+        for value in (0, 2.5, True):
+            with pytest.raises(ValueError, match="num_latent_dims must be a positive integer"):
+                GPPrior(times, num_latent_dims=value)  # ty: ignore[invalid-argument-type]
 
 
 class PriorTerms(nn.Module):
@@ -651,7 +845,7 @@ def test_model_objective_uses_the_gp_kl(name: str, y: np.ndarray, times: np.ndar
     prior = GPPrior(times, ARDMatern32Kernel)
     model = build(name, y, prior)
     randomise(model, rng)
-    mean, variance, kl = dense_posterior(prior._train_covariance(), model.x_mean, positive(model.x_covar_raw))
+    mean, variance, kl = dense_posterior(prior._train_covariance()[0], model.x_mean, positive(model.x_covar_raw))
     torch.testing.assert_close(model.latent_mean, mean, rtol=1e-9, atol=1e-10)
     torch.testing.assert_close(model.latent_variance, variance, rtol=1e-7, atol=1e-9)
     torch.testing.assert_close(model.kl_divergence(), kl, rtol=1e-7, atol=1e-8)
@@ -1011,3 +1205,65 @@ def test_test_points_of_a_new_sequence_start_at_the_nearest_training_points(
     start = model.predict_new_latent_variables(y_test, iterations=0, **inputs)
     joint = model._joint_latents(latents.free_mean, latents.free_variance, N_TEST, test_times, test_ids)
     torch.testing.assert_close(start.latent_mean, joint.test_mean)
+
+
+def value(model: Any) -> float:
+    """The objective of a model."""
+    return float(model.objective().detach())
+
+
+#: The names of the tensors of a model with one column for each latent dimension.
+LATENT_COLUMNS = re.compile(
+    r"x_mean|x_covar_raw|x_u|x_us\.\d|base_samples|gamma_atoms_raw|kernels?(_atoms)?_raw(\.\d)?\.(0|ard_weights)"
+)
+
+
+@pytest.mark.parametrize("name", [*MODELS, *SVI_MODELS])
+def test_order_of_the_latent_dimensions_does_not_matter(
+    name: str, y: np.ndarray, times: np.ndarray, rng: np.random.Generator
+) -> None:
+    """The objective stays the same if the latent dimensions and their time kernels change places."""
+    model = build(name, y, GPPrior(times, mean_function=LinearMean, num_latent_dims=Q))
+    randomise(model, rng)
+    objective, state = value(model), {key: old.clone() for key, old in model.state_dict().items()}
+    swapped = {key: old.flip(-1) if LATENT_COLUMNS.fullmatch(key) else old for key, old in state.items()}
+    model.load_state_dict(swapped)
+    assert abs(value(model) - objective) > 1e-3  # The time kernels did not change places.
+    prior = {key: old.flip(0) for key, old in state.items() if re.match(r"latent_prior\.(kernel|mean)_raw", key)}
+    assert len(prior) == 4
+    model.load_state_dict(swapped | prior)
+    assert value(model) == pytest.approx(objective, rel=1e-11)
+
+
+@pytest.mark.parametrize("name", [*MODELS, *SVI_MODELS])
+def test_models_with_a_time_kernel_for_each_latent_dimension(
+    name: str, y: np.ndarray, times: np.ndarray, test_times: np.ndarray
+) -> None:
+    ids, test_ids = np.repeat([0, 1], N // 2), np.array([0, 1, 5, 5])
+
+    def make(num_latent_dims: int | None) -> Any:
+        return build(name, y, GPPrior(times, sequence_ids=ids, num_latent_dims=num_latent_dims))
+
+    model = make(Q)
+    # The first values are equal, so the model starts as the model with a shared kernel.
+    assert value(model) == pytest.approx(value(make(None)), rel=1e-11)
+    fit(model, 30, 0.05)
+    first, second = model.latent_prior.kernel.ard_weights.detach().flatten().tolist()
+    assert abs(first - second) > 1e-3
+    if name.endswith("dp_gp_lvm"):
+        assert refine(model, 10, trial_iterations=5, seed=0).moves
+    assert set(used_latent_dims(model)) <= set(range(Q))
+
+    observed = [y[:N_TEST, :2]] if name.endswith("mrd") else y[:N_TEST, :2]
+    inputs = {"test_inputs": test_times, "test_sequence_ids": test_ids}
+    missing = model.predict_missing_data(observed, iterations=10, **inputs)
+    assert missing.history[-1] > missing.history[0]
+    prediction = model.predict_from_inputs(**inputs)
+    expected = model.latent_prior.predict(model.x_mean, positive(model.x_covar_raw), test_times, test_ids)
+    torch.testing.assert_close((prediction.latent_mean, prediction.latent_variance), expected)
+
+    same = make(Q)
+    same.load_state_dict(model.state_dict())
+    assert value(same) == value(model)
+    with pytest.raises(RuntimeError, match="size mismatch"):
+        make(None).load_state_dict(model.state_dict())

@@ -5,14 +5,21 @@ from __future__ import annotations
 import math
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
-from numbers import Integral
 
 import numpy as np
 import torch
 from torch import nn
 
 from dp_gp_lvm._init import nearest_observed_neighbour, pca_latent_init
-from dp_gp_lvm._numerics import DTYPE, ArrayInput, as_tensor, check_dtype, inverse_softplus, positive
+from dp_gp_lvm._numerics import (
+    DTYPE,
+    ArrayInput,
+    as_tensor,
+    check_dtype,
+    check_positive_int,
+    inverse_softplus,
+    positive,
+)
 from dp_gp_lvm.distributions import log_normal_prior
 from dp_gp_lvm.latent_priors import JointLatents, LatentPrior, Posterior, StandardNormalPrior
 from dp_gp_lvm.optim import OptimiserName
@@ -26,13 +33,6 @@ DEFAULT_INDUCING_POINTS = 25
 
 #: The standard deviation of the noise that the initial inducing inputs get.
 INIT_NOISE_SCALE = 0.01
-
-
-def check_positive_int(name: str, value: int) -> None:
-    """Raise an error if ``value`` is not a positive integer. ``name`` is its name in the error message."""
-    if isinstance(value, bool) or not isinstance(value, Integral) or value <= 0:
-        msg = f"{name} must be a positive integer. The value is {value!r}."
-        raise ValueError(msg)
 
 
 def check_truncation_level(truncation_level: int, shape: tuple[int, ...]) -> None:
@@ -151,6 +151,7 @@ class LatentVariableModel(nn.Module, ABC):
         num_samples = y_train.shape[0]
         self.latent_prior = StandardNormalPrior() if latent_prior is None else latent_prior
         self.latent_prior.check_num_points(num_samples)
+        self.latent_prior.check_num_latent_dims(num_latent_dims)
         self.latent_prior.to(dtype=dtype, device=device)
         self.x_mean = nn.Parameter(torch.tensor(self.x_init, dtype=dtype, device=device))
         shape = (num_samples, num_latent_dims)

@@ -149,6 +149,20 @@ def test_sequences(data: np.ndarray) -> None:
     assert estimator.impute(np.where(data[N:] > 0.0, data[N:], np.nan), **new).shape == (5, D)
 
 
+@pytest.mark.parametrize("model", MODELS)
+def test_a_time_kernel_for_each_latent_dimension(model: Any, data: np.ndarray) -> None:
+    prior = partial(GPPrior, num_latent_dims=Q)
+    steps = 5 if issubclass(model, DPGPLVM | SVIDPGPLVM) else 0
+    estimator = make(model, prior=prior, refine_iterations=steps).fit(data[:N], inputs=np.arange(N))
+    assert estimator.model_.latent_prior.kernel.batch_size == Q
+    new: dict[str, Any] = {"inputs": np.arange(N, N + 5)}
+    assert estimator.transform(data[N:], **new).shape == (5, Q)
+    assert estimator.impute(np.where(data[N:] > 0.0, data[N:], np.nan), **new).shape == (5, D)
+    assert estimator.predict(**new).shape == (5, D)
+    with pytest.raises(ValueError, match="num_latent_dims=2, but the model has 3 latent dimensions"):
+        estimator.set_params(num_latent_dims=3).fit(data[:N], inputs=np.arange(N))
+
+
 def test_missing_training_data_and_other_likelihoods(data: np.ndarray, rng: np.random.Generator) -> None:
     train = np.where(rng.random(data.shape) < 0.1, np.nan, data)
     estimator = make(SVIBayesianGPLVM).fit(train)

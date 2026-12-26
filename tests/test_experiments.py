@@ -48,6 +48,7 @@ from experiments._common import (
     split_missing,
     standardise,
     summarise,
+    time_prior,
 )
 from experiments._data import skin_cancer_conditions
 
@@ -204,6 +205,15 @@ OPTION_CASES: dict[str, tuple[Callable[[Sequence[str] | None], int], list[str], 
         "mean-linear-time-rbf-timemean-linear",
         2,
     ),
+    "cmu-dynamics-separate-time-kernels": (
+        cmu_dynamics.main,
+        [
+            *("--frame-step", "16", "--gap", "2", "--horizon", "2"),
+            *("--time-kernel", "rbf+rbf", "--separate-time-kernels"),
+        ],
+        "time-rbf+rbf-separate",
+        2,
+    ),
     "cmu-dynamics-svi": (
         cmu_dynamics.main,
         ["--frame-step", "16", "--gap", "2", "--horizon", "2", *SVI, "--models", "dp_gp_lvm"],
@@ -340,6 +350,9 @@ def test_settings_tag_and_optimiser() -> None:
     assert run_settings("--optimiser", "adam").predict_optimiser == "adam"
     # Each time kernel has its own directory, so a run does not read the results of a different kernel.
     assert run_settings("--latent-prior", "time", "--time-kernel", "rbf").tag == "time-rbf"
+    separate = ["--time-kernel", "rbf", "--separate-time-kernels"]
+    assert run_settings("--latent-prior", "time", *separate).tag == "time-rbf-separate"
+    assert run_settings(*separate).tag == ""
     assert run_settings("--warm-up", "100").tag == "warm100"
     # Each mean function has its own directory too. The mean of the time prior has no effect without that prior.
     assert run_settings("--mean-function", "linear").tag == "mean-linear"
@@ -387,6 +400,19 @@ def test_make_model_gives_the_mean_functions(arguments: Sequence[str], rng: np.r
         assert model.mean_function_family is LinearMean
         assert isinstance(model.latent_prior, GPPrior)
         assert model.latent_prior.mean_function_family is ConstantMean
+
+
+def test_time_prior_can_have_a_kernel_for_each_latent_dimension(rng: np.random.Generator) -> None:
+    y = rng.standard_normal((8, 6))
+    for options, expected in ((("--separate-time-kernels",), 2), ((), None)):
+        prior = make_model("bgplvm", y, run_settings("--latent-prior", "time", *options), 0).latent_prior
+        assert isinstance(prior, GPPrior)
+        assert prior.num_latent_dims == expected
+    # The two parts of a sum of equal kernels must not start with equal length scales.
+    values = time_prior(np.arange(11.0), "rbf+rbf").kernel.hyperparameters
+    length_scales = [float(values[f"k{i}_ard_weights"].detach()) ** -0.5 for i in range(2)]
+    np.testing.assert_allclose(length_scales, [0.5, 2.0])
+    assert sum(float(values[f"k{i}_signal_variance"].detach()) for i in range(2)) == pytest.approx(1.0)
 
 
 def test_scale_data_keeps_raw_data(rng: np.random.Generator) -> None:
@@ -481,7 +507,14 @@ def test_a_saved_result_with_other_options_stops_the_run(tmp_path: Path, capsys:
     assert "Skip" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("options", [["--data", "synthetic"], ["--data", "walkers", "--dynamic"]])
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--data", "synthetic"],
+        ["--data", "walkers", "--dynamic"],
+        ["--data", "synthetic-speeds", "--dynamic", "--time-kernel", "rbf+rbf", "--separate-time-kernels"],
+    ],
+)
 def test_hidden_groups(options: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "results.jsonl"
     steps = ["--iterations", "2", "--refine-iterations", "2", "--predict-iterations", "2", "--restarts", "1"]
@@ -499,6 +532,16 @@ def test_hidden_groups(options: list[str], tmp_path: Path, monkeypatch: pytest.M
     assert len(path.read_text().splitlines()) == 4
     assert hidden_groups.main([*command, "--restarts", "2"]) == 0
     assert len(path.read_text().splitlines()) == 8
+
+
+def test_hidden_groups_with_different_speeds() -> None:
+    """The groups with a longer length scale in time change less from one row to the next."""
+    sequences, times = np.divmod(np.arange(160), 10)
+    steps = np.zeros(4)
+    for seed in range(5):
+        groups = hidden_groups.DATA["synthetic-speeds"](np.random.default_rng(seed), sequences, times)
+        steps += [np.mean(np.diff(group, axis=0)[sequences[1:] == sequences[:-1]] ** 2) for group in groups]
+    assert (np.diff(steps) < 0.0).all()
 
 
 def test_adjusted_rand_index_is_that_of_scikit_learn(rng: np.random.Generator) -> None:

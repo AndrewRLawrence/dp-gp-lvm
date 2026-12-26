@@ -13,8 +13,7 @@ from collections.abc import Callable
 import numpy as np
 import torch
 
-from dp_gp_lvm._base import check_positive_int
-from dp_gp_lvm._numerics import inverse_positive, positive
+from dp_gp_lvm._numerics import check_positive_int, inverse_positive, positive
 from dp_gp_lvm.distributions import log_normal_prior
 from dp_gp_lvm.dp_gp_lvm import DPGPLVM
 from dp_gp_lvm.optim import minimise

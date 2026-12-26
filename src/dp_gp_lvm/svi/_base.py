@@ -12,8 +12,8 @@ import numpy as np
 import torch
 from torch import nn
 
-from dp_gp_lvm._base import LatentVariableModel, check_positive_int, expand_test_data
-from dp_gp_lvm._numerics import DTYPE, ArrayInput, raw_parameters
+from dp_gp_lvm._base import LatentVariableModel, expand_test_data
+from dp_gp_lvm._numerics import DTYPE, ArrayInput, check_positive_int, raw_parameters
 from dp_gp_lvm.kernels import Kernel
 from dp_gp_lvm.latent_priors import JointLatents, LatentPrior
 from dp_gp_lvm.likelihoods import GaussianLikelihood, Likelihood
