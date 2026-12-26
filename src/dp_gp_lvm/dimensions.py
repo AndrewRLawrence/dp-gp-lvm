@@ -93,12 +93,14 @@ def dimension_groups(model: Model, max_distance: float = 0.2) -> np.ndarray:
     components can have the same weights.
 
     The function can join two groups that share a latent dimension but also have latent dimensions of their own. With
-    the default limit, this occurs if the shared weight is more than four times the sum of the other weights of each
-    group. The factor is lower if a group also has a small weight for the own latent dimension of the other group: about
-    three if this weight is 1% of the weight of its own latent dimension, and about two if it is 5%. Then a lower
-    ``max_distance`` can separate the groups. The function does not use the signal variance, so a small weight with a
-    linear effect does not separate groups (see :func:`used_latent_dims`). With a combination of kernels or with a mean
-    function, the groups can also depend on the scale of the observed dimensions.
+    the default limit, this occurs if the shared weight is more than approximately two times the sum of the other
+    weights of the two groups. A lower shared weight is sufficient if the groups also have small weights for the own
+    latent dimensions of each other. For example, if these are 5% of the own weights and the two groups have equal own
+    weights, the factor is approximately one. In these cases, a lower ``max_distance`` can separate the groups.
+
+    The function does not use the signal variance, so a small weight with a linear effect does not separate groups (see
+    :func:`used_latent_dims`). With a combination of kernels or with a mean function, the groups can also depend on the
+    scale of the observed dimensions.
 
     Parameters
     ----------
