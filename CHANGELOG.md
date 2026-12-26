@@ -36,6 +36,8 @@ This file records the notable changes of each version. The format follows
   fixed samples, `"after-adam"`, uses the optimum of q(U) for each evaluation in the L-BFGS steps.
 - The argument `warm_up` of `fit` and `fit_restarts`: the number of steps at the start that do not change the groups.
 - `used_latent_dims`: the latent dimensions that a trained model uses, the most relevant first.
+- `dimension_groups`: the groups of the observed dimensions of a trained model. A group has similar ARD weights.
+  `Estimator.groups_` uses this function.
 - Missing values (`NaN`) in the test data of the models with the collapsed bound. `predict_missing_data` takes each
   pattern of missing values, not only the first columns. Missing values at random need more time than missing columns.
 - `DPGPLVM` with `expectation="mixture"` also makes predictions.
