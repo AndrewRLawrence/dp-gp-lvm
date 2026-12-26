@@ -139,10 +139,16 @@ def groups_of(weights: np.ndarray, **options: float) -> np.ndarray:
 def test_groups_have_similar_directions_of_the_ard_weights() -> None:
     weights = np.array([[1.0, 0.1, 0.1], [0.1, 1.0, 2.0], [3e-200, 0.0, 0.0], [0.0, 5.0, 8.0], [1.0, 1.0, 0.0]])
     np.testing.assert_array_equal(groups_of(weights), [0, 1, 0, 1, 2])
-    # The mean of the distances from the last row to the two rows with a large first weight is 0.27.
-    np.testing.assert_array_equal(groups_of(weights, max_distance=0.26), [0, 1, 0, 1, 2])
-    np.testing.assert_array_equal(groups_of(weights, max_distance=0.28), [0, 1, 0, 1, 0])
+    # The mean of the distances from the last row to the two rows with a large first weight is 0.261.
+    np.testing.assert_array_equal(groups_of(weights, max_distance=0.25), [0, 1, 0, 1, 2])
+    np.testing.assert_array_equal(groups_of(weights, max_distance=0.27), [0, 1, 0, 1, 0])
     np.testing.assert_array_equal(groups_of(weights[:1]), [0])
+
+
+def test_a_large_shared_weight_joins_groups() -> None:
+    """The distance is ``a² / (a² + s²)`` for the shared weight ``s`` and the own weight ``a``: 0.217 and 0.185."""
+    np.testing.assert_array_equal(groups_of(np.array([[1.9, 1.0, 0.0], [1.9, 0.0, 1.0]])), [0, 1])
+    np.testing.assert_array_equal(groups_of(np.array([[2.1, 1.0, 0.0], [2.1, 0.0, 1.0]])), [0, 0])
 
 
 @pytest.mark.parametrize("seed", range(20))
