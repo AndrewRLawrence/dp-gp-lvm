@@ -4,7 +4,8 @@ The observed dimensions come from some different sources, and their order is ran
 
 - ``synthetic``: samples of Gaussian processes. Each group is a function of one latent dimension that all groups share,
   and of one latent dimension of its own.
-- ``walkers``: joint angles of three walks of CMU subject 7, side by side, as if three people walk at the same time.
+- ``walkers``: joint angles of CMU subject 7 for three walkers side by side, as if three people walk at the same time.
+  Each walker has four of the 12 walks.
 
 The rows are independent points. With ``--dynamic``, they are short sequences, and all models have a Gaussian process
 prior on the latent space. The Bayesian GP-LVM has one kernel for all observed dimensions. MRD has one kernel for each

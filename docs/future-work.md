@@ -165,11 +165,31 @@ tests. The tests and the development data sets in the list below are those of th
   - A method that starts one half of the restarts with each option. The two options stop in different local optima.
   - The predictions on test data. The two tests measured only the objective.
 - **Groups from the ARD weights.** Observed dimensions with the same most probable group can have different ARD weights
-  ([the expected GP bound](legacy-quirks.md#the-expected-gp-bound)). On the walks of different persons
-  ([below](#real-data-with-known-groups)) with the time prior, the most probable groups had a mean adjusted Rand index
-  of 0.28. Clusters of the rows of `ard_weights` of the same models (average linkage, cosine distance, silhouette score)
-  had 0.93. On the walkers of `experiments.hidden_groups`, the gain was smaller: from 0.43 to 0.55. Such clusters are a
-  candidate for `Estimator.groups_`, but they need a rule for data with only one group.
+  ([the expected GP bound](legacy-quirks.md#the-expected-gp-bound)). This was frequent on the walks of different persons
+  ([below](#real-data-with-known-groups)) with the time prior. The table gives the mean adjusted Rand index for the 16
+  data sets of that test. The clusters of the rows of `ard_weights` come from average linkage, up to a cosine distance
+  of 0.2.
+
+  | Groups | With the time prior | Without it |
+  |---|---:|---:|
+  | The most probable group (now `Estimator.groups_`) | 0.29 | 0.74 |
+  | Clusters of the rows of `ard_weights` | 0.91 | 0.88 |
+  | The most probable group, `expectation="mixture"` | 0.80 | 0.53 |
+
+  On the walkers of `experiments.hidden_groups` with the time prior, the gain of the clusters was smaller: from 0.43 to
+  0.58. On data with only one true group, the clusters also gave one group. On the walks of different persons, each
+  limit from 0.1 to 0.6 gave an index of 0.89 to 0.94 with the time prior. Without it, the index was 0.87 to 0.89. But a
+  limit of 0.5 can join two groups that share a latent dimension. This occurred for 2 of 8 data seeds of the quick start
+  in the [README](../README.md#quick-start). The limit of 0.2 was correct for all 8. Thus, the clusters are a candidate
+  for `Estimator.groups_`, but the limit needs a test on new data.
+- **Moves for observed dimensions with more than one group.** For a `DPGPLVM` with a time prior, `refine` by default has
+  only the moves `"reassign"`, `"merge"`, and `"split"`. Each of these moves gives almost all probability of each
+  observed dimension to one group. If many observed dimensions had more than one group before the move, the objective
+  can be higher after it. Then `refine` does not keep the move. On the walks of different persons with the time prior,
+  `refine` kept no move for 7 of the 16 data sets. For these 7, the same number of training steps without moves gave a
+  lower objective, but not lower errors. Two other versions of `refine` gave no lower objective in a test on 4 of the 16
+  data sets. In the first version, a move changes only the observed dimensions that it moves to a different group. In
+  the second version, the first move makes the groups from clusters of the ARD weights with a limit of 0.5.
 - **Newton steps for other likelihoods.** For counts and binary values, one run with the optimum of q(U) needs 1.4 to
   1.5 times the CPU time of a run with gradient steps. A rule for the number of Newton steps can make this better. For
   binary values, the optimum gave no lower objective.
@@ -242,9 +262,11 @@ cost. Two methods can remove this limit:
   memory and only one thread ([numerical notes](../README.md#numerical-notes)).
 - **One kernel for each group after the training.** By default, `DPGPLVM` has one kernel for each observed dimension.
   After the training, each observed dimension frequently has almost all of its probability on one group. `MRD` with
-  these groups as views and with the same inducing points then has almost the same bound. In the larger example above
-  with 4 groups, a training step of `MRD` took 9% of the time. A prediction at an uncertain latent point took 10%. A
-  function can make the `MRD` from a trained `DPGPLVM`, for more training steps and for the predictions.
+  these groups as views and with the same inducing points then has almost the same bound. This is not so if observed
+  dimensions have their probability on more than one group, as on the walks with the time prior
+  ([above](#ideas-that-stay-open)). In the larger example above with 4 groups, a training step of `MRD` took 9% of the
+  time. A prediction at an uncertain latent point took 10%. A function can make the `MRD` from a trained `DPGPLVM`, for
+  more training steps and for the predictions.
 - **The memory of a training step.** `DPGPLVM` keeps values for each observed dimension, each row, and each pair of
   inducing points. This is approximately 1 GB for the larger example. In a test, the backward pass computed the largest
   of these values again. This saved only 20% of the memory and took 33% to 70% more time, so it is not a solution.
@@ -267,7 +289,7 @@ noise in an SVI model is a second idea.
 ## Real data with known groups
 
 A test of the groups needs data with known groups, and a test of the time prior needs sequences. The repository has few
-such data. For example, the three walkers of `experiments.hidden_groups` are three walks of one person. These data sets
+such data. For example, the three walkers of `experiments.hidden_groups` have walks of only one person. These data sets
 are candidates. Read the licence before you add one to the repository.
 
 | Data | Groups | Sequences |
@@ -278,20 +300,35 @@ are candidates. Read the licence before you add one to the repository.
 
 A first, small test used joint positions from the CMU data and the
 [appliances energy data](https://archive.ics.uci.edu/dataset/374/appliances+energy+prediction). The code of the test is
-not in the repository. These results are with the time prior:
+not in the repository. The models had the time prior, except in the last row of the table below:
 
-- **Separate walks of different persons, side by side.** Of the three, these data are the best candidate. The test had
-  8 data sets with 3 persons each, without turns and stops. The table gives the mean error, which is the root mean
-  squared error of the standardised data. The last column is a GP on the time with a covariance matrix between the
-  columns.
+- **Separate walks of different persons, side by side.** Of the three types of data in this list, these data are the
+  best candidate. The test had 16 data sets of walks without turns and stops, each with 3 of 24 persons. The last 8 data
+  sets have new combinations of the same persons, to confirm the results of the first 8. The table gives the mean error,
+  which is the root mean squared error of the standardised data. The groups of the second MRD are clusters of the
+  columns, from their correlations in the training data (average linkage, silhouette score). The last method is a GP on
+  the time with a covariance matrix between the columns.
 
-  | Missing values | Bayesian GP-LVM | MRD, true groups | DP-GP-LVM | GP on the time |
-  |---|---:|---:|---:|---:|
-  | Half of the columns, for 5 rows | 0.64 | 0.52 | 0.44 | 0.47 |
-  | All columns of one person, for 4 rows | 0.52 | 0.43 | 0.38 | 0.20 |
+  | Missing values | Bayesian GP-LVM | MRD, true groups | MRD, clusters | DP-GP-LVM | GP on the time |
+  |---|---:|---:|---:|---:|---:|
+  | Half of the columns, for 5 rows | 0.66 | 0.51 | 0.48 | 0.46 | 0.47 |
+  | All columns of one person, for 4 rows | 0.52 | 0.45 | 0.48 | 0.39 | 0.21 |
+  | Half of the columns, without the time prior | 0.88 | 0.62 | 0.62 | 0.69 | |
 
-  After 1500 more training steps, the DP-GP-LVM had 0.49 and 0.40, and MRD had 0.57 and 0.42. The values of the
-  Bayesian GP-LVM stayed the same.
+  With half of the columns missing, the DP-GP-LVM was better than the Bayesian GP-LVM in 15 of the 16 data sets. This
+  was the same with and without the time prior. But it is not clear that the DP-GP-LVM is better than MRD. With the time
+  prior, it was better than MRD with the true groups in 7 of the first 8 data sets. In the last 8, it was better in only
+  5. It was better than MRD with the clusters in all of the first 8, but only in 3 of the last 8. Without the time
+  prior, it had a higher mean error than each MRD.
+
+  The error also depends on the training. On the first 8 data sets, the DP-GP-LVM had 0.44 with half of the columns
+  missing. After 1500 more steps of `fit`, which start with Adam, it had 0.49. With 1500 steps of L-BFGS only, in place
+  of these steps, it had 0.45.
+
+  With half of the columns missing, the GP on the time was as good as the DP-GP-LVM. With all columns of one person
+  missing, it was better in 14 of the 16 data sets. It also had a higher log density in all 16, because the predictions
+  of the DP-GP-LVM are [too confident](#predictions-that-are-too-confident). Thus, a test with these data needs it as a
+  reference.
 - **Pairs of persons, recorded at the same time.** In 4 recordings, MRD with the true groups was not clearly better than
   the Bayesian GP-LVM.
 - **Appliances energy data.** The rooms are not the groups. Over the 4.5 months, the temperature of a room follows the
