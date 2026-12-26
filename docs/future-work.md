@@ -142,6 +142,10 @@ tests. The tests and the development data sets in the list below are those of th
 - **The number of steps of each restart.** No number of steps was the best for plain restarts. The CMU walk needs
   long restarts: there, plain restarts with 1500 steps were 110 lower than plain restarts with 600 steps, and the
   moves did not close this difference. A rule that selects the number of steps from the first restarts can help.
+- **More steps for a trained model.** `fit` always starts with Adam steps, which increase the objective of a trained
+  model at first. An option for L-BFGS steps only is safer there. In a test, it gave a smaller increase of the errors on
+  later rows than `fit`, but also a smaller decrease of the objective
+  ([results](training-methods.md#more-steps-and-the-errors-on-new-rows)).
 - **Restarts that stop early.** Train many seeds for a small number of steps and continue only the best ones. On the
   development data sets, this changed the mean result by not more than 21. Thus, it had no part in the test on new
   data.
@@ -150,46 +154,32 @@ tests. The tests and the development data sets in the list below are those of th
   the mean, and better on 2 of 4 data sets. The moves `"rotate"` and `"reset"` of `refine` change the latent space
   after the training.
 - **A better first division.** `cluster_start` gave a lower objective in the mean on small data sets with two groups. In
-  the first test, with larger data sets, its gain was not clear. A different measure than the ARD weights can give
-  better clusters, for example the lower bound of each observed dimension with the hyperparameters of each other
-  dimension. A first try of this measure in the move `"split"`, on 3 data sets with a linear mean in the mapping, was
-  not better.
-- **A measure that includes linear effects.** `refine`, `cluster_start`, and the start of q(X\*) compare the ARD weights
-  of the latent dimensions. But a latent dimension with a small ARD weight can have a large linear effect if the signal
-  variance is large. The prior variance of the slope `σ² γ_q`, or the measure of `used_latent_dims`, can be better.
-  `refine` keeps a change only if the objective is lower, so the present measure can make it slower, but not incorrect.
+  the first test, with larger data sets, its gain was not clear. On the light curves of stars
+  ([below](#real-data-with-known-groups)), its gain was large. A different measure than the ARD weights can give better
+  clusters, for example the lower bound of each observed dimension with the hyperparameters of each other dimension. A
+  first try of this measure in the move `"split"`, on 3 data sets with a linear mean in the mapping, was not better.
+- **A measure that includes linear effects.** `refine`, `cluster_start`, `dimension_groups`, and the start of q(X\*)
+  compare the ARD weights of the latent dimensions. But a latent dimension with a small ARD weight can have a large
+  linear effect if the signal variance is large. The prior variance of the slope `σ² γ_q`, or the measure of
+  `used_latent_dims`, can be better. `refine` keeps a change only if the objective is lower, so the present measure can
+  make it slower, but not incorrect.
 - **The two ways to use the optimum of q(U).** `inducing="after-adam"` (the default) and `"optimal"` gave the same
   objective in the mean ([results](training-methods.md#the-optimum-of-qu)), but `"optimal"` had better
   groups in that test. In the test before it, the order of the groups was the opposite. These parts stay open:
   - A test with the groups as the score, which was not a part of the rule of the two tests.
   - A method that starts one half of the restarts with each option. The two options stop in different local optima.
   - The predictions on test data. The two tests measured only the objective.
-- **Groups from the ARD weights.** Observed dimensions with the same most probable group can have different ARD weights
-  ([the expected GP bound](legacy-quirks.md#the-expected-gp-bound)). This was frequent on the walks of different persons
-  ([below](#real-data-with-known-groups)) with the time prior. The table gives the mean adjusted Rand index for the 16
-  data sets of that test. The clusters of the rows of `ard_weights` come from average linkage, up to a cosine distance
-  of 0.2.
-
-  | Groups | With the time prior | Without it |
-  |---|---:|---:|
-  | The most probable group (now `Estimator.groups_`) | 0.29 | 0.74 |
-  | Clusters of the rows of `ard_weights` | 0.91 | 0.88 |
-  | The most probable group, `expectation="mixture"` | 0.80 | 0.53 |
-
-  On the walkers of `experiments.hidden_groups` with the time prior, the gain of the clusters was smaller: from 0.43 to
-  0.58. On data with only one true group, the clusters also gave one group. On the walks of different persons, each
-  limit from 0.1 to 0.6 gave an index of 0.89 to 0.94 with the time prior. Without it, the index was 0.87 to 0.89. But a
-  limit of 0.5 can join two groups that share a latent dimension. This occurred for 2 of 8 data seeds of the quick start
-  in the [README](../README.md#quick-start). The limit of 0.2 was correct for all 8. Thus, the clusters are a candidate
-  for `Estimator.groups_`, but the limit needs a test on new data.
-- **Moves for observed dimensions with more than one group.** For a `DPGPLVM` with a time prior, `refine` by default has
-  only the moves `"reassign"`, `"merge"`, and `"split"`. Each of these moves gives almost all probability of each
-  observed dimension to one group. If many observed dimensions had more than one group before the move, the objective
-  can be higher after it. Then `refine` does not keep the move. On the walks of different persons with the time prior,
-  `refine` kept no move for 7 of the 16 data sets. For these 7, the same number of training steps without moves gave a
-  lower objective, but not lower errors. Two other versions of `refine` gave no lower objective in a test on 4 of the 16
-  data sets. In the first version, a move changes only the observed dimensions that it moves to a different group. In
-  the second version, the first move makes the groups from clusters of the ARD weights with a limit of 0.5.
+- **Moves for observed dimensions with more than one component.** For a `DPGPLVM` with a time prior, `refine` by default
+  has only the moves `"reassign"`, `"merge"`, and `"split"`. Each of these moves gives almost all probability of each
+  observed dimension to one DP component. If many observed dimensions had more than one component before the move, the
+  objective can be higher after it. Then `refine` does not keep the move. This was frequent on 16 data sets with
+  [walks of different people](training-methods.md#more-steps-and-the-errors-on-new-rows) and the time prior: `refine`
+  kept no move for 7. For these 7, the same number of training steps without moves gave a lower objective, but not lower
+  errors. Two other versions of `refine` gave no lower objective in a test on 4 of the 16 data
+  sets. In the first version, a move changes only the observed dimensions that it moves to a different component. In the
+  second version, the first move makes the components from clusters of the ARD weights. The clusters came from average
+  linkage up to a cosine distance of 0.5. The distance was between the ARD weights, not between their square roots as in
+  `dimension_groups`.
 - **Newton steps for other likelihoods.** For counts and binary values, one run with the optimum of q(U) needs 1.4 to
   1.5 times the CPU time of a run with gradient steps. A rule for the number of Newton steps can make this better. For
   binary values, the optimum gave no lower objective.
@@ -260,18 +250,18 @@ cost. Two methods can remove this limit:
   rows, 30 observed dimensions, and 35 inducing points. For 400 rows, 60 observed dimensions, and 50 inducing points, it
   took 71%. `fit_restarts` and `Estimator` need an argument for the number of processes. Each process needs its own
   memory and only one thread ([numerical notes](../README.md#numerical-notes)).
-- **One kernel for each group after the training.** By default, `DPGPLVM` has one kernel for each observed dimension.
-  After the training, each observed dimension frequently has almost all of its probability on one group. `MRD` with
-  these groups as views and with the same inducing points then has almost the same bound. This is not so if observed
-  dimensions have their probability on more than one group, as on the walks with the time prior
-  ([above](#ideas-that-stay-open)). In the larger example above with 4 groups, a training step of `MRD` took 9% of the
-  time. A prediction at an uncertain latent point took 10%. A function can make the `MRD` from a trained `DPGPLVM`, for
-  more training steps and for the predictions.
+- **One kernel for each component after the training.** By default, `DPGPLVM` has one kernel for each observed
+  dimension. After the training, each observed dimension frequently has almost all of its probability on one DP
+  component. `MRD` with these components as views and with the same inducing points then has almost the same bound. This
+  is not so if observed dimensions have their probability on more than one component. The [walks of different
+  people](../experiments/README.md#the-groups-from-the-ard-weights) with the time prior are an example. In the larger
+  example above with 4 groups, a training step of `MRD` took 9% of the time. A prediction at an uncertain latent point
+  took 10%. A function can make the `MRD` from a trained `DPGPLVM`, for more training steps and for the predictions.
 - **The memory of a training step.** `DPGPLVM` keeps values for each observed dimension, each row, and each pair of
   inducing points. This is approximately 1 GB for the larger example. In a test, the backward pass computed the largest
   of these values again. This saved only 20% of the memory and took 33% to 70% more time, so it is not a solution.
-- **The best values of the DP distributions.** For given probabilities of the groups, q(V) and q(α) have updates in
-  closed form (Blei and Jordan, 2006). The package trains their `2 T` parameters with gradients. The updates can make
+- **The best values of the DP distributions.** For given probabilities of the DP components, q(V) and q(α) have updates
+  in closed form (Blei and Jordan, 2006). The package trains their `2 T` parameters with gradients. The updates can make
   the number of steps smaller. No test measured this.
 - **Graphics devices.** The package works with a CUDA device, but no test used a real one. A measurement can show the
   size of the data from which it is faster than a CPU. The graphics devices of Apple have no float64. With float32, the
@@ -280,7 +270,8 @@ cost. Two methods can remove this limit:
 ## Predictions that are too confident
 
 On some real data, the predicted standard deviations are too small. Examples are the
-[walkers](../experiments/README.md#hidden-groups-of-observed-dimensions) and the
+[walkers](../experiments/README.md#hidden-groups-of-observed-dimensions), the
+[walks of different people](../experiments/README.md#walks-of-different-people), and the
 [forecasts with a periodic kernel](../experiments/README.md#interpolation-and-forecast-of-a-walk). The predictions use one
 value for each hyperparameter and an approximate q(X\*), so they do not include all of the uncertainty. A simple first
 test is one factor for the standard deviations, from the errors on rows that are not in the training data. Student-t
@@ -288,52 +279,54 @@ noise in an SVI model is a second idea.
 
 ## Real data with known groups
 
-A test of the groups needs data with known groups, and a test of the time prior needs sequences. The repository has few
-such data. For example, the three walkers of `experiments.hidden_groups` have walks of only one person. These data sets
-are candidates. Read the licence before you add one to the repository.
+A test of the groups needs data with known groups, and a test of the time prior needs sequences. The repository has the
+[walks of different people](../experiments/README.md#walks-of-different-people). But their correlations show the groups,
+so `MRD` with clusters of the observed dimensions is as good as the `DPGPLVM` there. The data in this table are
+candidates for more tests. Read the licence before you add data to the repository.
 
-| Data | Groups | Sequences |
+| Data | Groups | Rows |
 |---|---|---|
-| Motions of different subjects of the [CMU database](http://mocap.cs.cmu.edu/) (free to use) | The persons. Subjects 18 and 19, 20 and 21, 22 and 23, and 33 and 34 are pairs of persons, recorded at the same time. Some persons have more than one subject number: 18 and 20 have the same skeleton, and also 19 and 21 | Joint angles, 120 frames per second. Some walks contain a turn or a stop |
-| [Daily and sports activities](https://archive.ics.uci.edu/dataset/256/daily+and+sports+activities) (CC BY 4.0) | Five sensor units on the body, each with nine sensors | 25 rows per second, 8 persons, 19 activities |
+| [Light curves of the Kepler mission](https://archive.stsci.edu/missions-and-data/kepler), for example of RR Lyrae stars. [Most data of this archive](https://archive.stsci.edu/data_use.html) are in the public domain | The stars. The observed dimensions of a star are its brightness at a time and at some delays before it | One row for each 30 minutes, approximately 90 days in each file |
+| [Signals of people on a treadmill](https://physionet.org/content/simultaneous-measurements/1.0.2/) (CC BY 4.0) | The heart, the legs, and the breath. The five devices are not the groups, because some of them measure more than one of the three | 256 rows per second, 13 people, 5 minutes for each task |
+| Two people who walk together, from the [CMU database](http://mocap.cs.cmu.edu/) (free to use) | The people, or the parts of the body if the people walk in step, as subjects 20 and 21 do | 120 frames per second, short walks |
+| [Daily and sports activities](https://archive.ics.uci.edu/dataset/256/daily+and+sports+activities) (CC BY 4.0) | Five sensor units on the body, each with nine sensors | 25 rows per second, 8 people, 19 activities |
 | [Gait in Parkinson's disease](https://physionet.org/content/gaitpdb/) (ODC-BY 1.0) | The two feet, each with eight force sensors | 100 rows per second, approximately 2 minutes for each walk |
 
-A first, small test used joint positions from the CMU data and the
-[appliances energy data](https://archive.ics.uci.edu/dataset/374/appliances+energy+prediction). The code of the test is
-not in the repository. The models had the time prior, except in the last row of the table below:
+Small tests with some data gave these results. The code of the tests is not in the repository:
 
-- **Separate walks of different persons, side by side.** Of the three types of data in this list, these data are the
-  best candidate. The test had 16 data sets of walks without turns and stops, each with 3 of 24 persons. The last 8 data
-  sets have new combinations of the same persons, to confirm the results of the first 8. The table gives the mean error,
-  which is the root mean squared error of the standardised data. The groups of the second MRD are clusters of the
-  columns, from their correlations in the training data (average linkage, silhouette score). The last method is a GP on
-  the time with a covariance matrix between the columns.
+- **Stars and treadmill.** Each data set had 120 training rows and no time prior. One half of the observed dimensions
+  was missing in each of the 60 test rows. The table gives the mean of the root mean squared error of the standardised
+  data. The fi-MRD has one view for each observed dimension. The next MRD has clusters of the observed dimensions as its
+  views, from their correlations. For the last column, each restart of the DP-GP-LVM started from `cluster_start` with
+  `max_groups=6`:
 
-  | Missing values | Bayesian GP-LVM | MRD, true groups | MRD, clusters | DP-GP-LVM | GP on the time |
-  |---|---:|---:|---:|---:|---:|
-  | Half of the columns, for 5 rows | 0.66 | 0.51 | 0.48 | 0.46 | 0.47 |
-  | All columns of one person, for 4 rows | 0.52 | 0.45 | 0.48 | 0.39 | 0.21 |
-  | Half of the columns, without the time prior | 0.88 | 0.62 | 0.62 | 0.69 | |
+  | Data | Bayesian GP-LVM | fi-MRD | MRD, clusters | MRD, true groups | DP-GP-LVM | DP-GP-LVM, `cluster_start` |
+  |---|---:|---:|---:|---:|---:|---:|
+  | 4 of 7 stars (3 data sets) | 0.85 | 0.43 | 0.15 | 0.14 | 0.67 | 0.16 |
+  | Treadmill (2 people) | 0.74 | - | 0.54 | 0.52 | 0.59 | 0.55 |
 
-  With half of the columns missing, the DP-GP-LVM was better than the Bayesian GP-LVM in 15 of the 16 data sets. This
-  was the same with and without the time prior. But it is not clear that the DP-GP-LVM is better than MRD. With the time
-  prior, it was better than MRD with the true groups in 7 of the first 8 data sets. In the last 8, it was better in only
-  5. It was better than MRD with the clusters in all of the first 8, but only in 3 of the last 8. Without the time
-  prior, it had a higher mean error than each MRD.
-
-  The error also depends on the training. On the first 8 data sets, the DP-GP-LVM had 0.44 with half of the columns
-  missing. After 1500 more steps of `fit`, which start with Adam, it had 0.49. With 1500 steps of L-BFGS only, in place
-  of these steps, it had 0.45.
-
-  With half of the columns missing, the GP on the time was as good as the DP-GP-LVM. With all columns of one person
-  missing, it was better in 14 of the 16 data sets. It also had a higher log density in all 16, because the predictions
-  of the DP-GP-LVM are [too confident](#predictions-that-are-too-confident). Thus, a test with these data needs it as a
-  reference.
-- **Pairs of persons, recorded at the same time.** In 4 recordings, MRD with the true groups was not clearly better than
-  the Bayesian GP-LVM.
-- **Appliances energy data.** The rooms are not the groups. Over the 4.5 months, the temperature of a room follows the
-  temperatures of the other rooms, not its own humidity. The types of the sensors are possible groups. But MRD with
-  these groups was not clearly better than the Bayesian GP-LVM.
+  From the default start, the DP-GP-LVM did not find the 4 stars. From `cluster_start`, it found them on each data set.
+  Its objective was then −140 in the mean, not 2828. A test with more data sets can show if some of the restarts of
+  `Estimator` must use `cluster_start`. On the treadmill, MRD with the devices as its views had an error of 0.80. Thus,
+  these incorrect groups were worse than only one group. A Gaussian distribution of the rows, without a latent space,
+  had errors of 0.72 and 0.65. Thus, the Bayesian GP-LVM was worse than this simple reference. These data have the same
+  limit as the walks of different people: MRD with the clusters was as good as the DP-GP-LVM.
+- **Two people who walk in step.** This test used 7 recordings of the subjects 20 and 21. They are two walks with linked
+  arms, two synchronised walks, and three marches. In a new recording, the legs of one person predicted the legs of the
+  other person (kernel ridge, R² = 0.59). The arms of the same person did not predict them (0.02). But with linked arms
+  or in a march, the arms do not move as in a usual walk. If the second person came from a different recording, the legs
+  of that person did not predict the legs of the first person (−0.10). Thus, the legs of the two people can be one
+  group. But the parts of the body were not clearly better groups than the people. In a kernel regression with given
+  groups, the error was lower by only 0.06 ± 0.03 with the parts of the body. The groups of the DP-GP-LVM do not show if
+  the people walk in step. In all 6 fits, the groups were parts of the body, with the two people together. But this was
+  also so in 3 of 6 fits with the second person from a different recording. Only 2 of these 6 fits divided the people.
+  The recordings have only 1.8 to 2.4 seconds.
+- **Two people who do not move in step**, for example in a conversation or a ball game. On 4 recordings, MRD with the
+  people as its views was not clearly better than the Bayesian GP-LVM.
+- **[Appliances energy data](https://archive.ics.uci.edu/dataset/374/appliances+energy+prediction).** The rooms are not
+  the groups. Over the 4.5 months, the temperature of a room follows the temperatures of the other rooms, not its own
+  humidity. The types of the sensors are possible groups. But MRD with these groups was not clearly better than the
+  Bayesian GP-LVM.
 
 ## References
 

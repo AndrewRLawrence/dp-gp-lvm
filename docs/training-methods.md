@@ -1,8 +1,9 @@
 # Training methods and local optima
 
 This document describes the local optima of the training, their causes, the training methods of the package that reach
-a lower objective, and the tests that measured these methods.
-[future-work.md](future-work.md#better-optima-for-the-dp-groups) lists the ideas that stay open.
+a lower objective, and the tests that measured these methods. In all tests, the group of an observed dimension is its
+most probable DP component. [future-work.md](future-work.md#better-optima-for-the-dp-groups) lists the ideas that stay
+open.
 
 ## Contents
 
@@ -15,6 +16,7 @@ a lower objective, and the tests that measured these methods.
 - [Restarts and moves for the `DPGPLVM`](#restarts-and-moves-for-the-dpgplvm)
 - [The optimum of q(U)](#the-optimum-of-qu)
 - [Restarts and moves for the `SVIDPGPLVM`](#restarts-and-moves-for-the-svidpgplvm)
+- [More steps and the errors on new rows](#more-steps-and-the-errors-on-new-rows)
 - [References](#references)
 
 ## Which method to use
@@ -73,8 +75,8 @@ known objective (4 seeds for each value, 1500 steps):
 - A start at the true groups does not close the gap, and some runs leave the true groups.
 - On the paper data, a start at the true latent points closes the gap. Thus, the local optimum is in the latent space
   there. On the second problem, no start closes the gap.
-- The default runs of the collapsed model have converged: more steps change nothing. All seeds start at the same
-  principal components, so restarts explore q(X) badly.
+- On these two problems, the default runs of the collapsed model have converged: more steps change nothing. All seeds
+  start at the same principal components, so restarts explore q(X) badly.
 - For the SVI model with gradient steps for q(U), 1500 steps are not sufficient: more steps make the gap much smaller.
   These diagnostic runs used gradient steps, which were the default then. The present default,
   `inducing="after-adam"`, uses the optimum of q(U) for each evaluation in the L-BFGS steps.
@@ -271,6 +273,45 @@ The limits of the test:
   dimensions.
 - Each method had the same CPU time, that of 6 to 9 default runs. The number of processes on the computer was not
   constant.
+
+## More steps and the errors on new rows
+
+A lower objective does not always give lower errors on new rows. In this test, trained models got 1500 more steps. The
+data were 16 data sets with [walks of different people](../experiments/README.md#walks-of-different-people), in other
+combinations than in the experiment. The models had the time prior. In each new sequence, one half of the observed
+dimensions was missing in the first 5 rows. The other half was missing in the last 5 rows. In the experiment, the same
+half is missing in all 10 rows, so the errors are higher there. The code of the test is not in the repository.
+
+The new rows came from the last 30% of each walk, as in the experiment, or from the first 70%, as the training rows. In
+the first 70%, most poses of a person are almost equal to a pose in the training rows. Only the combinations of the
+people are new. The table gives the mean error of the `DPGPLVM` before the additional steps, and the mean change ±
+standard error. The error is the root mean squared error of the standardised data:
+
+| New rows | Error before | Change with `fit` | Change with L-BFGS steps only |
+|---|---:|---:|---:|
+| Test rows of the data sets, last 30% | 0.46 | +0.024 ± 0.015 | +0.006 ± 0.008 |
+| 4 other sequences, last 30% | 0.51 | +0.037 ± 0.010 | +0.013 ± 0.009 |
+| 4 other sequences, first 70% | 0.23 | −0.025 ± 0.017 | Not measured |
+
+For the other sequences, the fit of q(X\*) did not change q(X) of the training rows, so it was faster.
+
+- The L-BFGS steps do not increase the objective: this did not occur in 35,640 steps. Thus, the objective does not
+  oscillate in these steps.
+- The Adam steps can increase it. `fit` starts with Adam steps, also for a trained model. The first Adam step changes
+  each parameter by approximately the learning rate. In 8 models, this increased the objective by 1800 to 11,000. After
+  30 to 53 steps, the objective was again lower than at the start. At the end, it was lower for all 16 models: by 693 in
+  the mean with `fit`, and by 433 with L-BFGS steps only.
+- In the mean, the error increases only on the rows from the last part, which are different from the training rows. The
+  objective measures the fit to the training rows, so it does not show this.
+- The other models show the same increase earlier in the training. From 240 to 1200 steps, it was 0.045 ± 0.011 for the
+  `BayesianGPLVM` (9 data sets). For `MRD` with the true groups, it was 0.037 ± 0.017 (4 data sets). With 1500 more
+  steps for trained models, their errors on the test rows changed by 0.003 ± 0.003 and 0.051 ± 0.041 (8 data sets).
+- The predictions also become more confident. With `fit`, the predicted standard deviations of the `DPGPLVM` on the
+  other sequences of the last part decreased by 10%. The mean log density decreased by 1.39 ± 0.47.
+- All models are better on the first part. Without additional steps, the errors on the last part and on the first part
+  were 0.73 and 0.56 for the `BayesianGPLVM`. They were 0.54 and 0.21 for `MRD` with the true groups.
+
+Thus, if you want predictions for a later part of a sequence, keep the last part of the sequences for a test.
 
 ## References
 
