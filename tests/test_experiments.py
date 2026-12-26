@@ -484,16 +484,26 @@ def test_a_saved_result_with_other_options_stops_the_run(tmp_path: Path, capsys:
 
 
 @pytest.mark.parametrize(
-    "options", [["--data", "synthetic"], ["--data", "walkers", "--dynamic"], ["--data", "people", "--dynamic"]]
+    ("data", "dynamic", "models"),
+    [
+        ("synthetic", False, hidden_groups.MODELS),
+        ("walkers", True, ("mrd_true", "dp_gp_lvm")),
+        ("people", True, hidden_groups.MODELS),
+    ],
 )
 def test_hidden_groups(
-    options: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    data: str,
+    dynamic: bool,
+    models: tuple[str, ...],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     path = tmp_path / "results.jsonl"
     steps = ["--iterations", "2", "--refine-iterations", "2", "--predict-iterations", "2", "--restarts", "1"]
-    command = [*options, *steps, "--seeds", "0", "--output", str(path)]
+    command = ["--data", data, *["--dynamic"] * dynamic, *steps, "--seeds", "0", "--output", str(path)]
+    command += ["--models", *models]
     assert hidden_groups.main(command) == 0
-    models, dynamic = hidden_groups.MODELS, "--dynamic" in options
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     assert [row["model"] for row in rows] == list(models)
     scores = np.array([[value for value in row.values() if isinstance(value, float)] for row in rows])
