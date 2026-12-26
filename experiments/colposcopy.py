@@ -13,8 +13,7 @@ from functools import partial
 
 import numpy as np
 
-from dp_gp_lvm.plotting import plot_ard_weights, plot_assignments
-from experiments._common import Defaults, ResultStore, make_model, parser, save_figure, scale_data, settings, train
+from experiments._common import Defaults, ResultStore, learn_structure, make_model, parser, scale_data, settings
 from experiments._data import colposcopy
 
 DEFAULTS = Defaults(iterations=2500, learning_rate=0.05, latent_dims=15, inducing_points=50, truncation_level=20)
@@ -32,16 +31,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     attributes, assessments = colposcopy(args.modality)
     (y,) = scale_data(run, np.hstack([attributes, assessments]))
     print(f"Colposcopy '{args.modality}': N={y.shape[0]}, D={y.shape[1]} (62 attributes and 7 assessments).")
-    result = f"dp_gp_lvm_colposcopy_{args.modality}"
-    if not store.skip(result):
-        trained = train(partial(make_model, "dp_gp_lvm", y, run), run, "dp_gp_lvm")
-        config = {"modality": args.modality, **vars(run), **trained.config()}
-        store.save(result, config, y_train=y, **trained.arrays())
-    arrays = store.load(result)
-    groups = arrays["assignments"].argmax(axis=-1)
+    name = f"colposcopy_{args.modality}"
+    build = partial(make_model, "dp_gp_lvm", y, run)
+    learn_structure({"dp_gp_lvm": build}, run, store, name, {"modality": args.modality}, y_train=y)
+    groups = store.load(f"dp_gp_lvm_{name}")["assignments"].argmax(axis=-1)
     print(f"  DP groups of the 7 assessments: {groups[-7:].tolist()}")
-    save_figure(store.directory / f"{result}_ard.pdf", lambda: plot_ard_weights(arrays["ard_weights"]))
-    save_figure(store.directory / f"{result}_assignments.pdf", lambda: plot_assignments(arrays["assignments"]))
     return 0
 
 

@@ -8,8 +8,7 @@ from typing import TYPE_CHECKING, Self, override
 
 import torch
 
-from dp_gp_lvm._numerics import JITTER, batch_eye, transpose
-from dp_gp_lvm.distributions import log_normal_log_pdf
+from dp_gp_lvm._numerics import transpose
 
 
 class Kernel(ABC):
@@ -41,15 +40,8 @@ class Kernel(ABC):
         """The number of kernels in the batch (``B``)."""
         return self.ard_weights.shape[0]
 
-    @property
-    def prior_log_likelihood(self) -> torch.Tensor:
-        """The sum of the standard log-normal log densities of all hyperparameters."""
-        return torch.stack([log_normal_log_pdf(value).sum() for value in self.hyperparameters.values()]).sum()
-
     @abstractmethod
-    def covariance_matrix(
-        self, input_0: torch.Tensor, input_1: torch.Tensor | None = None, *, include_jitter: bool = False
-    ) -> torch.Tensor:
+    def covariance_matrix(self, input_0: torch.Tensor, input_1: torch.Tensor | None = None) -> torch.Tensor:
         """Return the covariance matrix between two sets of inputs.
 
         Parameters
@@ -58,8 +50,6 @@ class Kernel(ABC):
             The first inputs, with the shape ``(N0, Q)``.
         input_1 : torch.Tensor, optional
             The second inputs, with the shape ``(N1, Q)``. If you do not give them, the kernel uses ``input_0``.
-        include_jitter : bool, default False
-            If true, add a small jitter to the diagonal. This applies only when ``input_1`` is not given.
 
         Returns
         -------
@@ -68,15 +58,13 @@ class Kernel(ABC):
         """
 
     @abstractmethod
-    def covariance_diag(self, input_0: torch.Tensor, *, include_jitter: bool = False) -> torch.Tensor:
+    def covariance_diag(self, input_0: torch.Tensor) -> torch.Tensor:
         """Return the diagonal of the covariance matrix of one set of inputs.
 
         Parameters
         ----------
         input_0 : torch.Tensor
             The inputs, with the shape ``(N, Q)``.
-        include_jitter : bool, default False
-            If true, add a small jitter.
 
         Returns
         -------
@@ -118,11 +106,6 @@ class ElementaryKernel(Kernel):
     @override
     def select(self, index: slice | torch.Tensor) -> Self:
         return self.build({name: value[index] for name, value in self.hyperparameters.items()})
-
-
-def _add_jitter(k: torch.Tensor) -> torch.Tensor:
-    """Add the jitter to the diagonal of each matrix in a batch with the shape ``(B, N, N)``."""
-    return k + JITTER * batch_eye(k.shape[1], k.shape[0], k)
 
 
 def _centred(input_0: torch.Tensor, input_1: torch.Tensor | None) -> tuple[torch.Tensor, torch.Tensor | None]:

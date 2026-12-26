@@ -26,14 +26,13 @@ from experiments._common import (
     make_model,
     min_max_scale,
     parser,
+    predict_missing,
     settings,
     standardise,
     summarise,
-    train_and_predict,
 )
 from experiments._data import frey_faces
 
-NUM_PIXELS = 560
 INIT_SEED = 10  # The legacy runs use this seed for the initial model values.
 
 
@@ -123,13 +122,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         print(f"Frey faces '{args.variant}', seed {seed}: N={y_train.shape[0]}, observed={observed.shape[1]}.")
         available = builders(y_train, observed.shape[1], run)
-        for label in args.models:
-            result = f"{label}_frey_faces_{args.variant}_seed{seed}"
-            if not store.skip(result):
-                trained, prediction = train_and_predict(available[label], label, run, observed, unobserved, INIT_SEED)
-                config = {"variant": args.variant, "seed": seed, **vars(run), **trained.config()}
-                store.save(result, config, y_train=y_train, **trained.arrays(), **prediction)
-            scores.setdefault(label, []).append(float(store.load(result)["gt_log_likelihood"]))
+        options = ("variant", "num_train", "num_test", "percent_missing")
+        values = predict_missing(
+            {label: available[label] for label in args.models},
+            run,
+            store,
+            f"frey_faces_{args.variant}_seed{seed}",
+            {"seed": seed, **{name: getattr(args, name) for name in options}},
+            y_train,
+            observed,
+            unobserved,
+            INIT_SEED,
+        )
+        for label, value in values.items():
+            scores.setdefault(label, []).append(value)
     print("\nGround-truth log-likelihood of the missing pixels (mean ± standard error over seeds):")
     for label, values in scores.items():
         print(f"  {label:10s}: {summarise(values)}")

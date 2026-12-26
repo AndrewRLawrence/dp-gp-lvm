@@ -20,6 +20,13 @@ def smooth_data(rng: np.random.Generator, num_samples: int = 20, num_dims: int =
     return standardise(np.sin(x @ w) + 0.05 * rng.standard_normal((num_samples, num_dims)))
 
 
+def time_data(rng: np.random.Generator, times: np.ndarray, num_dims: int) -> np.ndarray:
+    """Standardised data that is a smooth function of the time."""
+    latent = np.stack([np.sin(2.0 * times), np.cos(2.0 * times)], axis=1)
+    data = np.tanh(latent @ rng.standard_normal((2, num_dims)))
+    return standardise(data + 0.05 * rng.standard_normal(data.shape))
+
+
 def two_group_data(rng: np.random.Generator, num_samples: int = 60, dims_per_group: int = 8) -> np.ndarray:
     """Synthetic data with two groups of dimensions, as in the legacy two-function experiment.
 
@@ -36,3 +43,17 @@ def two_group_data(rng: np.random.Generator, num_samples: int = 60, dims_per_gro
         samples = rng.multivariate_normal(np.zeros(num_samples), covariance, size=dims_per_group, method="cholesky")
         groups.append(samples.T)
     return standardise(np.hstack(groups))
+
+
+#: The group of each column of :func:`two_clear_groups`.
+TRUE_GROUPS = np.repeat([0, 1], 4)
+
+
+def two_clear_groups(rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+    """Return data ``(24, 8)`` and their latent points. Each half of the columns depends on one latent dimension."""
+    x = rng.standard_normal((24, 2))
+    columns = []
+    for latent in x.T:
+        covariance = np.exp(-0.5 * (latent[:, None] - latent) ** 2) + 0.01 * np.eye(24)
+        columns.append(np.linalg.cholesky(covariance) @ rng.standard_normal((24, 4)))
+    return standardise(np.hstack(columns)), x

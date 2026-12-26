@@ -33,12 +33,48 @@ This file gives the workflow and the writing rules for this repository.
    uv run pytest --cov
    ```
 
+   CI runs the same checks, but only on Linux. During your work, the fast tests are usually sufficient. After a change
+   of the linear algebra, also run them on a Mac:
+
+   ```bash
+   uv run pytest -m "not slow and not experiments"
+   ```
+
 7. Open a pull request. Use the sections in [Pull requests](#pull-requests).
+
+On Linux, `uv sync` installs CPU-only torch wheels (the `cpu` group). This does not apply to users of the package. To
+develop with a CUDA GPU on Linux or Windows, use the `cuda` group:
+
+```bash
+uv sync --no-group cpu --group cuda
+```
+
+## Layout
+
+| Directory | Content |
+|---|---|
+| `src/dp_gp_lvm/` | The Python package. |
+| `experiments/`, `data/` | The experiments of the paper and the thesis, and their data sets. |
+| `tests/` | The tests and the legacy golden values. |
+| `scripts/` | The golden-value generator and the CI scripts. |
+| `docs/` | The equations, the results of the tests of the methods, the legacy behaviours, the errata, and the future work. |
+
+In the package, `_base.py` has the parts that all models share, `_collapsed.py` and `_bound.py` have the collapsed lower
+bound of the paper, and `svi/` has the models with stochastic variational inference. `estimator.py` only calls the other
+modules.
+
+These are the test markers:
+
+| Marker | Tests |
+|---|---|
+| `parity` | Comparisons with golden values from the legacy TensorFlow 1.15 code. |
+| `slow` | Training runs that take more than a few seconds. |
+| `experiments` | Runs of each experiment with tiny settings. |
 
 ## Rules for the maths
 
 - Do not change the maths of a model without a review. The parity tests compare the models with the legacy code.
-- If you fix a known issue from `CHANGELOG.md`, make one commit for each fix. Add a test and a changelog entry.
+- Make one commit for each fix. Add a test and a changelog entry.
 - Keep float64 as the default type.
 
 ## Dependencies
@@ -50,7 +86,7 @@ This file gives the workflow and the writing rules for this repository.
 
 ## Writing style
 
-The README, the docstrings, and the pull request descriptions follow
+The documents, the docstrings, and the pull request descriptions follow
 [ASD-STE100 Simplified Technical English](https://www.asd-ste100.org/) to a reasonable level. Use these rules:
 
 - Write short sentences. Use not more than 20 words in an instruction and 25 words in a description.
@@ -59,8 +95,13 @@ The README, the docstrings, and the pull request descriptions follow
 - Use the simple present tense for descriptions. Use the imperative for instructions.
 - Use one word for one concept. For example, always write "observed dimension", not sometimes "output".
 - Do not use phrasal verbs when a simple verb is available. For example, write "remove", not "take out".
+- Use British spelling.
 - Write lists for sequences and for sets of items.
-- Write docstrings in the numpy style. Give the shape of each array argument, for example `(N, Q)`.
+- Write docstrings in the numpy style. Give the shape of each array argument, for example `(N, Q)`. An internal function
+  needs only one to three lines, with the shapes in the text.
+
+Give the result of a test or a study in one place only, usually in `docs/`. In all other files, write one sentence and a
+link. The changelog has one short entry for each change.
 
 ## Pull requests
 

@@ -34,6 +34,7 @@ TOP_LEVEL = {
     ],
     "priors on the latent space": ["GPPrior", "StandardNormalPrior"],
     "mean functions": ["ConstantMean", "LinearMean"],
+    "interface in the style of scikit-learn": ["Estimator"],
     "results": [
         "LatentPrediction",
         "MissingDataPrediction",
@@ -59,7 +60,12 @@ MODULES: dict[ModuleType, list[str]] = {
         "KernelFamily",
     ],
     likelihoods: [*TOP_LEVEL["likelihoods"], "Likelihood", "UNIT_INTERVAL_MARGIN"],
-    latent_priors: [*TOP_LEVEL["priors on the latent space"], "LatentPrior", "JointLatents", "INITIAL_LAMBDA"],
+    latent_priors: [
+        *TOP_LEVEL["priors on the latent space"],
+        "LatentPrior",
+        "Posterior",
+        "JointLatents",
+    ],
     means: [*TOP_LEVEL["mean functions"], "MeanFunction", "PsiMeanFunction"],
     svi: [
         "SVIBayesianGPLVM",
@@ -67,6 +73,7 @@ MODULES: dict[ModuleType, list[str]] = {
         "SVIDPGPLVM",
         "SVIModel",
         "SingleViewSVIModel",
+        "View",
         "DEFAULT_SAMPLES",
         "EVALUATION_SAMPLES",
         "MIN_FIXED_SAMPLES",

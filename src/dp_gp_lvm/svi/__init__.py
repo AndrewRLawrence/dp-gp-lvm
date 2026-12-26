@@ -23,6 +23,7 @@ from dp_gp_lvm.svi._base import (
     SVIModel,
 )
 from dp_gp_lvm.svi._bgplvm import SVIBayesianGPLVM
+from dp_gp_lvm.svi._bound import View
 from dp_gp_lvm.svi._dp_gp_lvm import SVIDPGPLVM
 from dp_gp_lvm.svi._mrd import SVIMRD
 
@@ -36,4 +37,5 @@ __all__ = [
     "SVIBayesianGPLVM",
     "SVIModel",
     "SingleViewSVIModel",
+    "View",
 ]

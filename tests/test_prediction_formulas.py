@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from typing import Any
 
-import legacy_reference
 import numpy as np
 import oracles
 import pytest
@@ -55,6 +54,7 @@ def make_model(
         "bgplvm": lambda: BayesianGPLVM(y_train, Q, M, mean_function=mean_function, seed=0),
         "mrd": lambda: MRD(views, Q, M, mean_function=mean_function, seed=0),
         "dp_gp_lvm": lambda: DPGPLVM(y_train, Q, M, T, mean_function=mean_function, seed=0),
+        "mixture": lambda: DPGPLVM(y_train, Q, M, T, expectation="mixture", mean_function=mean_function, seed=0),
     }
     model = models[name]()
     randomise(model, rng)
@@ -99,6 +99,88 @@ def test_lower_bound_is_the_bound_of_the_augmented_data(
     np.testing.assert_allclose(bound.lower_bound.item(), expected, rtol=1e-9)
 
 
+@pytest.mark.parametrize("name", ["bgplvm", "mrd", "dp_gp_lvm"])
+def test_each_test_point_can_have_different_missing_values(
+    data: tuple[np.ndarray, np.ndarray],
+    test_latents: tuple[torch.Tensor, torch.Tensor],
+    rng: np.random.Generator,
+    name: str,
+) -> None:
+    """Each observed dimension has one bound on the training points and on the test points at which it has a value."""
+    y_train, y_test = data
+    missing = np.array([[0, 1, 0, 1, 1], [0, 1, 0, 0, 1], [1, 0, 0, 1, 1], [0, 0, 0, 1, 1]], dtype=bool)
+    y_test = np.where(missing, np.nan, y_test)
+    model = make_model(name, y_train, rng)
+    y: Any = [y_test[:, :D_OBS], y_test[:, D_OBS:]] if name == "mrd" else y_test
+    with torch.no_grad():
+        bound: Any = model.missing_data_bound(y, *test_latents)
+        assert model.new_data_bound(y, *test_latents).lower_bound == bound.lower_bound
+        mean, variance = model.predict_observations(*test_latents)
+    latents = tuple(value.numpy() for value in test_latents)
+    expected = oracles.augmented_bound(y_train, *numpy_latents(model), y_test, *latents, kernel_columns(model))
+    np.testing.assert_allclose(bound.lower_bound.item(), expected, rtol=1e-9)
+    # With all columns in the test data, the model predicts all columns.
+    means, variances = (bound.means, bound.variances) if name == "mrd" else ([bound.mean], [bound.variance])
+    torch.testing.assert_close(torch.hstack(means), mean, rtol=0.0, atol=0.0)
+    torch.testing.assert_close(torch.hstack(variances), variance, rtol=0.0, atol=0.0)
+
+
+@with_each_mean
+@pytest.mark.parametrize("name", ["bgplvm", "mrd", "dp_gp_lvm", "mixture"])
+def test_predictions_at_points_without_uncertainty(
+    data: tuple[np.ndarray, np.ndarray],
+    test_latents: tuple[torch.Tensor, torch.Tensor],
+    rng: np.random.Generator,
+    name: str,
+    mean_function: MeanFamily,
+) -> None:
+    """The fast formula gives the results of the general formula, which the model uses if one point has a variance."""
+    model = make_model(name, data[0], rng, mean_function)
+    points, variance = test_latents[0], torch.zeros_like(test_latents[1])
+    with torch.no_grad():
+        fast = model.predict_observations(points, variance)
+        variance[-1] = 0.1
+        general = model.predict_observations(points, variance)
+    for value, expected in zip(fast, general, strict=True):
+        torch.testing.assert_close(value[:-1], expected[:-1], rtol=1e-10, atol=0.0)
+        assert not torch.isclose(value[-1], expected[-1]).any()
+
+
+@with_each_mean
+def test_mixture_predictions_are_moments_of_the_mixture_of_the_atoms(
+    data: tuple[np.ndarray, np.ndarray],
+    test_latents: tuple[torch.Tensor, torch.Tensor],
+    rng: np.random.Generator,
+    mean_function: MeanFamily,
+) -> None:
+    """The bound is ``Σ_d Σ_t φ_dt F_d(θ_t)``, and the prediction of dimension ``d`` is a mixture with weights φ_d."""
+    y_train, y_test = data
+    model = make_model("mixture", y_train, rng, mean_function)
+    assert isinstance(model, DPGPLVM)
+    with torch.no_grad():
+        bound = model.missing_data_bound(y_test[:, :D_OBS], *test_latents)
+        predicted_mean, predicted_variance = model.predict_observations(*test_latents)
+    phi, x_u = model.assignments.detach().numpy(), model.x_u.detach().numpy()
+    gamma, alpha, beta = (atoms.detach().numpy() for atoms in model.dp_atoms)
+    v = [None] * T if model.mean_function is None else model.mean_function.weight_variances.detach().numpy()
+    latents, test = numpy_latents(model), tuple(value.numpy() for value in test_latents)
+    kl = oracles.kl_standard_normal(*latents) + oracles.kl_standard_normal(*test)
+    expected, moments = -kl, []
+    for t in range(T):
+        kernel = (x_u, gamma[t], alpha[t, 0], beta[t, 0], v[t])
+        for d in range(D):
+            y = np.concatenate([y_train[:, d], y_test[:, d] if d < D_OBS else []])[:, None]
+            points = [np.vstack(values)[: len(y)] for values in zip(latents, test, strict=True)]
+            expected += phi[d, t] * oracles.free_energy(y, *points, *kernel)
+        moments.append(oracles.predictive_moments(y_train, *latents, *kernel, *test))
+    np.testing.assert_allclose(bound.lower_bound.item(), expected, rtol=1e-9)
+    mean = sum(phi[:, t] * moments[t][0] for t in range(T))
+    second = sum(phi[:, t] * (moments[t][1] + moments[t][0] ** 2) for t in range(T))
+    np.testing.assert_allclose(predicted_mean.numpy(), mean, rtol=1e-8, atol=1e-10)
+    np.testing.assert_allclose(predicted_variance.numpy(), second - mean**2, rtol=1e-8, atol=1e-10)
+    torch.testing.assert_close(bound.mean, predicted_mean[:, D_OBS:], rtol=0.0, atol=0.0)
+
+
 @with_each_mean
 def test_dp_gp_lvm_with_one_component_has_the_test_bounds_of_the_bayesian_gplvm(
     data: tuple[np.ndarray, np.ndarray],
@@ -127,26 +209,6 @@ def test_dp_gp_lvm_with_one_component_has_the_test_bounds_of_the_bayesian_gplvm(
         actual = model.missing_data_bound(y_test[:, :D_OBS], mean, variance)
     torch.testing.assert_close(actual.mean, expected.mean, rtol=1e-10, atol=1e-12)
     torch.testing.assert_close(actual.covariance, expected.covariance, rtol=1e-10, atol=1e-12)
-
-
-def test_dp_gp_lvm_predictive_variance_of_one_test_point(
-    data: tuple[np.ndarray, np.ndarray], test_latents: tuple[torch.Tensor, torch.Tensor], rng: np.random.Generator
-) -> None:
-    """Item 1: [C] section 4 and [J] eq. (41) subtract the trace term. Each dimension uses its own kernel."""
-    y_train, y_test = data
-    model = DPGPLVM(y_train, Q, M, T, seed=0)
-    randomise(model, rng)
-    mean, variance = (v[:1] for v in test_latents)
-    with torch.no_grad():
-        bound = model.missing_data_bound(y_test[:1, :D_OBS], mean, variance)
-    x_mean, x_var = numpy_latents(model)
-    columns = kernel_columns(model)
-    for d in range(D_OBS, D):
-        expected_mean, expected_variance = oracles.predictive_moments(
-            y_train[:, d : d + 1], x_mean, x_var, *columns[d], mean.numpy(), variance.numpy()
-        )
-        np.testing.assert_allclose(bound.mean[:, d - D_OBS].numpy(), expected_mean[:, 0], rtol=1e-8, atol=1e-10)
-        np.testing.assert_allclose(bound.covariance[d - D_OBS].numpy(), expected_variance, rtol=1e-8)
 
 
 def test_mrd_predicts_each_view_with_its_own_kernel(
@@ -209,28 +271,28 @@ def test_predictive_variance_of_each_test_point(
         np.testing.assert_allclose(diagonal[columns_u].T.numpy(), expected_variance, rtol=1e-8)
 
 
-@pytest.mark.parametrize("name", ["bgplvm", "mrd"])
-def test_one_test_point_gives_the_legacy_covariance(
+@with_each_mean
+@pytest.mark.parametrize("name", ["bgplvm", "mrd", "dp_gp_lvm"])
+def test_predictions_with_some_test_points_at_a_time_are_the_same(
     data: tuple[np.ndarray, np.ndarray],
     test_latents: tuple[torch.Tensor, torch.Tensor],
     rng: np.random.Generator,
     name: str,
+    mean_function: MeanFamily,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """For one test point, the legacy code is correct. Item 2 changes the covariance of two or more test points."""
-    y_train, y_test = data
-    if name == "bgplvm":
-        model = BayesianGPLVM(y_train, Q, M, seed=0)
-        y_observed = y_test[:1, :D_OBS]
-    else:
-        model = MRD([y_train[:, :D_OBS], y_train[:, D_OBS:]], Q, M, seed=0)
-        y_observed = [y_test[:1, :D_OBS]]
-    randomise(model, rng)
-    mean, variance = (v[:1] for v in test_latents)
-    _, covariance = _predict(model, y_test[:1], mean, variance)
-    with torch.no_grad():
-        legacy = legacy_reference.missing_data_bound(model, y_observed, mean, variance)
-    expected = legacy.covariance if name == "bgplvm" else legacy.covariances[0]
-    torch.testing.assert_close(covariance, expected, rtol=1e-10, atol=1e-12)
+    """The predictions of all points in one step have the values and the gradients of one step for each point."""
+    model = make_model(name, data[0], rng, mean_function)
+    inputs = [*(value.requires_grad_() for value in test_latents), *model.parameters()]
+    results = []
+    for elements in (2**18, 1):
+        monkeypatch.setattr("dp_gp_lvm._bound.PSI_2_ELEMENTS", elements)
+        mean, variance = model.predict_observations(*test_latents)
+        gradients = torch.autograd.grad(mean.sum() + variance.sum(), inputs, allow_unused=True)
+        results.append([mean, variance, *(gradient for gradient in gradients if gradient is not None)])
+    assert len(results[0]) == len(results[1]) > 2 + len(test_latents)
+    for together, separate in zip(*results, strict=True):
+        torch.testing.assert_close(together, separate, rtol=1e-11, atol=1e-12)
 
 
 @with_each_mean

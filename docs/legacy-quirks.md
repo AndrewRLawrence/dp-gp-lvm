@@ -6,10 +6,9 @@ This document compares each one with the source papers, describes the fix, and g
 on the results. Version 0.1.0a0 fixes all seven.
 
 Each fix has a test against the paper formula and an entry under "Fixed" in `CHANGELOG.md`. Each fix also has its own
-commit in [PR #6](https://github.com/AndrewRLawrence/dp-gp-lvm/pull/6). `tests/legacy_reference.py` keeps the legacy
-formulas of all outputs that the fixes change. The parity tests compare this module with the legacy golden values, so
-they still prove what the legacy code computed. The library outputs that the fixes do not change, for example the
-training objective and the predictive mean, still give the legacy values.
+commit in [PR #6](https://github.com/AndrewRLawrence/dp-gp-lvm/pull/6). The library outputs that the fixes do not
+change, for example the training objective and the predictive mean, still give the legacy values, and the parity tests
+check this. The first port (`e494060`) has the legacy formulas of the other outputs, with their parity tests.
 
 ## Sources
 
@@ -36,32 +35,17 @@ of the training data and the test data.
 | 6 | Each unobserved MRD view uses the training term of the last view. | MRD | Very high | Fixed | No: only the last view is unobserved |
 | 7 | A `(D,)` minus `(D, 1)` term broadcasts to `(D, D)` in the test free energy. | DP-GP-LVM | Very high | Fixed | oi-VAE: yes, a lot. Missing data: less than 1% |
 
-## The order of the commits
-
-PR #6 has one commit for each of these steps, in this order.
-
-1. A test-only legacy reference (`tests/legacy_reference.py`). The parity tests then do not depend on the library
-   formulas that the fixes change.
-2. Item 7 and item 6. These are code bugs with very high confidence, and each fix is one line. After item 7, the
-   DP-GP-LVM test free energy has the same form as the training free energy. Item 5 then uses one function for both.
-3. Item 1 and item 2. They change the same expression. Item 1 (the sign) comes first, because the oracle for one test
-   point checks it before item 2 changes the statistics.
-4. Item 3 and item 5. Item 3 defines the test log-likelihood as the difference of the two lower bounds,
-   `F(q(X, X*)) − F(q(X))`. This definition is correct for each bound, so item 5 changes the bound and not item 3.
-5. Item 4. It is the only fix that changes the training objective.
-6. A gradient check of the new test bounds, and this document.
-
 ## 1. The sign of the trace term in the predictive variance
 
-- **Code:** `DPGPLVM._predict_missing` in `src/dp_gp_lvm/dp_gp_lvm.py`.
+- **Code:** `View.predict` in `src/dp_gp_lvm/_bound.py`.
 - **Legacy behaviour:** the variance is `... + ψ0* + β⁻¹ + tr[(K_uu⁻¹ − (K_uu + βΨ2)⁻¹) Ψ2*]`.
 - **Papers:** [C] section 4 and [J] eq. (41) both give `Cov(f*) = Bᵀ(Ψ2* − ψ1* ψ1*ᵀ)B + ψ0* I − tr[(K_uu⁻¹ − (K_uu +
   βΨ2)⁻¹) Ψ2*] I`. The trace term has a minus sign. The legacy BGP-LVM and MRD code subtract it.
 - **Assessment:** the term is the variance that the inducing points explain. Adding it makes the variance too large.
   This is a sign error in DP-GP-LVM only.
 - **Fix:** subtract the term.
-- **Tests:** `test_dp_gp_lvm_predictive_variance_of_one_test_point` compares the variance of one test point with the
-  naive oracle `oracles.predictive_moments`.
+- **Tests:** `test_predictive_variance_of_each_test_point` compares the variance of each test point with the naive
+  oracle `oracles.predictive_moments`.
   `test_dp_gp_lvm_with_one_component_has_the_test_bounds_of_the_bayesian_gplvm` checks that DP-GP-LVM with one component
   has the predictive mean and covariance of the Bayesian GP-LVM ([P] section 3.1).
 - **Measured effect:** item 1 alone makes the DP-GP-LVM log-likelihood better on the synthetic data, for example from
@@ -71,7 +55,7 @@ PR #6 has one commit for each of these steps, in this order.
 
 ## 2. The ψ statistics of all test points in one predictive covariance
 
-- **Code:** `predictive_variance` in `src/dp_gp_lvm/_bound.py`. All three models use it.
+- **Code:** `View.predict` in `src/dp_gp_lvm/_bound.py`. All three models use it.
 - **Legacy behaviour:** for each unobserved dimension, the code builds an N\* x N\* covariance as
   `c 11ᵀ + (ψ0* + β⁻¹ − tr[...]) I`. Here `ψ0*`, `Ψ2*`, and `Ψ1*ᵀΨ1*` are sums over all N\* test points. The
   scalar `c` is the model term `[Bᵀ(Ψ2* − Ψ1*ᵀΨ1*)B]_dd`, also summed over the test points.
@@ -84,9 +68,8 @@ PR #6 has one commit for each of these steps, in this order.
 - **Assessment:** for one test point, the legacy code agrees with the papers (except for item 1). For many test points,
   the diagonal variance grows with N\* (for example `ψ0* = N* σ²`), and the constant `c 11ᵀ` couples all test points.
   The formula for one test point of [C], and of Girard et al. (2003) that [J] cites, does not do this.
-- **Fix:** the code computes ψ0\*, ψ1\*, and Ψ2\* of each test point. `_bound.psi_2_of_each_point` calls
-  `ARDRBFKernel.psi_2` on one test point at a time, so the kernel code does not change. The result is a variance for each
-  test point and each unobserved dimension. The covariance keeps the shape `(Du, N*, N*)`, and each matrix is diagonal.
+- **Fix:** the code computes ψ0\*, ψ1\*, and Ψ2\* of each test point. The result is a variance for each test point and
+  each unobserved dimension. The covariance keeps the shape `(Du, N*, N*)`, and each matrix is diagonal.
   - Between the test points, the papers give no covariance. So the covariance is diagonal over the test points.
   - Between the dimensions, [C] gives a full covariance for one kernel. The legacy code and the fix keep only its
     diagonal. The metric is a sum of densities over the dimensions, and DP-GP-LVM has one kernel for each dimension. A
@@ -94,8 +77,7 @@ PR #6 has one commit for each of these steps, in this order.
     give.
   - The q(X\*) fit now evaluates only the lower bound. The prediction comes once, after the fit.
 - **Tests:** `test_predictive_variance_of_each_test_point` compares the mean and the variance of each test point with
-  `oracles.predictive_moments` for all three models. `test_one_test_point_gives_the_legacy_covariance` checks that the
-  fixed covariance of one test point equals the legacy one for the Bayesian GP-LVM and MRD.
+  `oracles.predictive_moments` for all three models.
 - **Measured effect:** at the legacy q(X\*), item 2 alone makes DP-GP-LVM better and the Bayesian GP-LVM and MRD worse.
   The legacy q(X\*) gives poor predictive means, and the correct, smaller variances penalise these errors. With item 5,
   the means are better, and all fixes together give the best values. See [Measurements](#measurements).
@@ -128,13 +110,13 @@ PR #6 has one commit for each of these steps, in this order.
 - **Fix:** the two terms use the `D / mask_size` free rows of Φ. The plug-in kernels still use the expanded assignments.
 - **Tests:** `test_mask_counts_each_shared_assignment_once` compares the bound with `oracles.dp_elbo` on the free rows.
   It also checks that a masked process equals a process with one item for each block.
-- **Measured effect:** in `experiments.cmu_swapped_legs`, all four runs (mask sizes 3 and 93, with the legacy and the
-  fixed DP terms) find one group. The fix changes the objective, not the groups. See [Measurements](#measurements).
+- **Measured effect:** in `experiments.cmu_swapped_legs --variant side-by-side`, all four runs (mask sizes 3 and 93,
+  with the legacy and the fixed DP terms) find one group. The fix changes the objective, not the groups. See
+  [Measurements](#measurements).
 
 ## 5. The bound for the test data
 
-- **Code:** `_augmented_free_energy` in `src/dp_gp_lvm/gplvm.py` and `src/dp_gp_lvm/dp_gp_lvm.py`, and the test bounds
-  of all models.
+- **Code:** `Statistics.__add__` in `src/dp_gp_lvm/_bound.py`, and the test bounds in `src/dp_gp_lvm/_collapsed.py`.
 - **Legacy behaviour:** the lower bound was `F̂(Y) + F̂*(Y*) − KL − KL*`, where `F̂*` used only the test ψ statistics.
 - **Papers:**
   - [C] section 4: the numerator of eq. (19) is the marginal likelihood of the training data plus the test point. Its
@@ -150,7 +132,7 @@ PR #6 has one commit for each of these steps, in this order.
 - **Fix:** the test bound uses the augmented statistics `ψ0 + ψ0*`, `[Ψ1; Ψ1*]`, `Ψ2 + Ψ2*`, and `[Y; Y*]` for the
   observed dimensions, plus the training terms of the unobserved dimensions, as in [J] eq. (52). One function computes
   the training free energy and the augmented free energy, so the training objective does not change. The predictive
-  mean and covariance still use the training statistics, as in [J] appendix D.2.
+  mean and covariance still use the training statistics, as in [J] eqs. (39) to (41).
 - **Tests:** `test_lower_bound_is_the_bound_of_the_augmented_data` compares the new-data and the missing-data bounds of
   all three models with the naive oracle `oracles.augmented_bound` of [J] eq. (52).
   `test_test_bound_gradients_match_finite_differences` checks the gradients that the q(X\*) fit uses.
@@ -161,7 +143,7 @@ PR #6 has one commit for each of these steps, in this order.
 
 ## 6. The training term in MRD missing-data prediction
 
-- **Code:** `MRD.missing_data_bound` in `src/dp_gp_lvm/gplvm.py`.
+- **Code:** the missing-data bound of MRD.
 - **Legacy behaviour:** every unobserved view used `states[-1].c`, the training term of the last view.
 - **Legacy cause:** the legacy loop over the views left the variable `c` set to the last view. The prediction code used
   it later.
@@ -198,7 +180,7 @@ PR #6 has one commit for each of these steps, in this order.
 
 - **Code.** The baseline is the legacy code of the first port (`e494060`). "All fixes" is the library of PR #6. Each
   column "Item N" is the baseline with only that fix. A measurement script makes these columns from the legacy formulas
-  in `tests/legacy_reference.py` and the fixed library functions. The tag
+  and the fixed library functions. The tag
   [`legacy-fixes-measurements`](https://github.com/AndrewRLawrence/dp-gp-lvm/tree/legacy-fixes-measurements) keeps
   the scripts as they ran, with the code versions and the commands. The tag is not part of `main`.
 - **One training run for each model.** Items 1, 2, 3, 5, 6, and 7 do not change the training. Thus, each model trains
@@ -210,23 +192,19 @@ PR #6 has one commit for each of these steps, in this order.
   - Item 4 changes the training. The CMU models train again with the fixed DP terms.
 - **Check.** For a 30-step run, the script gives exactly the same log-likelihoods, q(X\*), and covariances as
   `experiments.synthetic --missing`, for the legacy code and for the fixed code. In all 140 missing-data test cases, the
-  legacy reference gives exactly the covariance of the baseline run.
-- **Metric.** The ground-truth log-likelihood of the unobserved data (`experiments._common.gaussian_log_likelihood`),
+  legacy formulas give exactly the covariance of the baseline run.
+- **Metric.** The ground-truth log-likelihood of the unobserved data (the key `gt_log_likelihood` of the result files),
   as mean ± standard error over the seeds. For the synthetic data, each seed contributes the sum over the six
   (Ñ, D̃) settings. For oi-VAE, the metric is the test log-likelihood `F(q(X, X*)) − F(q(X))`, over the 9 training
   sequences.
-- **Numerics.** `torch.optim.Adam` (`optimiser="adam"`, the default at the time of these measurements), float64,
-  the CPU, and two threads for each process. All runs use the memory-efficient `psi_1` and `psi_2` that PR #4 added
-  to `kernels.py` (now `kernels/_rbf.py`). The baseline code (`e494060`) did not have them, so the measurement
-  script used them in their place. The values differ by about 1e-13 (relative). Without them, `cmu_swapped_legs`
-  needs 12 to 22 GB of memory.
-- **The current `main`.** After PR #4 and PR #5, the experiment commands give exactly the same values as these
-  measurements, with the default `--restarts 1`. A 30-step check shows this. So the measurements need no rerun.
-- **The synthetic data.** These measurements use the data of the legacy code, which it draws with
-  `RandomState.multivariate_normal`. Later versions of `experiments.synthetic` use a Cholesky factor, so the
-  `synthetic` commands now train on different samples from the same distribution. They do not give the values of the
-  synthetic rows. A different CPU type could also change the legacy data, because its draw uses an SVD. The other
-  commands do not change.
+- **Numerics.** `torch.optim.Adam` (`optimiser="adam"`, the default at the time of these measurements), float64, the
+  CPU, and two threads for each process. All runs use the memory-efficient `psi_1` and `psi_2` that PR #4 added to
+  `kernels.py` (now `kernels/_rbf.py`). The baseline code (`e494060`) did not have them, so the measurement script used
+  them in their place. The values differ by about 1e-13 (relative). Without them,
+  `cmu_swapped_legs --variant side-by-side` needs 12 to 22 GB of memory.
+- **The present commands** give other values. The default optimiser is now `"adam-lbfgs"`, and the fit of q(X\*) has
+  different starts. The synthetic data are different samples of the same distribution. The scripts of the tag give the
+  values of this document.
 
 ### Settings
 
@@ -239,7 +217,7 @@ The settings are the legacy defaults of each command. Only the number of Frey se
 | `frey_faces --variant prediction` | 100 training faces, 10 test faces, D = 560, 50% of the pixels missing | 15 | 20 | 18 | 2500 | 2000 | 0.025 | Seeds 0 to 4 (the default is 0 to 9). |
 | `frey_faces --variant split` | As above, with the bottom half of each test face missing | 15 | 20 | 18 | 2500 | 2000 | 0.025 | Seeds 0 to 4. |
 | `oivae_cmu --mode test-loglikelihood` | Every third frame, D = 62. Training sequences 1 to 4 and 6 to 10. Test sequences 11 and 12. | 16 | 50 | 15 | 2500 | 2000 | 0.025 | 9 training sequences. |
-| `cmu_swapped_legs` | Every fourth frame: N = 90, D = 186 | 20 | 30 | 20 | 5000 | — | 0.01 | Mask sizes 3 and 93. |
+| `cmu_swapped_legs --variant side-by-side` | Every fourth frame: N = 90, D = 186 | 20 | 30 | 20 | 5000 | — | 0.01 | Mask sizes 3 and 93. |
 
 ### Missing data: each fix alone and all fixes
 
@@ -333,8 +311,8 @@ that DP-GP-LVM is better.
 
 ### CMU swapped legs: training objective and groups
 
-`experiments.cmu_swapped_legs`, the two DP-GP-LVM variants with a mask. The objective is the negative lower bound.
-Lower is better. Each objective column uses one definition of the DP terms for both runs.
+`experiments.cmu_swapped_legs --variant side-by-side`, the two DP-GP-LVM models with a mask. The objective is the
+negative lower bound. Lower is better. Each objective column uses one definition of the DP terms for both runs.
 
 | Model | Training | Objective (legacy DP terms) | Objective (fixed DP terms) | Groups | Blocks in each group |
 |---|---|---|---|---|---|
@@ -357,19 +335,57 @@ Lower is better. Each objective column uses one definition of the DP terms for b
   fixes, DP-GP-LVM is better on four-func and on Frey faces prediction, and equal on two-func and Frey faces split.
 - The structure results (the ARD weights and the assignments, for example Fig. 3) come from training only. Items 1, 2,
   3, 5, 6, and 7 do not change them. Item 4 changes the training of the experiments that use a mask. In
-  `cmu_swapped_legs`, it does not change the groups.
+  `cmu_swapped_legs --variant side-by-side`, it does not change the groups.
 - A test log-likelihood from the legacy code (for example `oivae_cmu --mode test-loglikelihood`) is not valid: item 7
   dominates it.
 
-## Other notes on the text of [P]
+## Errata of the papers
+
+These errors are in the text of the papers. [The errata of [P]](errata/dp-gp-lvm-errata.pdf) are in a separate
+document, which also covers the supplemental material. Independent derivations of each numbered equation of [P] found no
+other errors in the equations.
+
+This package has the correct equations, but by default `DPGPLVM` uses the printed formula of the first erratum of [P].
+`SVIDPGPLVM` always uses the same approximation ([the SVI bound](svi-bound.md#the-dirichlet-process)). This is the only
+erratum about a formula that the experiments of [P] used. The next section describes it.
+
+### The expected GP bound
+
+Eq. (17) gives the expected value of the GP bound over `q(Z)`. It uses the free energy at the expected hyperparameters
+of eqs. (22) and (23). This is exact if each observed dimension has all its probability in one group. In other cases, it
+is an approximation, and the complete bound (14) can be above `log p(Y, Θ, β)`. The experiments of the legacy code and
+`DPGPLVM` with `expectation="plug_in"` compute eq. (17). With `expectation="mixture"`, `DPGPLVM` computes the correct
+expected value, which is always a lower bound. It needs one distribution `q(u_d | z_d)` for each component. Supplemental
+eqs. (7), (8), and (12) have one `q(u_d)` for all components. The bound of that distribution is a third formula, and it
+is never higher than the mixture bound.
+
+The difference is not small after usual training, and it grows with the number of observed dimensions:
+
+- With two observations, numerical integration gives the exact value of `log p(Y, Θ, β)`. The bound with eq. (17) was
+  below it for `D = 4`, 4 to 24 nats above it for `D = 30`, and 50 to 57 nats above it for `D = 60`. The mixture bound
+  was always below it.
+- On eight synthetic data sets (N = 60, D = 12, T = 5), eq. (17) was 33 to 902 nats above the correct value.
+- Supplemental Fig. 6(b) shows 56 different columns of ARD weights for the 60 observed dimensions. The script of the
+  legacy code uses `T = 20`. Thus, the published result also has observed dimensions with more than one group. The
+  figures for the PoseTrack, horse, and CMU data show the same.
+
+`plug_in` is the default because it is the method of [P]. On the same eight data sets, it also found the groups better:
+the mean adjusted Rand index was 0.30, against 0.08 with `mixture`. With a GP prior on the latent space, the most
+probable groups can be better with `mixture`. But the best groups were the clusters of the ARD weights with `plug_in`
+([results](future-work.md#ideas-that-stay-open)). Use `elbo()` as a bound only with `expectation="mixture"`.
+
+### Errata of [J]
+
+Eq. (39) of [J] is correct, but appendix D.2 gives a different result. It has three errors:
+
+- The covariance of `p(f | X)` is printed as `K_ff − K_fu (K_uu⁻¹ + (K_uu + σ⁻²Ψ2)⁻¹ K_uf)`. The second sign must be a
+  minus, and the bracket must close before `K_uf`.
+- `Σ_f` is printed as `K_fu − K_fu K_uu⁻¹ K_uf`. The first term must be `K_ff`.
+
+## Differences between the text of [P] and the code
 
 The legacy code and this package do the same in each of these points, except for the optimiser.
 
-- **The expected GP bound.** Eq. (17) gives the expected value of the GP bound over `q(Z)`. It uses the free energy at
-  the expected hyperparameters of eqs. (22) and (23). This is exact if each observed dimension has all its probability
-  in one group. In other cases, it is an approximation and can be above the log evidence. The legacy code and `DPGPLVM`
-  with `expectation="plug_in"` compute eq. (17). [The Dirichlet process](svi-bound.md#the-dirichlet-process) describes
-  the effect.
 - **The first values and the optimiser.** Section 3.2 of [P] gives different values:
 
   | Quantity | Text of [P] | Legacy code and this package |
@@ -382,7 +398,3 @@ The legacy code and this package do the same in each of these points, except for
 - **The data of Fig. 3.** The figure has 20 observed dimensions and `T = 20`. The legacy code has no script for
   this data. `experiments.synthetic --variant two-func` has the same two groups, with 30 observed dimensions and
   `T = 15`, as in the legacy script for missing data.
-- **Supplemental eq. (40).** The equation gives `log Ψ2` with the sum over the observations inside the logarithm. By
-  eq. (39), `Ψ2` is the sum of the terms of the observations. The code uses eq. (39).
-- **Supplemental eq. (45).** The sum has `T` terms. But `q(V)` has `T − 1` factors in eq. (20) of [P]. The code uses
-  `T − 1` terms.

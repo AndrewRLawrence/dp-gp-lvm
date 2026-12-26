@@ -41,16 +41,6 @@ def assign(parameters: Mapping[str, nn.Parameter], arrays: Mapping[str, np.ndarr
             parameter.copy_(value)
 
 
-def dp_parameters(dp: DirichletProcess) -> dict[str, nn.Parameter]:
-    return {
-        "phi_logits": dp.phi_logits,
-        "q_v_a_raw": dp.q_v_a_raw,
-        "q_v_b_raw": dp.q_v_b_raw,
-        "q_alpha_w1_raw": dp.q_alpha_w1_raw,
-        "q_alpha_w2_raw": dp.q_alpha_w2_raw,
-    }
-
-
 def bgplvm_parameters(model: BayesianGPLVM) -> dict[str, nn.Parameter]:
     gamma, alpha, beta = model.kernel_raw
     return {
@@ -75,15 +65,7 @@ def mrd_parameters(model: MRD) -> dict[str, nn.Parameter]:
 
 
 def dp_gp_lvm_parameters(model: DPGPLVM) -> dict[str, nn.Parameter]:
-    return {
-        "x_mean": model.x_mean,
-        "x_covar_raw": model.x_covar_raw,
-        "x_u": model.x_u,
-        **dp_parameters(model.dp),
-        "gamma_atoms_raw": model.gamma_atoms_raw,
-        "sig_var_atoms_raw": model.sig_var_atoms_raw,
-        "beta_atoms_raw": model.beta_atoms_raw,
-    }
+    return {name.removeprefix("dp."): parameter for name, parameter in model.named_parameters()}
 
 
 def make_dp(case: str) -> tuple[DirichletProcess, dict[str, nn.Parameter]]:
@@ -98,7 +80,7 @@ def make_dp(case: str) -> tuple[DirichletProcess, dict[str, nn.Parameter]]:
         mask_size,
         rng=np.random.default_rng(0),
     )
-    parameters = dp_parameters(dp)
+    parameters = dict(dp.named_parameters())
     assign(parameters, arrays)
     return dp, parameters
 

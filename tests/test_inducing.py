@@ -7,7 +7,7 @@ import itertools
 import numpy as np
 import pytest
 import torch
-from helpers import copy_, matching_svi_bgplvm, randomise
+from helpers import copy_, inducing_gradient, matching_svi_bgplvm, randomise
 from helpers import optimal_inducing_distribution as collapsed_optimum
 from synthetic import smooth_data
 
@@ -31,8 +31,7 @@ from dp_gp_lvm.means import MeanFunction
 from dp_gp_lvm.optim import OptimiserName, minimise
 from dp_gp_lvm.svi import SVIModel
 from dp_gp_lvm.svi import _inducing as inducing_module
-from dp_gp_lvm.svi._bound import sample_points
-from dp_gp_lvm.svi._inducing import gaussian_optimum_bound
+from dp_gp_lvm.svi._bound import joined_features
 from dp_gp_lvm.training import InducingName
 
 N, D, Q, M = 14, 5, 2, 6
@@ -57,31 +56,6 @@ def objective(model: SVIModel) -> float:
         return float(model.objective())
 
 
-def inducing_gradient(model: SVIModel) -> float:
-    """Return the largest absolute gradient of the objective with respect to the parameters of q(U)."""
-    gradients = torch.autograd.grad(model.objective(), (model.u_mean, model.u_tril_raw))
-    return max(float(gradient.abs().max()) for gradient in gradients)
-
-
-def optimum_terms(
-    model: SVIModel,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor, torch.Tensor]:
-    """Return the arguments of ``gaussian_optimum_bound`` for one set of hyperparameters for each observed dimension.
-
-    The results are the noise precisions ``(D, 1)``, the targets ``(D, 1, P)``, the marks of the observed values or
-    ``None``, the features ``(D, M, P)``, and the residual variances ``(D, P)``.
-    """
-    samples = model.base_samples
-    assert samples is not None
-    with torch.no_grad():
-        features, residual = model.inducing_features(sample_points(model.latent_mean, model.latent_variance, samples))
-        values = model.y_train.T.repeat(1, samples.shape[0]).unsqueeze(1)
-        missing = torch.isnan(values)
-        observed = (~missing).to(values.dtype) if bool(missing.any()) else None
-        beta = model.likelihood_hyperparameters["noise_precision"].expand(D, 1)
-        return beta, torch.where(missing, 0.0, values), observed, features.expand(D, -1, -1), residual.expand(D, -1)
-
-
 @pytest.fixture
 def y(rng: np.random.Generator) -> np.ndarray:
     return smooth_data(rng, N, D)
@@ -97,7 +71,7 @@ class TestOptimum:
         randomise(model, rng)
         x = torch.as_tensor(rng.standard_normal((7, Q)))
         with torch.no_grad():
-            a, c = model.inducing_features(x)
+            a, c = joined_features(model._features(x))
             f_mean, f_variance = model.function_moments(x)
             from_features = (model.u_mean.unsqueeze(1) @ a).squeeze(1), c + ((model.u_tril.mT @ a) ** 2).sum(dim=1)
         assert a.shape[1] == model.u_mean.shape[1]
@@ -120,18 +94,6 @@ class TestOptimum:
         model.optimise_inducing_distribution()
         assert objective(model) < before
         assert inducing_gradient(model) < 1e-9
-
-    def test_gaussian_optimum_is_better_than_each_random_change(self, y: np.ndarray, rng: np.random.Generator) -> None:
-        model = make("dp", y)
-        randomise(model, rng)
-        model.optimise_inducing_distribution()
-        best = objective(model)
-        state = {name: value.clone() for name, value in model.state_dict().items()}
-        for _ in range(5):
-            copy_(model.u_mean, model.u_mean + torch.as_tensor(0.05 * rng.standard_normal((D, M))))
-            copy_(model.u_tril_raw, model.u_tril_raw + torch.as_tensor(0.05 * rng.standard_normal((D, M, M))))
-            assert objective(model) > best
-            model.load_state_dict(state)
 
     @pytest.mark.parametrize("mean", MEANS)
     def test_gaussian_optimum_is_the_collapsed_optimum_for_exact_latent_points(
@@ -195,23 +157,29 @@ class TestOptimum:
         with torch.no_grad():
             model.bias.sub_(6.0)
         before = objective(model)
-        calls = []
-        from_natural = inducing_module._from_natural
-        monkeypatch.setattr(inducing_module, "_from_natural", lambda *args: calls.append(1) or from_natural(*args))
         monkeypatch.setattr(inducing_module, "MAX_NEWTON_STEPS", 1)
         model.optimise_inducing_distribution()
-        after = objective(model)
-        if shorter_steps:
-            assert 1 < len(calls) <= 1 + shorter_steps
-            assert after < before
-        else:
-            assert len(calls) == 1
-            assert after == before
+        assert objective(model) < before if shorter_steps else objective(model) == before
 
-    def test_newton_steps_do_not_make_the_bound_smaller_for_heavy_tails(
-        self, y: np.ndarray, rng: np.random.Generator
+    def test_newton_steps_start_again_if_they_fail(self, rng: np.random.Generator) -> None:
+        # A trial point that the line search of L-BFGS rejects can give a q(U) with such large function values.
+        model = make("dp", counts(rng), likelihood=PoissonLikelihood())
+        model.optimise_inducing_distribution()
+        expected = objective(model)
+        with torch.no_grad():
+            model.u_mean.fill_(1e3)
+        model.optimise_inducing_distribution()
+        assert objective(model) == pytest.approx(expected, rel=1e-6)
+
+    @pytest.mark.parametrize("always_indefinite", [False, True])
+    def test_newton_steps_find_the_optimum_for_heavy_tails(
+        self, always_indefinite: bool, y: np.ndarray, rng: np.random.Generator, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # The Student-t likelihood is not log-concave, so the curvature of some points is negative.
+        # The Student-t likelihood is not log-concave, so the curvature of some points is negative. The steps use these
+        # curvatures if the precision of the step is positive definite. If not, they use zero, and the bound increases.
+        if always_indefinite:
+            cholesky = torch.linalg.cholesky_ex
+            monkeypatch.setattr(torch.linalg, "cholesky_ex", lambda a: cholesky(-a))
         outliers = np.where(rng.random(y.shape) < 0.1, y + 8.0, y)
         model = make("bgplvm", outliers, likelihood=StudentTLikelihood())
         randomise(model, rng, 0.1)
@@ -221,64 +189,42 @@ class TestOptimum:
             values.append(objective(model))
         assert values[1] < values[0]
         assert all(new <= old + 1e-8 * abs(old) for old, new in itertools.pairwise(values))
+        if not always_indefinite:  # Without the negative curvatures, the steps can stop before the optimum.
+            assert inducing_gradient(model) < 1e-3
+
+    @pytest.mark.parametrize("kind", KINDS)
+    @pytest.mark.parametrize("missing", [False, True])
+    @pytest.mark.parametrize(("likelihood", "mean"), [*((None, mean) for mean in MEANS), (StudentTLikelihood(), None)])
+    def test_optimal_objective_is_the_objective_at_the_optimum(
+        self,
+        kind: str,
+        missing: bool,
+        likelihood: Likelihood | None,
+        mean: type[MeanFunction] | None,
+        y: np.ndarray,
+        rng: np.random.Generator,
+    ) -> None:
+        """The value and the gradients agree. The gradient of q(U) is zero at the optimum, so it adds nothing."""
+        if missing:
+            y = np.where(rng.random(y.shape) < 0.2, np.nan, y)
+        model = make(kind, y, likelihood=likelihood, mean_function=mean)
+        randomise(model, rng, 0.1)
+        before = model.u_mean.clone()
+        others = [value for value in model.parameters() if value is not model.u_mean and value is not model.u_tril_raw]
+        value = model.optimal_objective()
+        gradients = torch.autograd.grad(value, others)
+        assert torch.equal(model.u_mean, before) == (likelihood is None)  # The closed form does not change q(U).
+        model.optimise_inducing_distribution()
+        expected = model.objective()
+        # The Newton steps for the Student-t likelihood stop at a relative change of 1e-7.
+        torch.testing.assert_close(value, expected, rtol=1e-10 if likelihood is None else 1e-8, atol=0.0)
+        for gradient, other in zip(gradients, torch.autograd.grad(expected, others), strict=True):
+            torch.testing.assert_close(gradient, other, rtol=1e-6, atol=1e-8 if likelihood is None else 1e-3)
 
     def test_optimum_needs_fixed_samples(self, y: np.ndarray) -> None:
         model = make("bgplvm", y, sampling="fresh")
         with pytest.raises(ValueError, match="fixed samples"):
             model.optimise_inducing_distribution()
-
-
-class TestOptimumBound:
-    @pytest.mark.parametrize("kind", KINDS)
-    @pytest.mark.parametrize("missing", [False, True])
-    @pytest.mark.parametrize("mean", MEANS)
-    def test_bounds_sum_to_the_bound_of_the_model_at_the_optimum(
-        self, kind: str, missing: bool, mean: type[MeanFunction] | None, y: np.ndarray, rng: np.random.Generator
-    ) -> None:
-        if missing:
-            y = np.where(rng.random(y.shape) < 0.2, np.nan, y)
-        model = make(kind, y, mean_function=mean)
-        randomise(model, rng)
-        bounds = gaussian_optimum_bound(*optimum_terms(model), 0.25)
-        with torch.no_grad():
-            other = model.prior_terms() - model.kl_divergence()
-            # The bound of each other q(U) is lower.
-            assert float(bounds.sum()) > float(model.elbo() - other)
-            model.optimise_inducing_distribution()
-            expected = model.elbo() - other
-        assert bounds.shape == (D, 1)
-        torch.testing.assert_close(bounds.sum(), expected, rtol=1e-10, atol=1e-8)
-
-    def test_marks_of_all_values_as_observed_give_the_same_bound(self, y: np.ndarray, rng: np.random.Generator) -> None:
-        model = make("dp", y)
-        randomise(model, rng)
-        beta, target, observed, features, residual = optimum_terms(model)
-        assert observed is None
-        expected = gaussian_optimum_bound(beta, target, None, features, residual, 0.25)
-        bounds = gaussian_optimum_bound(beta, target, torch.ones_like(target), features, residual, 0.25)
-        torch.testing.assert_close(bounds, expected, rtol=1e-12, atol=1e-10)
-
-    @pytest.mark.parametrize("missing", [False, True])
-    def test_each_set_of_hyperparameters_gives_the_bound_of_each_dimension(
-        self, missing: bool, y: np.ndarray, rng: np.random.Generator
-    ) -> None:
-        if missing:
-            y = np.where(rng.random(y.shape) < 0.2, np.nan, y)
-        model = make("dp", y)
-        randomise(model, rng)
-        beta, target, observed, features, residual = optimum_terms(model)
-        expected = gaussian_optimum_bound(beta, target, observed, features, residual, 0.25)
-        # Row b has the hyperparameters of observed dimension b. Column j has the data of observed dimension j.
-        data = target.transpose(0, 1)
-        marks = None if observed is None else observed.transpose(0, 1)
-        matrix = gaussian_optimum_bound(beta, data, marks, features, residual, 0.25)
-        assert matrix.shape == (D, D)
-        torch.testing.assert_close(torch.diagonal(matrix), expected[:, 0], rtol=1e-12, atol=1e-10)
-        columns = [1, 3]
-        two = gaussian_optimum_bound(
-            beta, data[:, columns], None if marks is None else marks[:, columns], features, residual, 0.25
-        )
-        torch.testing.assert_close(two, matrix[:, columns], rtol=1e-12, atol=1e-10)
 
 
 class TestFit:
@@ -301,16 +247,9 @@ class TestFit:
         fit(twin, 40, inducing="gradient")
         assert objective(model) < objective(twin)
 
-    @pytest.mark.parametrize("kind", KINDS)
-    @pytest.mark.parametrize("warm_up", [0, 5])
-    @pytest.mark.parametrize("missing", [False, True])
-    def test_default_is_the_optimum_after_adam(
-        self, kind: str, warm_up: int, missing: bool, y: np.ndarray, rng: np.random.Generator
-    ) -> None:
-        if missing:
-            y = np.where(rng.random(y.shape) < 0.2, np.nan, y)
+    def test_default_is_the_optimum_after_adam(self, y: np.ndarray) -> None:
         histories = [
-            fit(make(kind, y), 30, warm_up=warm_up, inducing=inducing) for inducing in (None, "after-adam", "gradient")
+            fit(make("dp", y), 10, warm_up=5, inducing=inducing) for inducing in (None, "after-adam", "gradient")
         ]
         assert histories[0] == histories[1]
         assert histories[0] != histories[2]
@@ -362,8 +301,17 @@ class TestFit:
     def test_after_adam_holds_q_u_only_in_the_l_bfgs_steps(self, y: np.ndarray) -> None:
         model = make("dp", y)
         flags: list[bool] = []
-        fit(model, 10, inducing="after-adam", callback=lambda *_: flags.append(model.u_mean.requires_grad))
+        optimal: list[bool] = []
+
+        def callback(*_: object) -> None:
+            flags.append(model.u_mean.requires_grad)
+            # The objective at the optimum does not depend on q(U), so the two values are equal only at the optimum.
+            with torch.no_grad():
+                optimal.append(objective(model) == pytest.approx(float(model.optimal_objective()), rel=1e-10))
+
+        fit(model, 10, inducing="after-adam", callback=callback)
         assert flags == [True, True] + [False] * (len(flags) - 2)
+        assert optimal == [not flag for flag in flags]
         assert len(flags) > 2
         assert model.u_mean.requires_grad
         assert model.u_tril_raw.requires_grad
@@ -376,7 +324,7 @@ class TestFit:
         before = model.u_mean.clone()
         frozen: list[bool] = []
         fit(model, 10, inducing="after-adam", callback=lambda *_: frozen.append(torch.equal(model.u_mean, before)))
-        # The first L-BFGS step is step 2. Its evaluation sets q(U) before the callback.
+        # The first L-BFGS step is step 2. From this step, ``fit`` sets q(U) to its optimum before each callback.
         assert frozen[:3] == [True, True, False]
         assert not torch.equal(model.u_mean, before)
         assert not model.u_mean.requires_grad

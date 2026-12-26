@@ -9,9 +9,15 @@ state of the package, the idea, and the questions to answer first.
 - [Non-stationary kernels](#non-stationary-kernels)
 - [Kernels with a learned structure](#kernels-with-a-learned-structure)
 - [A different kernel for each group](#a-different-kernel-for-each-group)
+- [One time kernel for each latent dimension](#one-time-kernel-for-each-latent-dimension)
 - [Better optima for the DP groups](#better-optima-for-the-dp-groups)
 - [Mean functions](#mean-functions)
+- [The fit of a new sequence](#the-fit-of-a-new-sequence)
+- [Missing values at random](#missing-values-at-random)
 - [Long sequences](#long-sequences)
+- [Time and memory](#time-and-memory)
+- [Predictions that are too confident](#predictions-that-are-too-confident)
+- [Real data with known groups](#real-data-with-known-groups)
 - [References](#references)
 
 ## What a new kernel needs
@@ -75,6 +81,43 @@ of the hyperparameters, and such a mean has no meaning for two different familie
 `expectation="mixture"` of `DPGPLVM`, can use a different family for each one. The SVI models do not have this
 expectation. It needs a `q(U)` for each pair of an observed dimension and a component.
 
+## One time kernel for each latent dimension
+
+All latent dimensions share the kernel of a `GPPrior`, as in Damianou et al. (2016) and in the paper (supplemental
+eq. 49). If the groups of observed dimensions change at different speeds, one length scale is not correct for all of
+them.
+
+A prototype gave each latent dimension its own RBF kernel. The test used `MRD` with the true groups and six synthetic
+data sets with four groups. The length scales of the latent dimensions of the groups were 1.5, 3, 8, and 20 rows. The
+dimension that all groups share had a length scale of 5 rows. The models predicted two gaps of 3 rows and the last 3
+rows of each of the 4 sequences. The values are the means of the data sets, and a lower value is better:
+
+| Kernel of the time prior | Objective | Error in the gaps | Error in the last rows |
+|---|---:|---:|---:|
+| One RBF kernel | 1515 | 0.46 | 0.64 |
+| One sum of two RBF kernels | 1292 | 0.39 | 0.57 |
+| One RBF kernel for each latent dimension (prototype) | 953 | 0.39 | 0.52 |
+
+- The prototype was better than one RBF kernel on each data set, for each of the three values.
+- With `DPGPLVM` on four of these data sets, the objective was also lower on each one (mean 1352, not 1755). The two
+  errors were lower on three of the four.
+- The five length scales were near to the true values on each data set. For the true values 1.5, 3, 5, 8, and 20, they
+  were 1.3 to 1.9, 3.2 to 4.0, 4.7 to 5.3, 7 to 12, and 25 to 35.
+- The model had two latent dimensions more than necessary. Their length scales became very long, so these dimensions
+  were constant.
+- With the same length scale for all latent dimensions (four data sets), the errors were equal.
+- The order of the cost does not change, because each latent dimension already has its own Cholesky factorisation.
+
+Until the package has this option, use a sum of two kernels with different initial length scales for such data.
+
+Questions to answer first:
+
+- The prior does not know the number of latent dimensions, because the user makes it before the model. Does the user
+  give it, or does the model?
+- Is one kernel for each latent dimension the new default? A model with a `GPPrior` from an earlier version then needs a
+  rule for its saved parameters.
+- Does each latent dimension also have its own prior variances of the mean function, and its own period?
+
 ## Better optima for the DP groups
 
 The objective is not convex, and a run frequently stops in a local optimum. The package has training methods that
@@ -87,14 +130,14 @@ tests. The tests and the development data sets in the list below are those of th
 
 - **The moves for the SVI model in more cases.** `refine` for an `SVIDPGPLVM` needs the Gaussian likelihood and
   fixed samples, and its test showed no gain on real data
-  ([results](training-methods.md#results-for-the-moves-of-the-svidpgplvm)). These parts stay open:
+  ([results](training-methods.md#restarts-and-moves-for-the-svidpgplvm)). These parts stay open:
   - Other likelihoods. The moves use the bound of each observed dimension with q(U) at its optimum. This bound has a
     closed form only for the Gaussian likelihood. For each other likelihood, Newton steps can give it, as in
     `inducing="after-adam"`, at a higher cost.
   - Real data. With the full time, the moves gave no gain on the 3 real data sets of the test. A test with more real
     data sets can show where the moves help.
   - The division of the time. The method uses about half of its time for the moves, and it uses them after each
-    restart. A rule that stops the moves early if the first trials of a restart keep nothing was not tested.
+    restart. No test measured a rule that stops the moves early if the first trials of a restart keep nothing.
   - Mini-batches and new samples in each step. The moves need a deterministic objective, so they need fixed samples.
 - **The number of steps of each restart.** No number of steps was the best for plain restarts. The CMU walk needs
   long restarts: there, plain restarts with 1500 steps were 110 lower than plain restarts with 600 steps, and the
@@ -111,14 +154,44 @@ tests. The tests and the development data sets in the list below are those of th
   better clusters, for example the lower bound of each observed dimension with the hyperparameters of each other
   dimension. A first try of this measure in the move `"split"`, on 3 data sets with a linear mean in the mapping, was
   not better.
+- **A measure that includes linear effects.** `refine`, `cluster_start`, and the start of q(X\*) compare the ARD weights
+  of the latent dimensions. But a latent dimension with a small ARD weight can have a large linear effect if the signal
+  variance is large. The prior variance of the slope `σ² γ_q`, or the measure of `used_latent_dims`, can be better.
+  `refine` keeps a change only if the objective is lower, so the present measure can make it slower, but not incorrect.
 - **The two ways to use the optimum of q(U).** `inducing="after-adam"` (the default) and `"optimal"` gave the same
-  objective in the mean ([results](training-methods.md#the-second-test-the-default-of-fit)), but `"optimal"` had better
+  objective in the mean ([results](training-methods.md#the-optimum-of-qu)), but `"optimal"` had better
   groups in that test. In the test before it, the order of the groups was the opposite. These parts stay open:
   - A test with the groups as the score, which was not a part of the rule of the two tests.
   - A method that starts one half of the restarts with each option. The two options stop in different local optima.
   - The predictions on test data. The two tests measured only the objective.
+- **Groups from the ARD weights.** Observed dimensions with the same most probable group can have different ARD weights
+  ([the expected GP bound](legacy-quirks.md#the-expected-gp-bound)). This was frequent on the walks of different persons
+  ([below](#real-data-with-known-groups)) with the time prior. The table gives the mean adjusted Rand index for the 16
+  data sets of that test. The clusters of the rows of `ard_weights` come from average linkage, up to a cosine distance
+  of 0.2.
+
+  | Groups | With the time prior | Without it |
+  |---|---:|---:|
+  | The most probable group (now `Estimator.groups_`) | 0.29 | 0.74 |
+  | Clusters of the rows of `ard_weights` | 0.91 | 0.88 |
+  | The most probable group, `expectation="mixture"` | 0.80 | 0.53 |
+
+  On the walkers of `experiments.hidden_groups` with the time prior, the gain of the clusters was smaller: from 0.43 to
+  0.58. On data with only one true group, the clusters also gave one group. On the walks of different persons, each
+  limit from 0.1 to 0.6 gave an index of 0.89 to 0.94 with the time prior. Without it, the index was 0.87 to 0.89. But a
+  limit of 0.5 can join two groups that share a latent dimension. This occurred for 2 of 8 data seeds of the quick start
+  in the [README](../README.md#quick-start). The limit of 0.2 was correct for all 8. Thus, the clusters are a candidate
+  for `Estimator.groups_`, but the limit needs a test on new data.
+- **Moves for observed dimensions with more than one group.** For a `DPGPLVM` with a time prior, `refine` by default has
+  only the moves `"reassign"`, `"merge"`, and `"split"`. Each of these moves gives almost all probability of each
+  observed dimension to one group. If many observed dimensions had more than one group before the move, the objective
+  can be higher after it. Then `refine` does not keep the move. On the walks of different persons with the time prior,
+  `refine` kept no move for 7 of the 16 data sets. For these 7, the same number of training steps without moves gave a
+  lower objective, but not lower errors. Two other versions of `refine` gave no lower objective in a test on 4 of the 16
+  data sets. In the first version, a move changes only the observed dimensions that it moves to a different group. In
+  the second version, the first move makes the groups from clusters of the ARD weights with a limit of 0.5.
 - **Newton steps for other likelihoods.** For counts and binary values, one run with the optimum of q(U) needs 1.4 to
-  1.7 times the CPU time of a run with gradient steps. A rule for the number of Newton steps can make this better. For
+  1.5 times the CPU time of a run with gradient steps. A rule for the number of Newton steps can make this better. For
   binary values, the optimum gave no lower objective.
 - **The objective and the true groups.** A lower objective does not always come with better groups. In the tests of
   the moves, the methods with a lower objective also had better groups in the mean. But on one data set with four
@@ -136,32 +209,138 @@ The package has constant and linear mean functions, for the time prior and for t
 [mean-functions.md](mean-functions.md) describes them. These topics are open:
 
 - **Other basis functions.** A new subclass of `MeanFunction` works with `GPPrior` and the SVI models. A polynomial mean
-  function goes away from the data quickly after the last point, so it needs a reason from the data.
+  function diverges from the data quickly after the last point, so it needs a reason from the data.
 - **The parts of a seasonal decomposition.** The prior of a latent dimension can be the sum of a trend, a season, and a
-  remainder. The posterior mean of each part has a closed form: the covariance matrix of the part times `μ̄`. The
-  package has no method that returns the parts. The parts add up in the latent space. They do not add up in the data
-  space, because the mapping is not linear.
+  remainder. The posterior mean of each part has a closed form: the covariance matrix of the part times the weights `w`
+  of [the GP prior](svi-bound.md#the-gp-prior-on-the-latent-space). The package has no method that returns the parts.
+  The sum of the parts is the latent path. This is not true in the data space, because the mapping is not linear.
 - **The DP groups with a linear mean in the mapping.** Restarts and `refine` find the true groups much more frequently
   than plain restarts, but less frequently than with a zero mean: the adjusted Rand index was 0.67 against 0.83
   ([results](mean-functions.md#restarts-and-moves-for-the-dp-groups)). About one half of the results without the true
   groups are local optima. Smaller first values of the variances, or a start with a zero mean, are possible solutions
   for them. Most of the others have a lower objective than the best known model with the true groups. For these, a
   better optimiser is possibly not sufficient. A different prior of the variances of the slopes is an idea to test. But
-  the zero mean also has such results, so this prior is not the only possible cause.
+  the zero mean also has such results, so this prior is not the only possible cause. Two changes of `refine` were not
+  better on 20 development data sets: `"rotate"` and `"reset"` that also change the variances of the slopes, and
+  `"split"` without its second step, which moves each dimension to the better part.
+
+## The fit of a new sequence
+
+For a new sequence with many missing values, the fit of q(X\*) can stop in a local optimum. A small test used the five
+data sets of `experiments.hidden_groups --data synthetic --dynamic`, the MRD model with the true groups, and the test
+sequences without one half of the columns. The reference is a fit that starts at the solution for the complete data,
+which a user does not have. On three of the data sets, the lower bound was less than 3 below the reference. On the other
+two, it was 27 and 188 below the reference. There, the error of one of the four test sequences was 1.6 and 1.7 times
+that of the reference. More than one start is an idea to test. But a start from separate fits of the rows was not
+better, and a start at the mean of five training rows was worse.
+
+## Missing values at random
+
+For test data, the collapsed bound has one block for all observed dimensions with values in the same rows. If the
+missing values are at random, each observed dimension is a different block, and a prediction is slow. For example,
+`Estimator.impute` of a `BayesianGPLVM` with 100 test rows and 20 columns needed 0.5 s for 4 missing columns, but 9.4 s
+for 20% missing values at random. One batch with a mark for each observed value can calculate all blocks at the same
+time. A prototype for the `BayesianGPLVM` and the `DPGPLVM` gave the same bound, and each step was 4 to 43 times faster.
+These points are open: mean functions, `MRD`, and one more argument for the psi statistics of a kernel.
 
 ## Long sequences
 
-A `GPPrior` costs `O(Q N³)` for each evaluation, and it does not work with mini-batches. Two methods can remove this
-limit:
+A `GPPrior` costs `O(Q N³)` for each evaluation, for `N` rows in the longest sequence. Mini-batches do not reduce this
+cost. Two methods can remove this limit:
 
 - A time prior with inducing points.
 - For a Markov kernel, for example a Matérn kernel on the time, a Kalman filter with a cost of `O(N)`.
   [The GP prior on the latent space](svi-bound.md#the-gp-prior-on-the-latent-space) describes the relation between the
   time prior and Gauss-Markov processes.
 
+## Time and memory
+
+- **Restarts at the same time.** `fit_restarts` trains one model after the other. A test trained 4 `DPGPLVM` models in 4
+  processes, on a computer with 4 cores. The final objectives were the same. The training took 34% of the time for 100
+  rows, 30 observed dimensions, and 35 inducing points. For 400 rows, 60 observed dimensions, and 50 inducing points, it
+  took 71%. `fit_restarts` and `Estimator` need an argument for the number of processes. Each process needs its own
+  memory and only one thread ([numerical notes](../README.md#numerical-notes)).
+- **One kernel for each group after the training.** By default, `DPGPLVM` has one kernel for each observed dimension.
+  After the training, each observed dimension frequently has almost all of its probability on one group. `MRD` with
+  these groups as views and with the same inducing points then has almost the same bound. This is not so if observed
+  dimensions have their probability on more than one group, as on the walks with the time prior
+  ([above](#ideas-that-stay-open)). In the larger example above with 4 groups, a training step of `MRD` took 9% of the
+  time. A prediction at an uncertain latent point took 10%. A function can make the `MRD` from a trained `DPGPLVM`, for
+  more training steps and for the predictions.
+- **The memory of a training step.** `DPGPLVM` keeps values for each observed dimension, each row, and each pair of
+  inducing points. This is approximately 1 GB for the larger example. In a test, the backward pass computed the largest
+  of these values again. This saved only 20% of the memory and took 33% to 70% more time, so it is not a solution.
+- **The best values of the DP distributions.** For given probabilities of the groups, q(V) and q(α) have updates in
+  closed form (Blei and Jordan, 2006). The package trains their `2 T` parameters with gradients. The updates can make
+  the number of steps smaller. No test measured this.
+- **Graphics devices.** The package works with a CUDA device, but no test used a real one. A measurement can show the
+  size of the data from which it is faster than a CPU. The graphics devices of Apple have no float64. With float32, the
+  results are not sufficiently accurate ([numerical notes](../README.md#numerical-notes)).
+
+## Predictions that are too confident
+
+On some real data, the predicted standard deviations are too small. Examples are the
+[walkers](../experiments/README.md#hidden-groups-of-observed-dimensions) and the
+[forecasts with a periodic kernel](../experiments/README.md#interpolation-and-forecast-of-a-walk). The predictions use one
+value for each hyperparameter and an approximate q(X\*), so they do not include all of the uncertainty. A simple first
+test is one factor for the standard deviations, from the errors on rows that are not in the training data. Student-t
+noise in an SVI model is a second idea.
+
+## Real data with known groups
+
+A test of the groups needs data with known groups, and a test of the time prior needs sequences. The repository has few
+such data. For example, the three walkers of `experiments.hidden_groups` have walks of only one person. These data sets
+are candidates. Read the licence before you add one to the repository.
+
+| Data | Groups | Sequences |
+|---|---|---|
+| Motions of different subjects of the [CMU database](http://mocap.cs.cmu.edu/) (free to use) | The persons. Subjects 18 and 19, 20 and 21, 22 and 23, and 33 and 34 are pairs of persons, recorded at the same time. Some persons have more than one subject number: 18 and 20 have the same skeleton, and also 19 and 21 | Joint angles, 120 frames per second. Some walks contain a turn or a stop |
+| [Daily and sports activities](https://archive.ics.uci.edu/dataset/256/daily+and+sports+activities) (CC BY 4.0) | Five sensor units on the body, each with nine sensors | 25 rows per second, 8 persons, 19 activities |
+| [Gait in Parkinson's disease](https://physionet.org/content/gaitpdb/) (ODC-BY 1.0) | The two feet, each with eight force sensors | 100 rows per second, approximately 2 minutes for each walk |
+
+A first, small test used joint positions from the CMU data and the
+[appliances energy data](https://archive.ics.uci.edu/dataset/374/appliances+energy+prediction). The code of the test is
+not in the repository. The models had the time prior, except in the last row of the table below:
+
+- **Separate walks of different persons, side by side.** Of the three types of data in this list, these data are the
+  best candidate. The test had 16 data sets of walks without turns and stops, each with 3 of 24 persons. The last 8 data
+  sets have new combinations of the same persons, to confirm the results of the first 8. The table gives the mean error,
+  which is the root mean squared error of the standardised data. The groups of the second MRD are clusters of the
+  columns, from their correlations in the training data (average linkage, silhouette score). The last method is a GP on
+  the time with a covariance matrix between the columns.
+
+  | Missing values | Bayesian GP-LVM | MRD, true groups | MRD, clusters | DP-GP-LVM | GP on the time |
+  |---|---:|---:|---:|---:|---:|
+  | Half of the columns, for 5 rows | 0.66 | 0.51 | 0.48 | 0.46 | 0.47 |
+  | All columns of one person, for 4 rows | 0.52 | 0.45 | 0.48 | 0.39 | 0.21 |
+  | Half of the columns, without the time prior | 0.88 | 0.62 | 0.62 | 0.69 | |
+
+  With half of the columns missing, the DP-GP-LVM was better than the Bayesian GP-LVM in 15 of the 16 data sets. This
+  was the same with and without the time prior. But it is not clear that the DP-GP-LVM is better than MRD. With the time
+  prior, it was better than MRD with the true groups in 7 of the first 8 data sets. In the last 8, it was better in only
+  5. It was better than MRD with the clusters in all of the first 8, but only in 3 of the last 8. Without the time
+  prior, it had a higher mean error than each MRD.
+
+  The error also depends on the training. On the first 8 data sets, the DP-GP-LVM had 0.44 with half of the columns
+  missing. After 1500 more steps of `fit`, which start with Adam, it had 0.49. With 1500 steps of L-BFGS only, in place
+  of these steps, it had 0.45.
+
+  With half of the columns missing, the GP on the time was as good as the DP-GP-LVM. With all columns of one person
+  missing, it was better in 14 of the 16 data sets. It also had a higher log density in all 16, because the predictions
+  of the DP-GP-LVM are [too confident](#predictions-that-are-too-confident). Thus, a test with these data needs it as a
+  reference.
+- **Pairs of persons, recorded at the same time.** In 4 recordings, MRD with the true groups was not clearly better than
+  the Bayesian GP-LVM.
+- **Appliances energy data.** The rooms are not the groups. Over the 4.5 months, the temperature of a room follows the
+  temperatures of the other rooms, not its own humidity. The types of the sensors are possible groups. But MRD with
+  these groups was not clearly better than the Bayesian GP-LVM.
+
 ## References
 
+- D. M. Blei and M. I. Jordan. Variational inference for Dirichlet process mixtures. Bayesian Analysis 1, 2006.
 - A. C. Damianou and N. D. Lawrence. [Deep Gaussian processes](https://arxiv.org/abs/1211.0358). AISTATS, 2013.
+- A. C. Damianou, M. K. Titsias, and N. D. Lawrence. Variational inference for latent variables and uncertain
+  inputs in Gaussian processes. JMLR 17, 2016.
 - D. Duvenaud. [The kernel cookbook](https://www.cs.toronto.edu/~duvenaud/cookbook/): advice on covariance functions.
   2014.
 - D. Duvenaud, J. R. Lloyd, R. Grosse, J. B. Tenenbaum, and Z. Ghahramani.

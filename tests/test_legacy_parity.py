@@ -1,30 +1,28 @@
 """Parity tests: the PyTorch code must give the same values as the legacy TensorFlow 1.15 code.
 
-The bug fixes change some outputs: the test bounds, the predictive covariances, and the DP terms with a mask. For these
-outputs, the tests use the legacy formulas in ``legacy_reference.py``. The library outputs that the fixes do not change,
-for example the training objective and the predictive mean, must still give the legacy values.
+The bug fixes change some outputs. For the DP terms with a mask, the tests use the legacy formula in
+``legacy_reference.py``. The oracles test the changed test bounds and predictive covariances.
 """
 
 from __future__ import annotations
 
-import legacy_reference
 import numpy as np
 import pytest
 import torch
 from golden import assign, dp_gp_lvm_parameters, load, make_bgplvm, make_dp, make_dp_gp_lvm, make_mrd, meta
+from helpers import t
 
 from dp_gp_lvm import DPGPLVM, ARDRBFKernel, fit
-from dp_gp_lvm._init import nearest_neighbour, pca_latent_init
-from dp_gp_lvm._numerics import JITTER, positive
+from dp_gp_lvm._init import nearest_observed_neighbour, pca_latent_init
+from dp_gp_lvm._numerics import JITTER
 from dp_gp_lvm.distributions import (
     beta_entropy,
     gamma_entropy,
     kl_standard_normal,
     log_normal_log_pdf,
+    log_normal_prior,
     multinomial_entropy,
-    mvn_log_pdf,
 )
-from dp_gp_lvm.prediction import TestLatents, frozen, optimise_test_latents
 
 pytestmark = pytest.mark.parity
 
@@ -55,10 +53,6 @@ def make_model(case: str):
     return make_dp_gp_lvm(case)
 
 
-def t(array: np.ndarray) -> torch.Tensor:
-    return torch.as_tensor(array, dtype=torch.float64)
-
-
 def test_meta_records_the_legacy_environment() -> None:
     info = meta()
     assert info["tensorflow"] == "1.15.5"
@@ -82,10 +76,7 @@ class TestKernelAndDistributions:
         noise = torch.reciprocal(t(arrays["in.beta"])).unsqueeze(-1) * torch.eye(x.shape[0], dtype=torch.float64)
         close(kernel.covariance_matrix(x), arrays["out.k_xx"])
         close(kernel.covariance_matrix(x) + noise, arrays["out.k_xx_noise"])
-        close(kernel.covariance_matrix(x, include_jitter=True), arrays["out.k_xx_jitter"])
-        close(kernel.covariance_matrix(x, include_jitter=True) + noise, arrays["out.k_xx_noise_jitter"])
         close(kernel.covariance_matrix(x, x1), arrays["out.k_x_x1"])
-        close(kernel.covariance_matrix(x, x1, include_jitter=True), arrays["out.k_x_x1_noise_jitter"])
 
     def test_covariance_diagonals(self, arrays: dict[str, np.ndarray], kernel: ARDRBFKernel) -> None:
         x = t(arrays["in.x"])
@@ -98,22 +89,21 @@ class TestKernelAndDistributions:
         close(kernel.psi_0(x_u, mean, var), arrays["out.psi_0"])
         close(kernel.psi_1(x_u, mean, var), arrays["out.psi_1"])
         close(kernel.psi_2(x_u, mean, var), arrays["out.psi_2"])
-        hyperprior = kernel.prior_log_likelihood + log_normal_log_pdf(t(arrays["in.beta"])).sum()
-        close(hyperprior, arrays["out.hyperprior"])
+        hyperparameters = [*kernel.hyperparameters.values(), t(arrays["in.beta"])]
+        close(log_normal_prior(hyperparameters), arrays["out.hyperprior"])
 
     def test_distributions(self, arrays: dict[str, np.ndarray]) -> None:
         close(beta_entropy(t(arrays["in.beta_a"]), t(arrays["in.beta_b"])), arrays["out.beta_entropy"])
         close(gamma_entropy(t(arrays["in.gamma_shape"]), t(arrays["in.gamma_rate"])), arrays["out.gamma_entropy"])
         close(multinomial_entropy(t(arrays["in.probs"])), arrays["out.multinomial_entropy"])
         close(log_normal_log_pdf(t(arrays["in.log_normal_x"])), arrays["out.log_normal_log_pdf"])
-        mvn = mvn_log_pdf(t(arrays["in.mvn_x"]), t(arrays["in.mvn_mean"]), t(arrays["in.mvn_covariance"]))
-        close(mvn, arrays["out.mvn_log_pdf"])
         kl = kl_standard_normal(t(arrays["in.x_mean"]), t(arrays["in.x_var"]))
         close(kl, arrays["out.kl_standard_prior"])
 
     def test_nearest_neighbour(self, arrays: dict[str, np.ndarray]) -> None:
-        indices = nearest_neighbour(arrays["in.nn_train"], arrays["in.nn_test"])
-        np.testing.assert_array_equal(indices, arrays["out.nearest_neighbour"])
+        train, test = arrays["in.nn_train"], arrays["in.nn_test"]
+        indices = nearest_observed_neighbour(train, test, np.ones((train.shape[1], 1)))
+        np.testing.assert_array_equal(indices[:, 0], arrays["out.nearest_neighbour"])
 
     def test_pca_spans_the_legacy_subspace(self, arrays: dict[str, np.ndarray]) -> None:
         legacy = arrays["out.pca"]
@@ -202,102 +192,19 @@ def test_training_trajectory_with_torch_adam(case: str) -> None:
     close(model.objective(), expected[-1], rtol=TORCH_ADAM_RTOL)
 
 
-def _test_inputs(case: str, prefix: str) -> tuple[object, torch.Tensor, torch.Tensor]:
-    arrays = load(case)
-    mean = t(arrays[f"{prefix}.var.x_test_mean"])
-    variance = positive(t(arrays[f"{prefix}.var.x_test_covar_raw"]))
-    if case == "mrd":
-        split = int(arrays["in.view_dims"][0])
-        y = arrays["in.y_test"]
-        y_test = [y[:, :split], y[:, split:]] if prefix == "predict_new" else [y[:, :split]]
-    else:
-        y_test = arrays["in.y_test"] if prefix == "predict_new" else arrays["in.y_test_observed"]
-    return y_test, mean, variance
-
-
-def _bound_function(prefix: str):
-    return legacy_reference.new_data_bound if prefix == "predict_new" else legacy_reference.missing_data_bound
-
-
-def _check_bound(case: str, prefix: str, stage: str, model, y_test, mean, variance, rtol: float) -> None:
-    arrays = load(case)
-    key = f"{prefix}.{stage}."
-    if prefix == "predict_new":
-        bound = legacy_reference.new_data_bound(model, y_test, mean, variance)
-        close(bound.lower_bound, arrays[key + "lower_bound"], rtol=rtol)
-        if case != "mrd":
-            close(bound.test_log_likelihood, arrays[key + "test_log_likelihood"], rtol=rtol)
-        return
-    bound = legacy_reference.missing_data_bound(model, y_test, mean, variance)
-    close(bound.lower_bound, arrays[key + "lower_bound"], rtol=rtol)
-    if case == "mrd":
-        close(bound.means[0], arrays[key + "predicted_mean_0"], rtol=rtol)
-        close(bound.covariances[0], arrays[key + "predicted_covar_0"], rtol=rtol)
-    else:
-        close(bound.mean, arrays[key + "predicted_mean"], rtol=rtol)
-        close(bound.covariance, arrays[key + "predicted_covar"], rtol=rtol)
-
-
-@pytest.mark.parametrize("prefix", ["predict_new", "predict_missing"])
-@pytest.mark.parametrize("case", PREDICTION_CASES)
-def test_prediction_at_initial_values(case: str, prefix: str) -> None:
-    model, _ = make_model(case)
-    y_test, mean, variance = _test_inputs(case, prefix)
-    with torch.no_grad():
-        _check_bound(case, prefix, "init", model, y_test, mean, variance, RTOL)
-
-
-@pytest.mark.parametrize("prefix", ["predict_new", "predict_missing"])
-@pytest.mark.parametrize("case", PREDICTION_CASES)
-def test_prediction_gradients(case: str, prefix: str) -> None:
-    arrays = load(case)
-    model, _ = make_model(case)
-    y_test, mean, _ = _test_inputs(case, prefix)
-    latents = TestLatents(mean)
-    with torch.no_grad():
-        latents.variance_raw.copy_(t(arrays[f"{prefix}.var.x_test_covar_raw"]))
-    bound_fn = _bound_function(prefix)
-    with frozen(model):
-        (-bound_fn(model, y_test, latents.mean, latents.variance).lower_bound).backward()
-    close(latents.mean.grad, arrays[f"{prefix}.grad.x_test_mean"], rtol=1e-8, atol=1e-9)
-    close(latents.variance_raw.grad, arrays[f"{prefix}.grad.x_test_covar_raw"], rtol=1e-8, atol=1e-9)
-
-
-@pytest.mark.parametrize("prefix", ["predict_new", "predict_missing"])
-@pytest.mark.parametrize("case", PREDICTION_CASES)
-def test_prediction_trajectory(case: str, prefix: str) -> None:
-    arrays = load(case)
-    model, _ = make_model(case)
-    y_test, mean, _ = _test_inputs(case, prefix)
-    latents = TestLatents(mean)
-    with torch.no_grad():
-        latents.variance_raw.copy_(t(arrays[f"{prefix}.var.x_test_covar_raw"]))
-    bound_fn = _bound_function(prefix)
-    expected = arrays[f"{prefix}.adam.lower_bounds"]
-    with frozen(model):
-        history = optimise_test_latents(
-            lambda m, v: bound_fn(model, y_test, m, v).lower_bound,
-            latents,
-            iterations=len(expected) - 1,
-            learning_rate=meta()["learning_rate"],
-            optimiser="legacy",
-        )
-    close(np.array(history), expected[:-1], rtol=LEGACY_ADAM_RTOL)
-    with torch.no_grad():
-        _check_bound(case, prefix, "adam.final", model, y_test, latents.mean, latents.variance, 1e-8)
-
-
 @pytest.mark.parametrize("stage", ["init", "adam.final"])
 @pytest.mark.parametrize("case", PREDICTION_CASES)
 def test_library_predictive_mean_matches_the_legacy_code(case: str, stage: str) -> None:
     """The fixes do not change the predictive mean at a given q(X*). In the MRD case, only the last view is missing."""
     arrays = load(case)
     model, _ = make_model(case)
-    y_test, _, _ = _test_inputs(case, "predict_missing")
+    y_observed = arrays["in.y_test_observed"]
+    if case == "mrd":
+        y_observed = [arrays["in.y_test"][:, : int(arrays["in.view_dims"][0])]]
     mean = t(arrays[f"predict_missing.{stage}.x_test_mean"])
     variance = torch.diagonal(t(arrays[f"predict_missing.{stage}.x_test_covar"]), dim1=-2, dim2=-1)
     with torch.no_grad():
-        bound = model.missing_data_bound(y_test, mean, variance)
+        bound = model.missing_data_bound(y_observed, mean, variance)
     key = f"predict_missing.{stage}.predicted_mean"
     if case == "mrd":
         close(bound.means[0], arrays[key + "_0"], rtol=1e-8)

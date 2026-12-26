@@ -9,8 +9,7 @@ from typing import Self, override
 
 import torch
 
-from dp_gp_lvm._numerics import JITTER
-from dp_gp_lvm.kernels._base import ElementaryKernel, Kernel, _add_jitter
+from dp_gp_lvm.kernels._base import ElementaryKernel, Kernel
 
 
 class CombinationKernel(Kernel):
@@ -71,16 +70,12 @@ class CombinationKernel(Kernel):
         """Combine the values of the kernels, which are stacked along the first dimension."""
 
     @override
-    def covariance_matrix(
-        self, input_0: torch.Tensor, input_1: torch.Tensor | None = None, *, include_jitter: bool = False
-    ) -> torch.Tensor:
-        k = self.combine(torch.stack([kernel.covariance_matrix(input_0, input_1) for kernel in self.kernels]))
-        return _add_jitter(k) if input_1 is None and include_jitter else k
+    def covariance_matrix(self, input_0: torch.Tensor, input_1: torch.Tensor | None = None) -> torch.Tensor:
+        return self.combine(torch.stack([kernel.covariance_matrix(input_0, input_1) for kernel in self.kernels]))
 
     @override
-    def covariance_diag(self, input_0: torch.Tensor, *, include_jitter: bool = False) -> torch.Tensor:
-        k = self.combine(torch.stack([kernel.covariance_diag(input_0) for kernel in self.kernels]))
-        return k + JITTER if include_jitter else k
+    def covariance_diag(self, input_0: torch.Tensor) -> torch.Tensor:
+        return self.combine(torch.stack([kernel.covariance_diag(input_0) for kernel in self.kernels]))
 
 
 class SumKernel(CombinationKernel):

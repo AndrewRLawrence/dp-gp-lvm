@@ -18,7 +18,8 @@ DATA_DIR = Path(os.environ.get("DP_GP_LVM_DATA", REPO_ROOT / "data"))
 #: The labels of the seven HAM10000 diagnostic categories in the skin cancer MNIST data.
 SKIN_CANCER_LABELS = tuple(range(7))
 
-_SKIN_CANCER_PREFIX = {2: "two", 3: "two", 6: "six", 7: "seven"}  # The legacy files use "two" for three labels.
+#: The number of rows in the legacy experiments with six and seven conditions. All other sizes have 100 rows.
+_LEGACY_ROWS = {6: 70, 7: 65}
 
 
 def _read_csv(path: Path) -> list[list[str]]:
@@ -106,34 +107,28 @@ def skin_cancer_images() -> tuple[np.ndarray, np.ndarray]:
     return pixels, labels
 
 
-def skin_cancer_conditions(labels: tuple[int, ...], num_samples: int = 100) -> np.ndarray:
+def skin_cancer_conditions(labels: tuple[int, ...], num_samples: int | None = None) -> np.ndarray:
     """Return one image of each condition in each row: the data for the multi-view skin cancer experiment.
-
-    The function uses the legacy cache file if it exists. It builds the same data with the legacy random stream if
-    the file does not exist.
 
     Parameters
     ----------
     labels : tuple of int
         The condition labels, in increasing order.
-    num_samples : int, default 100
-        The maximum number of rows.
+    num_samples : int, optional
+        The maximum number of rows. The default is the number of the legacy experiment: 70 for six labels, 65 for seven
+        labels, and 100 for all other sizes. The data are then equal to the data of the legacy experiment.
 
     Returns
     -------
     numpy.ndarray
         The images, with the shape ``(N, 64 * len(labels))``.
     """
-    suffix = "_".join(str(label) for label in labels)
-    prefix = _SKIN_CANCER_PREFIX.get(len(labels), str(len(labels)))
-    cache = DATA_DIR / "skin_cancer_mnist" / f"{prefix}_conditions_data_{suffix}.npy"
-    if cache.exists():
-        return np.load(cache)
     images, image_labels = skin_cancer_images()
     groups = [images[image_labels == label] for label in labels]
-    num_samples = min(num_samples, *(g.shape[0] for g in groups))
+    limit = _LEGACY_ROWS.get(len(labels), 100) if num_samples is None else num_samples
+    rows = min(limit, *(g.shape[0] for g in groups))
     rng = np.random.RandomState(1)  # The legacy random stream.
-    return np.hstack([g[rng.permutation(g.shape[0])[:num_samples]] for g in groups])
+    return np.hstack([g[rng.permutation(g.shape[0])[:rows]] for g in groups])
 
 
 def skin_cancer_label_sets(size: int) -> list[tuple[int, ...]]:

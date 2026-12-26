@@ -19,7 +19,7 @@ import numpy as np
 import torch
 from torch.nn import functional
 
-from dp_gp_lvm._numerics import column_scale, gauss_hermite
+from dp_gp_lvm._numerics import LOG_2PI, column_scale, gauss_hermite
 
 __all__ = [
     "UNIT_INTERVAL_MARGIN",
@@ -36,13 +36,18 @@ __all__ = [
 #: The default number of points of the Gauss-Hermite quadrature.
 GAUSS_HERMITE_POINTS = 20
 
+#: The number of points of the trapezoid rule for the predictive density of the Student-t likelihood.
+TRAPEZOID_POINTS = 64
+
+#: The number of Newton steps to the mode for the predictive density of the Poisson likelihood.
+MODE_STEPS = 30
+
 #: The smallest variance of a function value in the quadrature. The square root of zero has an infinite gradient.
 MIN_VARIANCE = 1.0e-12
 
 #: The distance from 0 and from 1 that keeps a probability or a proportion in the open interval.
 UNIT_INTERVAL_MARGIN = 1.0e-6
 
-_LOG_2PI = math.log(2.0 * math.pi)
 
 type Hyperparameters = Mapping[str, torch.Tensor]
 
@@ -79,6 +84,9 @@ class Likelihood(ABC):
     #: If true, the values for the PCA start are scaled to zero mean and unit variance for each observed dimension.
     standardise_start: bool = True
 
+    #: The smallest and the largest value that the data can have. An ``Estimator`` scales only data without a limit.
+    data_range: tuple[float, float] = (-math.inf, math.inf)
+
     def __init__(self, num_quadrature_points: int = GAUSS_HERMITE_POINTS) -> None:
         if num_quadrature_points <= 0:
             msg = f"The number of quadrature points must be positive. The value is {num_quadrature_points}."
@@ -114,9 +122,15 @@ class Likelihood(ABC):
 
         The function maps the data ``(N, D)`` to the real line and replaces each missing value with the mean of its
         observed dimension. If :attr:`standardise_start` is true, it scales each dimension to zero mean and unit
-        variance. Each observed dimension must have an observed value.
+        variance. Each observed dimension must have an observed value. The function raises a ``ValueError`` if a value
+        is not in the :attr:`data_range`.
         """
-        values = self.to_real_line(np.asarray(y, dtype=np.float64))
+        y = np.asarray(y, dtype=np.float64)
+        low, high = self.data_range
+        if np.nanmin(y) < low or np.nanmax(y) > high:
+            msg = f"The data of a {type(self).__name__} must have values from {low:g} to {high:g}."
+            raise ValueError(msg)
+        values = self.to_real_line(y)
         values = np.where(np.isnan(values), np.nanmean(values, axis=0), values)
         if not self.standardise_start:
             return values
@@ -205,7 +219,7 @@ class GaussianLikelihood(Likelihood):
     @override
     def log_prob(self, y: torch.Tensor, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
         beta = hyperparameters["noise_precision"]
-        return 0.5 * (torch.log(beta) - _LOG_2PI - beta * (y - f) ** 2)
+        return 0.5 * (torch.log(beta) - LOG_2PI - beta * (y - f) ** 2)
 
     @override
     def conditional_mean(self, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
@@ -221,7 +235,7 @@ class GaussianLikelihood(Likelihood):
     ) -> torch.Tensor:
         """Return ``log N(y | f_mean, β⁻¹) - β f_variance / 2`` (closed form)."""
         beta = hyperparameters["noise_precision"]
-        return 0.5 * (torch.log(beta) - _LOG_2PI - beta * ((y - f_mean) ** 2 + f_variance))
+        return 0.5 * (torch.log(beta) - LOG_2PI - beta * ((y - f_mean) ** 2 + f_variance))
 
     @override
     def predictive_moments(
@@ -237,7 +251,7 @@ class GaussianLikelihood(Likelihood):
     ) -> torch.Tensor:
         """Return ``log N(y | f_mean, f_variance + β⁻¹)`` (closed form)."""
         variance = f_variance + torch.reciprocal(hyperparameters["noise_precision"])
-        return -0.5 * (torch.log(variance) + _LOG_2PI + (y - f_mean) ** 2 / variance)
+        return -0.5 * (torch.log(variance) + LOG_2PI + (y - f_mean) ** 2 / variance)
 
 
 class StudentTLikelihood(Likelihood):
@@ -282,6 +296,34 @@ class StudentTLikelihood(Likelihood):
     def conditional_variance(self, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
         nu = self.degrees_of_freedom
         return hyperparameters["scale"] ** 2 * (nu / (nu - 2.0)) + torch.zeros_like(f)
+
+    @override
+    def _predictive_log_prob(
+        self, y: torch.Tensor, f_mean: torch.Tensor, f_variance: torch.Tensor, hyperparameters: Hyperparameters
+    ) -> torch.Tensor:
+        """Return the log density of the sum of a normal and a Student-t variable.
+
+        The Student-t distribution is a mixture of normal distributions with the variances ``s² / g``, where ``g`` has
+        a gamma distribution with the shape and the rate ``ν / 2``. The trapezoid rule for ``log g`` is accurate for
+        each ``s``. A quadrature of q(f) is not accurate if the noise is much narrower than q(f).
+        """
+        shape, scale_squared = 0.5 * self.degrees_of_freedom, hyperparameters["scale"] ** 2
+        squares = (y - f_mean) ** 2
+        # Outside of these limits, the density of log g is less than exp(-20) times its maximum. There are two lower
+        # limits. The second one is for many degrees of freedom: from g = 1 to a smaller g, the normal density increases
+        # by a factor of not more than exp(squares / (2 (f_variance + s²))).
+        ratio = 20.0 / shape
+        high = min(math.sqrt(2.0 * ratio), math.log(2.0 + 2.0 * ratio))
+        low = torch.log(scale_squared / (squares + scale_squared)) - ratio - min(math.sqrt(2.0 * ratio), 1.0)
+        ratio = ratio + 0.5 * squares / (f_variance + scale_squared) / shape
+        low = torch.maximum(low, -ratio - torch.sqrt(2.0 * ratio).clamp_max(1.0))
+        step = (high - low) / (TRAPEZOID_POINTS - 1)
+        index = torch.arange(TRAPEZOID_POINTS, dtype=low.dtype, device=low.device)
+        log_g = low.unsqueeze(-1) + step.unsqueeze(-1) * index
+        log_gamma = shape * (math.log(shape) + log_g - torch.exp(log_g)) - math.lgamma(shape)
+        variance = f_variance.unsqueeze(-1) + scale_squared.unsqueeze(-1) * torch.exp(-log_g)
+        log_normal = -0.5 * (LOG_2PI + torch.log(variance) + squares.unsqueeze(-1) / variance)
+        return torch.logsumexp(log_gamma + log_normal, dim=-1) + torch.log(step)
 
 
 class LaplaceLikelihood(Likelihood):
@@ -350,6 +392,8 @@ class BernoulliLikelihood(Likelihood):
     The observed values are 0 or 1. The likelihood has no hyperparameters.
     """
 
+    data_range = (0.0, 1.0)
+
     @override
     def log_prob(self, y: torch.Tensor, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
         del hyperparameters
@@ -387,6 +431,8 @@ class PoissonLikelihood(Likelihood):
     The observed values are integers that are not negative. The likelihood has no hyperparameters. The expected log
     probability has a closed form.
     """
+
+    data_range = (0.0, math.inf)
 
     @override
     def log_prob(self, y: torch.Tensor, f: torch.Tensor, hyperparameters: Hyperparameters) -> torch.Tensor:
@@ -430,6 +476,32 @@ class PoissonLikelihood(Likelihood):
         mean = torch.exp(f_mean + 0.5 * f_variance)
         return mean, mean + torch.expm1(f_variance) * mean**2
 
+    @override
+    def _predictive_log_prob(
+        self, y: torch.Tensor, f_mean: torch.Tensor, f_variance: torch.Tensor, hyperparameters: Hyperparameters
+    ) -> torch.Tensor:
+        """Return the log predictive density from a quadrature around the mode of ``p(y | f) q(f)``.
+
+        A quadrature of q(f) is not accurate for large counts: ``p(y | f)`` is then much narrower than q(f). Newton's
+        method finds the mode. It starts at the smaller of two upper limits of the mode. From the right of the mode, the
+        steps cannot go too far.
+        """
+        prior_precision = torch.reciprocal(f_variance.clamp_min(MIN_VARIANCE))
+        limit = torch.log1p(y + prior_precision * f_mean.clamp_min(0.0))
+        mode = torch.minimum(torch.maximum(f_mean, torch.log(y.clamp_min(torch.finfo(y.dtype).tiny))), limit)
+        for _ in range(MODE_STEPS):
+            rate = torch.exp(mode)
+            mode = mode + (y - rate - prior_precision * (mode - f_mean)) / (rate + prior_precision)
+        precision = torch.exp(mode) + prior_precision
+        f, weights = self._points(mode, torch.reciprocal(precision))
+        # The ratio of q(f) to the normal distribution of the quadrature.
+        log_ratio = 0.5 * (torch.log(prior_precision / precision).unsqueeze(-1)) + 0.5 * (
+            precision.unsqueeze(-1) * (f - mode.unsqueeze(-1)) ** 2
+            - prior_precision.unsqueeze(-1) * (f - f_mean.unsqueeze(-1)) ** 2
+        )
+        log_density = self.log_prob(y.unsqueeze(-1), f, hyperparameters)
+        return torch.logsumexp(log_density + log_ratio + torch.log(weights), dim=-1)
+
 
 class BetaLikelihood(Likelihood):
     r"""Data in the unit interval with a logit link: :math:`y \sim \mathrm{Beta}(\mu s, (1 - \mu) s)`.
@@ -443,9 +515,14 @@ class BetaLikelihood(Likelihood):
     If the data has such values, move all values into the open interval first, for example with
     ``(y * (n - 1) + 0.5) / n`` for ``n`` rows (Smithson and Verkuilen, 2006). A model gives a warning if the
     training data has a value of exactly 0 or 1.
+
+    The predictive density uses a quadrature of q(f). It is not accurate if the beta distribution is much narrower than
+    q(f): with a concentration of 1000 and a standard deviation of 1 of q(f), the error is several nats. Then use more
+    quadrature points.
     """
 
     fill_value = 0.5
+    data_range = (0.0, 1.0)
 
     @override
     def hyperparameter_shapes(self) -> dict[str, tuple[int, ...]]:
@@ -616,6 +693,9 @@ class MixedLikelihood(Likelihood):
     def start_values(self, y: np.ndarray) -> np.ndarray:
         """Return the start values of each group from its likelihood."""
         y = np.asarray(y, dtype=np.float64)
+        if y.shape[1] != self.num_dims:
+            msg = f"The groups have {self.num_dims} observed dimensions, but the data has {y.shape[1]}."
+            raise ValueError(msg)
         values = np.empty_like(y)
         for likelihood, group in zip(self.likelihoods, self.columns, strict=True):
             values[:, list(group)] = likelihood.start_values(y[:, list(group)])

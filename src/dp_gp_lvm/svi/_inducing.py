@@ -28,15 +28,13 @@ shorter for that dimension.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping
 
 import torch
 
-from dp_gp_lvm._numerics import solve_lower, transpose
+from dp_gp_lvm._numerics import LOG_2PI, add_identity, solve_lower, transpose
 from dp_gp_lvm.likelihoods import GaussianLikelihood, Likelihood
-
-_LOG_2PI = math.log(2.0 * math.pi)
+from dp_gp_lvm.svi._bound import function_moments, whitened_kl
 
 #: The maximum number of Newton steps for a likelihood that is not Gaussian.
 MAX_NEWTON_STEPS = 20
@@ -57,48 +55,26 @@ STEP_DIVISOR = 4.0
 #: bound, so that a step at the optimum is not made shorter without a reason.
 ROUNDING = 1e-10
 
+#: If the Newton steps from the present q(U) fail, they start again at a mean of zero with covariance factors of this
+#: number times the identity matrix. The small variances prevent an overflow of the terms of the bound.
+RESTART_SCALE = 0.01
+
 
 def _from_natural(precision: torch.Tensor, linear: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Return the means and the Cholesky factors of Gaussians with the given precisions and linear terms.
+    """Return the means ``(D, M)`` and the lower Cholesky factors ``(D, M, M)`` of the covariances of Gaussians.
 
-    Parameters
-    ----------
-    precision : torch.Tensor
-        The precision matrices, with the shape ``(D, M, M)``.
-    linear : torch.Tensor
-        The product of each precision matrix and its mean, with the shape ``(D, M, 1)``.
-
-    Returns
-    -------
-    tuple of torch.Tensor
-        The means, with the shape ``(D, M)``, and the lower Cholesky factors of the covariances, with the shape
-        ``(D, M, M)``.
+    ``precision`` has the precision matrices ``(D, M, M)``, and ``linear`` has their products with the means ``(D, M,
+    1)``.
     """
     factor = torch.linalg.cholesky(precision)
-    covariance = torch.cholesky_inverse(factor)
     mean = torch.cholesky_solve(linear, factor).squeeze(-1)
-    return mean, torch.linalg.cholesky(0.5 * (covariance + transpose(covariance)))
+    return mean, torch.linalg.cholesky(torch.cholesky_inverse(factor))
 
 
 class _Bound:
     """The lower bound of each observed dimension as a function of q(U), for given features.
 
-    Parameters
-    ----------
-    likelihood : Likelihood
-        The likelihood of the observed values.
-    hyperparameters : mapping of str to torch.Tensor
-        The hyperparameters of the likelihood, each with the shape ``(D, K)`` or ``(1, K)``.
-    y : torch.Tensor
-        The observed value at each sample point, with the shape ``(D, P)``. ``NaN`` marks a missing value.
-    features : torch.Tensor
-        The vectors ``a`` of the sample points, with the shape ``(D, M, P)`` or ``(1, M, P)``.
-    residual : torch.Tensor
-        The variances ``c`` of the sample points, with the shape ``(D, P)`` or ``(1, P)``.
-    offset : torch.Tensor or None
-        The bias of each observed dimension, with the shape ``(D, 1)``.
-    weight : float
-        The weight of each sample point in the bound: the reciprocal of the number of samples.
+    The arguments are those of :func:`optimal_inducing_distribution`.
     """
 
     def __init__(
@@ -119,29 +95,13 @@ class _Bound:
         self.offset = None if offset is None else offset.detach()
         self.weight = weight
 
-    def moments(self, mean: torch.Tensor, tril: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return the means and the variances of the function values, each with the shape ``(D, P)``."""
-        f_mean = (mean.unsqueeze(1) @ self.features).squeeze(1)
-        f_variance = self.residual + ((transpose(tril) @ self.features) ** 2).sum(dim=1)
-        return f_mean, f_variance
-
     def data_terms(
         self, f_mean: torch.Tensor, f_variance: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Return the expected log-likelihood of each observed dimension, and its gradients.
+        """Return the expected log-likelihood ``(D,)`` of each observed dimension, and its gradients.
 
-        Parameters
-        ----------
-        f_mean : torch.Tensor
-            The means of the function values without the bias, with the shape ``(D, P)``.
-        f_variance : torch.Tensor
-            The variances of the function values, with the shape ``(D, P)``.
-
-        Returns
-        -------
-        tuple of torch.Tensor
-            The weighted sum over the sample points, with the shape ``(D,)``, and its gradients with respect to the
-            means and the variances, each with the shape ``(D, P)``.
+        ``f_mean`` and ``f_variance`` are the moments of the function values without the bias, each ``(D, P)``. The
+        gradients with respect to them have the same shape.
         """
         with torch.enable_grad():
             f_mean = f_mean.detach().requires_grad_(True)
@@ -152,19 +112,20 @@ class _Bound:
             gradient_mean, gradient_variance = torch.autograd.grad(expected.sum(), (f_mean, f_variance))
         return expected.detach(), gradient_mean, gradient_variance
 
-    @staticmethod
-    def kl(mean: torch.Tensor, tril: torch.Tensor) -> torch.Tensor:
-        """Return ``KL(N(m_d, S_d) || N(0, I))`` of each observed dimension, with the shape ``(D,)``."""
-        log_det = 2.0 * torch.log(torch.diagonal(tril, dim1=-2, dim2=-1)).sum(dim=-1)
-        return 0.5 * ((tril**2).sum(dim=(-2, -1)) + (mean**2).sum(dim=-1) - mean.shape[-1] - log_det)
-
     def natural(
         self, f_mean: torch.Tensor, gradient_mean: torch.Tensor, gradient_variance: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return the precision and the linear term of the Newton step, with the shapes ``(D, M, M)``, ``(D, M, 1)``."""
-        curvature = (-2.0 * gradient_variance).clamp_min(0.0)
-        identity = torch.eye(self.features.shape[1], dtype=f_mean.dtype, device=f_mean.device)
-        precision = identity + (self.features * curvature.unsqueeze(1)) @ transpose(self.features)
+        """Return the precision and the linear term of the Newton step, with the shapes ``(D, M, M)``, ``(D, M, 1)``.
+
+        A likelihood that is not log-concave can have negative curvatures. At the optimum, the precision is positive
+        definite with them. If the precision of a step is not, the curvatures become zero for that observed dimension.
+        """
+        curvature = -2.0 * gradient_variance
+        precision = add_identity((self.features * curvature.unsqueeze(1)) @ transpose(self.features))
+        if bool((curvature < 0.0).any()):
+            indefinite = torch.linalg.cholesky_ex(precision).info > 0
+            curvature = torch.where(indefinite.unsqueeze(-1), curvature.clamp_min(0.0), curvature)
+            precision = add_identity((self.features * curvature.unsqueeze(1)) @ transpose(self.features))
         linear = self.features @ (gradient_mean + curvature * f_mean).unsqueeze(-1)
         return precision, linear
 
@@ -197,8 +158,8 @@ def optimal_inducing_distribution(
     offset : torch.Tensor or None
         The bias of each observed dimension, with the shape ``(D, 1)``.
     u_mean : torch.Tensor
-        The present means ``m_d``, with the shape ``(D, M)``. The Newton steps start here. A Gaussian likelihood
-        does not use them.
+        The present means ``m_d``, with the shape ``(D, M)``. The Newton steps start here. If they fail, they start
+        again at zero with small variances. A Gaussian likelihood does not use the present q(U).
     u_tril : torch.Tensor
         The present Cholesky factors of the covariances ``S_d``, with the shape ``(D, M, M)``.
     weight : float
@@ -213,46 +174,55 @@ def optimal_inducing_distribution(
     """
     bound = _Bound(likelihood, hyperparameters, y, features, residual, offset, weight)
     with torch.no_grad():
-        mean, tril = u_mean.detach(), u_tril.detach()
         if isinstance(likelihood, GaussianLikelihood):
             # The Newton step does not depend on the point of the expansion. A zero mean and no covariance are the
             # values with the least work.
             f_mean = torch.zeros_like(y)
             _, gradient_mean, gradient_variance = bound.data_terms(f_mean, bound.residual.expand_as(y))
             return _from_natural(*bound.natural(f_mean, gradient_mean, gradient_variance))
-        f_mean, f_variance = bound.moments(mean, tril)
-        expected, gradient_mean, gradient_variance = bound.data_terms(f_mean, f_variance)
-        value = expected - bound.kl(mean, tril)
-        for _ in range(MAX_NEWTON_STEPS):
-            precision, linear = bound.natural(f_mean, gradient_mean, gradient_variance)
-            old_precision = torch.cholesky_inverse(tril)
-            old_linear = old_precision @ mean.unsqueeze(-1)
-            step = torch.ones_like(value).reshape(-1, 1, 1)
-            accepted = torch.zeros_like(value, dtype=torch.bool)
-            new_mean, new_tril, new_value = mean, tril, value
-            for _ in range(1 + MAX_SHORTER_STEPS):
-                trial_mean, trial_tril = _from_natural(
-                    (1.0 - step) * old_precision + step * precision, (1.0 - step) * old_linear + step * linear
-                )
-                f_mean, f_variance = bound.moments(trial_mean, trial_tril)
-                expected, gradient_mean, gradient_variance = bound.data_terms(f_mean, f_variance)
-                trial_value = expected - bound.kl(trial_mean, trial_tril)
-                better = (trial_value >= value - ROUNDING * value.abs().clamp_min(1.0)) & ~accepted
-                new_mean = torch.where(better.unsqueeze(-1), trial_mean, new_mean)
-                new_tril = torch.where(better.reshape(-1, 1, 1), trial_tril, new_tril)
-                new_value = torch.where(better, trial_value, new_value)
-                accepted = accepted | better
-                if bool(accepted.all()):
-                    break
-                step = torch.where(accepted.reshape(-1, 1, 1), step, step / STEP_DIVISOR)
-            increase = float((new_value - value).sum())
-            if not bool(better.all()):
-                # The last trial is not the accepted point of each observed dimension.
-                f_mean, f_variance = bound.moments(new_mean, new_tril)
-                _, gradient_mean, gradient_variance = bound.data_terms(f_mean, f_variance)
-            mean, tril, value = new_mean, new_tril, new_value
-            if increase <= NEWTON_RELATIVE_CHANGE * max(abs(float(value.sum())), 1.0):
+        try:
+            return _newton_steps(bound, u_mean.detach(), u_tril.detach())
+        except torch.linalg.LinAlgError:
+            # The present q(U) can come from a trial point that a line search rejected, and its function values can be
+            # so large that the terms of the bound overflow.
+            return _newton_steps(bound, torch.zeros_like(u_mean), add_identity(torch.zeros_like(u_tril), RESTART_SCALE))
+
+
+def _newton_steps(bound: _Bound, mean: torch.Tensor, tril: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return the means and the Cholesky factors of q(U) after Newton steps from the given values."""
+    f_mean, f_variance = function_moments(bound.features, bound.residual, mean, tril)
+    expected, gradient_mean, gradient_variance = bound.data_terms(f_mean, f_variance)
+    value = expected - whitened_kl(mean, tril)
+    for _ in range(MAX_NEWTON_STEPS):
+        precision, linear = bound.natural(f_mean, gradient_mean, gradient_variance)
+        old_precision = torch.cholesky_inverse(tril)
+        old_linear = old_precision @ mean.unsqueeze(-1)
+        step = torch.ones_like(value).reshape(-1, 1, 1)
+        accepted = torch.zeros_like(value, dtype=torch.bool)
+        new_mean, new_tril, new_value = mean, tril, value
+        for _ in range(1 + MAX_SHORTER_STEPS):
+            trial_mean, trial_tril = _from_natural(
+                (1.0 - step) * old_precision + step * precision, (1.0 - step) * old_linear + step * linear
+            )
+            f_mean, f_variance = function_moments(bound.features, bound.residual, trial_mean, trial_tril)
+            expected, gradient_mean, gradient_variance = bound.data_terms(f_mean, f_variance)
+            trial_value = expected - whitened_kl(trial_mean, trial_tril)
+            better = trial_value >= value - ROUNDING * value.abs().clamp_min(1.0)
+            new_mean = torch.where(better.unsqueeze(-1), trial_mean, new_mean)
+            new_tril = torch.where(better.reshape(-1, 1, 1), trial_tril, new_tril)
+            new_value = torch.where(better, trial_value, new_value)
+            accepted = accepted | better
+            if bool(accepted.all()):
                 break
+            step = torch.where(accepted.reshape(-1, 1, 1), step, step / STEP_DIVISOR)
+        increase = float((new_value - value).sum())
+        if not bool(accepted.all()):
+            # The last trial is not the accepted point of each observed dimension.
+            f_mean, f_variance = function_moments(bound.features, bound.residual, new_mean, new_tril)
+            _, gradient_mean, gradient_variance = bound.data_terms(f_mean, f_variance)
+        mean, tril, value = new_mean, new_tril, new_value
+        if increase <= NEWTON_RELATIVE_CHANGE * max(abs(float(value.sum())), 1.0):
+            break
     return mean, tril
 
 
@@ -301,24 +271,24 @@ def gaussian_optimum_bound(
         The bound of each observed dimension with each set of hyperparameters, with the shape ``(B, J)``.
     """
     scaled = weight * noise_precision
-    identity = torch.eye(features.shape[1], dtype=features.dtype, device=features.device)
     projected = features @ transpose(target)
     if observed is None:
-        factor = torch.linalg.cholesky(identity + scaled.unsqueeze(-1) * (features @ transpose(features)))
+        factor = torch.linalg.cholesky(add_identity(scaled.unsqueeze(-1) * (features @ transpose(features))))
         fit = (solve_lower(factor, projected) ** 2).sum(dim=1)
         log_det = torch.log(torch.diagonal(factor, dim1=-2, dim2=-1)).sum(dim=-1, keepdim=True)
         count: float | torch.Tensor = weight * target.shape[-1]
         trace = residual.sum(dim=-1, keepdim=True)
     else:
-        gram = (features.unsqueeze(1) * observed.unsqueeze(2)) @ transpose(features).unsqueeze(1)
-        factor = torch.linalg.cholesky(identity + scaled.reshape(-1, 1, 1, 1) * gram)
+        # One product for each observed dimension needs much less memory than one product for all.
+        gram = torch.stack([(features * row.unsqueeze(1)) @ transpose(features) for row in observed.unbind(1)], dim=1)
+        factor = torch.linalg.cholesky(add_identity(scaled.reshape(-1, 1, 1, 1) * gram))
         fit = (solve_lower(factor, transpose(projected).unsqueeze(-1)) ** 2).sum(dim=(-2, -1))
         log_det = torch.log(torch.diagonal(factor, dim1=-2, dim2=-1)).sum(dim=-1)
         count = weight * observed.sum(dim=-1)
         trace = (residual.unsqueeze(1) * observed).sum(dim=-1)
     squares = (target**2).sum(dim=-1)
     return (
-        0.5 * count * (torch.log(noise_precision) - _LOG_2PI)
+        0.5 * count * (torch.log(noise_precision) - LOG_2PI)
         - 0.5 * scaled * (squares + trace)
         + 0.5 * scaled**2 * fit
         - log_det

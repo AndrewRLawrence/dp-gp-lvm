@@ -3,10 +3,8 @@
 The release workflow ``.github/workflows/release.yml`` runs these commands:
 
 - ``python3 scripts/ci/release.py version --ref "$GITHUB_REF" --commits N --tags v1.0.0 ...``
-  prints the version to build. A tag ``vX.Y.Z`` gives ``X.Y.Z``. Other refs give a dev version, for example
-  ``X.Y.Z.devN``.
-- ``python3 scripts/ci/release.py check-metadata`` checks that ``pyproject.toml``, ``CHANGELOG.md``, and
-  ``CITATION.cff`` agree.
+  checks that ``pyproject.toml``, ``CHANGELOG.md``, and ``CITATION.cff`` agree, and prints the version to build. A tag
+  ``vX.Y.Z`` gives ``X.Y.Z``. Other refs give a dev version, for example ``X.Y.Z.devN``.
 - ``python3 scripts/ci/release.py check-dist dist --version X.Y.Z`` checks the files in the wheel and the sdist.
 - ``python3 scripts/ci/release.py notes X.Y.Z`` prints the CHANGELOG section of the version.
 
@@ -262,7 +260,6 @@ def main(argv: list[str] | None = None) -> int:
     version.add_argument("--ref", required=True, help="The git ref, for example refs/heads/main or refs/tags/v1.0.0.")
     version.add_argument("--commits", type=int, required=True, help="The number of commits in the history.")
     version.add_argument("--tags", nargs="*", default=[], help="The release tags that exist.")
-    commands.add_parser("check-metadata", help="Check that pyproject.toml, CHANGELOG.md, and CITATION.cff agree.")
     dist = commands.add_parser("check-dist", help="Check the files in the wheel and the sdist.")
     dist.add_argument("directory", type=Path, help="The directory that contains the distributions.")
     dist.add_argument("--version", required=True, help="The version of the distributions.")
@@ -279,9 +276,6 @@ def main(argv: list[str] | None = None) -> int:
             built = release_version(metadata, ref=args.ref, commits=args.commits, tags=args.tags)
             print(f"version={built}")
             print(f"prerelease={str(is_prerelease(built)).lower()}")
-        elif args.command == "check-metadata":
-            check_metadata(metadata)
-            print(f"The release metadata of {metadata.version} agrees.")
         else:
             print(release_notes(metadata, args.version), end="")
     except ReleaseError as error:

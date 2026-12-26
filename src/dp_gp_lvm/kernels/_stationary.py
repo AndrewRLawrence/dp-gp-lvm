@@ -9,8 +9,7 @@ from typing import override
 
 import torch
 
-from dp_gp_lvm._numerics import JITTER
-from dp_gp_lvm.kernels._base import ElementaryKernel, _add_jitter, _safe_sqrt, _scaled_squared_distance
+from dp_gp_lvm.kernels._base import ElementaryKernel, _safe_sqrt, _scaled_squared_distance
 
 
 @dataclass(frozen=True, eq=False)
@@ -42,18 +41,13 @@ class StationaryKernel(ElementaryKernel):
         """Return the correlation for each scaled squared distance, with the shape ``(B, N0, N1)``."""
 
     @override
-    def covariance_matrix(
-        self, input_0: torch.Tensor, input_1: torch.Tensor | None = None, *, include_jitter: bool = False
-    ) -> torch.Tensor:
+    def covariance_matrix(self, input_0: torch.Tensor, input_1: torch.Tensor | None = None) -> torch.Tensor:
         squared_distance = _scaled_squared_distance(self.ard_weights, input_0, input_1)
-        k = self.signal_variance.unsqueeze(-1) * self.correlation(squared_distance)
-        return _add_jitter(k) if input_1 is None and include_jitter else k
+        return self.signal_variance.unsqueeze(-1) * self.correlation(squared_distance)
 
     @override
-    def covariance_diag(self, input_0: torch.Tensor, *, include_jitter: bool = False) -> torch.Tensor:
-        ones = torch.ones((1, input_0.shape[0]), dtype=input_0.dtype, device=input_0.device)
-        k = self.signal_variance * ones
-        return k + JITTER if include_jitter else k
+    def covariance_diag(self, input_0: torch.Tensor) -> torch.Tensor:
+        return self.signal_variance.expand(-1, input_0.shape[0])
 
 
 @dataclass(frozen=True, eq=False)

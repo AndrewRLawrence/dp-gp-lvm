@@ -5,7 +5,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import torch
-from scipy import integrate, stats
+from helpers import t
+from scipy import integrate, special, stats
 
 from dp_gp_lvm import (
     BernoulliLikelihood,
@@ -20,11 +21,7 @@ from dp_gp_lvm._numerics import gauss_hermite
 from dp_gp_lvm.likelihoods import UNIT_INTERVAL_MARGIN, Likelihood
 
 
-def t(x: float | np.ndarray) -> torch.Tensor:
-    return torch.as_tensor(x, dtype=torch.float64)
-
-
-def scipy_log_prob(name: str, y: float, f: float, value: float) -> float:
+def scipy_log_prob(name: str, y: float, f: float | np.ndarray, value: float) -> float:
     """The log density of one observed value from scipy. ``value`` is the hyperparameter."""
     probability = 1.0 / (1.0 + np.exp(-f))
     if name == "gaussian":
@@ -125,28 +122,6 @@ def test_expected_log_prob_matches_numerical_integration(
     np.testing.assert_allclose(actual.numpy(), expected, rtol=1e-5, atol=1e-7)
 
 
-@pytest.mark.parametrize(("likelihood", "name", "parameter", "ys"), CASES, ids=IDS)
-def test_closed_forms_match_the_quadrature(
-    likelihood: Likelihood, name: str, parameter: str | None, ys: list[float]
-) -> None:
-    """A closed form of a subclass must give the value of the quadrature of the base class."""
-    y, mean, variance = t(np.array(ys)), t(np.array(F_MEAN)), t(np.array(F_VARIANCE))
-    values = parameters(parameter)
-    quadrature = Likelihood._expected_log_prob(likelihood, y, mean, variance, values)
-    # The absolute value in the Laplace density is not smooth, so its quadrature is less accurate.
-    tolerance = 2e-2 if name == "laplace" else 1e-6
-    torch.testing.assert_close(
-        likelihood.expected_log_prob(y, mean, variance, values), quadrature, rtol=tolerance, atol=tolerance
-    )
-    moments = Likelihood.predictive_moments(likelihood, mean, variance, values)
-    for actual, expected in zip(likelihood.predictive_moments(mean, variance, values), moments, strict=True):
-        torch.testing.assert_close(actual, expected, rtol=1e-6, atol=1e-8)
-    density = Likelihood._predictive_log_prob(likelihood, y, mean, variance, values)
-    torch.testing.assert_close(
-        likelihood.predictive_log_prob(y, mean, variance, values), density, rtol=tolerance, atol=tolerance
-    )
-
-
 def test_bernoulli_expected_log_prob_is_equal_to_the_full_quadrature(rng: np.random.Generator) -> None:
     """The closed form of the linear term changes only the rounding of the value and of the gradients."""
     likelihood = BernoulliLikelihood()
@@ -179,6 +154,50 @@ def test_predictive_moments_and_density_match_numerical_integration(
         np.testing.assert_allclose(float(variance[index]), second - first**2, rtol=1e-5)
         probability = integral(lambda f, y=y: np.exp(scipy_log_prob(name, y, f, VALUE)), f_mean, f_variance, kink=y)
         np.testing.assert_allclose(float(density[index]), np.log(probability), rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize("deviation", [0.01, 0.3, 3.0])
+@pytest.mark.parametrize(
+    ("name", "likelihood", "y", "f_mean", "value"),
+    [
+        *[("student_t", StudentTLikelihood(4.0), y, 0.0, scale) for y in (0.0, 0.4, 40.0) for scale in (0.01, 0.2)],
+        *[("poisson", PoissonLikelihood(), y, np.log(y + 1.0) + 0.5, 1.0) for y in (0.0, 3.0, 1.0e3, 1.0e6)],
+    ],
+)
+def test_predictive_density_is_accurate_if_the_noise_is_much_narrower_than_q_f(
+    name: str, likelihood: Likelihood, y: float, f_mean: float, value: float, deviation: float
+) -> None:
+    peak, width = (y, value) if name == "student_t" else (np.log(y + 0.5), 1.0 / np.sqrt(y + 1.0))
+    centers, widths = (f_mean, peak, 0.5 * (f_mean + peak)), (30.0 * deviation, 30.0 * width, abs(f_mean - peak))
+    f = np.unique([np.linspace(c - w, c + w, 20001) for c, w in zip(centers, widths, strict=True)])
+    log_density = scipy_log_prob(name, y, f, value) + stats.norm.logpdf(f, f_mean, deviation)
+    expected = special.logsumexp(log_density + np.log(np.gradient(f)))
+    hyperparameters = {"scale": t([[value]])} if name == "student_t" else {}
+    actual = likelihood.predictive_log_prob(t([[y]]), t([[f_mean]]), t([[deviation**2]]), hyperparameters)
+    assert float(actual) == pytest.approx(expected, rel=1e-4, abs=1e-3)
+
+
+def test_mixed_likelihood_needs_all_observed_dimensions() -> None:
+    with pytest.raises(ValueError, match="The groups have 3 observed dimensions, but the data has 4"):
+        MixedLikelihood([GaussianLikelihood()], [range(3)]).start_values(np.zeros((5, 4)))
+
+
+@pytest.mark.parametrize(("degrees_of_freedom", "scale"), [(1e3, 0.01), (1e6, 0.01), (1e6, 1.0)])
+def test_student_t_density_with_many_degrees_of_freedom(degrees_of_freedom: float, scale: float) -> None:
+    """The noise is then almost Gaussian."""
+    deviation = np.sqrt(0.1 + scale**2)
+    y = deviation * t(np.array([0.0, 1.0, 3.0, 5.0]))
+    likelihood, values = StudentTLikelihood(degrees_of_freedom), {"scale": t([scale])}
+    density = likelihood.predictive_log_prob(y, torch.zeros_like(y), torch.full_like(y, 0.1), values)
+    np.testing.assert_allclose(density.numpy(), stats.norm.logpdf(y.numpy(), scale=deviation), atol=1e-3)
+
+
+@pytest.mark.parametrize("y", [0.0, 3.0])
+def test_poisson_density_with_a_very_large_and_uncertain_rate(y: float) -> None:
+    f = np.linspace(-60.0, 140.0, 200001)
+    log_density = stats.poisson.logpmf(y, np.exp(f)) + stats.norm.logpdf(f, 40.0, 10.0)
+    actual = PoissonLikelihood().predictive_log_prob(t([y]), t([40.0]), t([100.0]), {})
+    assert float(actual) == pytest.approx(special.logsumexp(log_density) + np.log(f[1] - f[0]), abs=0.01)
 
 
 @pytest.mark.parametrize(("likelihood", "name", "parameter", "ys"), CASES, ids=IDS)
@@ -249,6 +268,23 @@ def test_gauss_hermite_integrates_polynomials() -> None:
         np.testing.assert_allclose(float((weights * nodes**power).sum()), moment, atol=1e-12)
     with pytest.raises(ValueError, match="positive"):
         gauss_hermite(0)
+
+
+@pytest.mark.parametrize(
+    ("likelihood", "wrong"),
+    [
+        (BernoulliLikelihood(), -1.0),
+        (BernoulliLikelihood(), 2.0),
+        (PoissonLikelihood(), -1.0),
+        (BetaLikelihood(), 255.0),
+    ],
+)
+def test_data_out_of_the_range_of_the_likelihood_raises(likelihood: Likelihood, wrong: float) -> None:
+    y = np.array([[0.25, np.nan], [0.5, 0.75]])
+    likelihood.start_values(y)
+    y[0, 1] = wrong
+    with pytest.raises(ValueError, match=f"{type(likelihood).__name__} must have values from 0 to"):
+        likelihood.start_values(y)
 
 
 def test_start_values_and_initial_bias(rng: np.random.Generator) -> None:

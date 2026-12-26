@@ -2,20 +2,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
 import oracles
 import pytest
 import torch
-from helpers import copy_, kernel_columns, matching_dp_gp_lvm, randomise
+from helpers import copy_, gradcheck_module, kernel_columns, randomise
 from synthetic import smooth_data
 
-from dp_gp_lvm import DPGPLVM, MRD, ARDRBFKernel, BayesianGPLVM, fit
-from dp_gp_lvm._numerics import positive
-from dp_gp_lvm.distributions import log_normal_log_pdf
+from dp_gp_lvm import DPGPLVM, MRD, SVIDPGPLVM, SVIMRD, ARDRBFKernel, BayesianGPLVM, SVIBayesianGPLVM, fit
+from dp_gp_lvm._bound import View
+from dp_gp_lvm._numerics import inverse_softplus, positive
+from dp_gp_lvm.distributions import log_normal_prior
 from dp_gp_lvm.dp_gp_lvm import Expectation
-from dp_gp_lvm.gplvm import _data_factor, _view_state
 
 N, D, M, Q, T = 20, 6, 5, 3, 4
 
@@ -39,7 +40,7 @@ class TestBayesianGPLVM:
             kernel.signal_variance.detach().item(),
             model.noise_precision.detach().item(),
         )
-        np.testing.assert_allclose(model._state().f_hat.detach().item(), expected, rtol=1e-9)
+        np.testing.assert_allclose(model.free_energy().detach().item(), expected, rtol=1e-9)
 
     def test_objective_is_negative_elbo_plus_hyperprior(self, y: np.ndarray) -> None:
         model = BayesianGPLVM(y, Q, M, seed=0)
@@ -53,7 +54,8 @@ class TestBayesianGPLVM:
         var = torch.full((N, Q), 1e-12, dtype=torch.float64)
         gamma, alpha, beta = np.array([[0.8, 0.5, 1.2]]), np.array([[1.3]]), np.array([[20.0]])
         kernel = ARDRBFKernel(*(torch.as_tensor(v, dtype=torch.float64) for v in (gamma, alpha)))
-        f_hat = _view_state(kernel, torch.as_tensor(beta), mean, mean, var, _data_factor(torch.as_tensor(y))).f_hat
+        view = View.build(kernel, torch.as_tensor(beta), mean)
+        f_hat = view.bounds(view.statistics(mean, var, torch.as_tensor(y))).sum()
         expected = oracles.gp_log_marginal_likelihood(y, mean.numpy(), gamma[0], 1.3, 20.0)
         np.testing.assert_allclose(float(f_hat), expected, rtol=1e-6)
 
@@ -62,19 +64,32 @@ class TestBayesianGPLVM:
         var = torch.full((N, Q), 1e-12, dtype=torch.float64)
         kernel = ARDRBFKernel(*(torch.ones(1, k, dtype=torch.float64) for k in (Q, 1)))
         beta = torch.ones(1, 1, dtype=torch.float64)
-        f_hat = _view_state(kernel, beta, mean[:M], mean, var, _data_factor(torch.as_tensor(y))).f_hat
+        view = View.build(kernel, beta, mean[:M])
+        f_hat = view.bounds(view.statistics(mean, var, torch.as_tensor(y))).sum()
         exact = oracles.gp_log_marginal_likelihood(y, mean.numpy(), np.ones(Q), 1.0, 1.0)
         assert float(f_hat) < exact
 
+    @pytest.mark.parametrize(("noise", "variance"), [(1e-3, 1e-3), (1e-4, 1e-6)])
+    def test_bound_is_exact_for_data_with_little_noise(
+        self, noise: float, variance: float, rng: np.random.Generator
+    ) -> None:
+        """The rounding errors must not grow with the condition number of K_uu, which is about 1e9 here."""
+        x, x_u = np.linspace(-1.5, 1.5, 15)[:, None], np.linspace(-1.6, 1.6, 12)[:, None]
+        y = np.concatenate([np.sin(2.0 * x), np.cos(2.0 * x)], axis=1) + noise * rng.standard_normal((15, 2))
+        model = BayesianGPLVM(y, 1, 12, seed=0)
+        with torch.no_grad():
+            values = (variance, 2.0, 1.0, noise**-2)
+            for parameter, value in zip((model.x_covar_raw, *model.kernel_raw), values, strict=True):
+                parameter.fill_(float(inverse_softplus(value)))
+            copy_(model.x_mean, torch.tensor(x))
+            copy_(model.x_u, torch.tensor(x_u))
+            variances, gamma, alpha, beta = (positive(p).numpy() for p in (model.x_covar_raw, *model.kernel_raw))
+            expected = oracles.exact_free_energy(y, x, variances, x_u, gamma[0], alpha.item(), beta.item())
+            assert model.free_energy().item() == pytest.approx(expected, rel=1e-6)
+
     def test_gradients_match_finite_differences(self, y: np.ndarray) -> None:
         model = BayesianGPLVM(y[:8], 2, 3, seed=0)
-        names = [name for name, _ in model.named_parameters()]
-        values = tuple(p.detach().clone().requires_grad_(True) for p in model.parameters())
-
-        def objective(*params: torch.Tensor) -> torch.Tensor:
-            return torch.func.functional_call(model, dict(zip(names, params, strict=True)), ())
-
-        assert torch.autograd.gradcheck(objective, values)
+        gradcheck_module(model)
 
     def test_initial_values(self, y: np.ndarray) -> None:
         model = BayesianGPLVM(y, Q, M, seed=0)
@@ -88,7 +103,8 @@ class TestBayesianGPLVM:
         torch.testing.assert_close(a.x_u, b.x_u)
 
     @pytest.mark.parametrize(
-        ("q", "m", "match"), [(D, M, "latent"), (Q, N, "inducing"), (0, M, "positive"), (Q, 2.0, "positive")]
+        ("q", "m", "match"),
+        [(D, M, "latent"), (Q, N + 1, "inducing"), (0, M, "positive"), (Q, 2.0, "positive"), (True, M, "positive")],
     )
     def test_invalid_arguments_raise(self, y: np.ndarray, q: int, m: int, match: str) -> None:
         with pytest.raises(ValueError, match=match):
@@ -96,23 +112,11 @@ class TestBayesianGPLVM:
 
 
 class TestMRD:
-    def test_one_view_equals_bayesian_gplvm(self, y: np.ndarray, rng: np.random.Generator) -> None:
-        bgplvm = BayesianGPLVM(y, Q, M, seed=0)
-        randomise(bgplvm, rng)
-        mrd = MRD([y], Q, M, seed=0)
-        copy_(mrd.x_mean, bgplvm.x_mean)
-        copy_(mrd.x_covar_raw, bgplvm.x_covar_raw)
-        copy_(mrd.x_us[0], bgplvm.x_u)
-        for target, source in zip(mrd.kernels_raw[0].parameters(), bgplvm.kernel_raw, strict=True):
-            copy_(target, source)
-        torch.testing.assert_close(mrd.objective(), bgplvm.objective(), rtol=1e-12, atol=1e-10)
-
     def test_objective_sums_the_views(self, y: np.ndarray) -> None:
         mrd = MRD([y[:, :2], y[:, 2:]], Q, M, seed=0)
         assert mrd.number_of_views == 2
         assert [v.shape[1] for v in mrd.views_train] == [2, 4]
-        priors = sum(k.prior_log_likelihood for k in mrd.kernels)
-        priors = priors + sum(log_normal_log_pdf(beta).sum() for beta in mrd.noise_precision)
+        priors = log_normal_prior([*(v for k in mrd.kernels for v in k.hyperparameters.values()), *mrd.noise_precision])
         torch.testing.assert_close(mrd.hyperprior_log_likelihood(), priors)
         torch.testing.assert_close(mrd.objective(), -(mrd.elbo() + priors))
         assert len(mrd.ard_weights) == len(mrd.signal_variance) == len(mrd.noise_precision) == 2
@@ -124,7 +128,7 @@ class TestMRD:
             ([], Q, M, "at least one view"),
             ("unequal", Q, M, "same number of observations"),
             ("split", D, M, "latent"),
-            ("split", Q, N, "inducing"),
+            ("split", Q, N + 1, "inducing"),
         ],
     )
     def test_invalid_arguments_raise(self, y: np.ndarray, views: object, q: int, m: int, match: str) -> None:
@@ -148,18 +152,6 @@ class TestDPGPLVM:
             oracles.free_energy(y[:, d : d + 1], *latents, *values) for d, values in enumerate(kernel_columns(model))
         )
         np.testing.assert_allclose(model.free_energy().detach().item(), expected, rtol=1e-9)
-
-    @pytest.mark.parametrize("expectation", ["plug_in", "mixture"])
-    def test_one_component_equals_bayesian_gplvm(
-        self, y: np.ndarray, rng: np.random.Generator, expectation: str
-    ) -> None:
-        """Paper section 3.1: with a single DP component, DP-GP-LVM reduces to the Bayesian GP-LVM."""
-        bgplvm = BayesianGPLVM(y, Q, M, seed=0)
-        randomise(bgplvm, rng)
-        model = matching_dp_gp_lvm(bgplvm, y, expectation=expectation)
-        torch.testing.assert_close(model.free_energy(), bgplvm._state().f_hat, rtol=1e-12, atol=1e-10)
-        torch.testing.assert_close(model.hyperprior_log_likelihood(), bgplvm.hyperprior_log_likelihood())
-        torch.testing.assert_close(model.objective() - model.dp.objective(), bgplvm.objective(), rtol=1e-12, atol=1e-10)
 
     def test_mixture_equals_plug_in_for_hard_assignments(self, y: np.ndarray, rng: np.random.Generator) -> None:
         plug_in = DPGPLVM(y, Q, M, T, seed=0)
@@ -243,13 +235,7 @@ class TestDPGPLVM:
     @pytest.mark.parametrize("expectation", ["plug_in", "mixture"])
     def test_gradients_match_finite_differences(self, y: np.ndarray, expectation: str) -> None:
         model = DPGPLVM(y[:8, :4], 2, 3, 2, expectation=expectation, seed=0)  # ty: ignore[invalid-argument-type]
-        names = [name for name, _ in model.named_parameters()]
-        values = tuple(p.detach().clone().requires_grad_(True) for p in model.parameters())
-
-        def objective(*params: torch.Tensor) -> torch.Tensor:
-            return torch.func.functional_call(model, dict(zip(names, params, strict=True)), ())
-
-        assert torch.autograd.gradcheck(objective, values)
+        gradcheck_module(model)
 
     def test_initial_values(self, y: np.ndarray) -> None:
         model = DPGPLVM(y, Q, M, T, seed=0)
@@ -274,6 +260,49 @@ class TestDPGPLVM:
             DPGPLVM(y, **arguments)
 
 
+def test_type_other_than_float64_gives_a_warning(y: np.ndarray) -> None:
+    with pytest.warns(UserWarning, match="Use float64") as record:
+        model = BayesianGPLVM(y, Q, M, dtype=torch.float32, seed=0)
+    assert model.objective().dtype == torch.float32
+    assert [warning.filename for warning in record] == [__file__]
+
+
+# The names in the state dicts of version 0.1.0a0. The DP-GP-LVM has a mask only if the mask size is more than 1.
+LATENT_NAMES = {"x_mean", "x_covar_raw"}
+DP_NAMES = {"phi_logits", "phi_mask", "q_v_a_raw", "q_v_b_raw", "q_alpha_w1_raw", "q_alpha_w2_raw", "alpha_prior"}
+VIEW_NAMES = {"view_train_{0}", "x_us.{0}", *(f"kernels_raw.{{0}}.{i}" for i in range(3))}
+STATE_NAMES = {
+    "bgplvm": {"x_u", "y_train", *(f"kernel_raw.{i}" for i in range(3))},
+    "mrd": {name.format(v) for v in range(2) for name in VIEW_NAMES},
+    "dp_gp_lvm": {"x_u", "y_train", *(f"{name}_atoms_raw" for name in ("gamma", "sig_var", "beta"))}
+    | {f"dp.{name}" for name in DP_NAMES},
+}
+STATE_NAMES["dp_gp_lvm_without_mask"] = STATE_NAMES["dp_gp_lvm"] - {"dp.phi_mask"}
+
+
+@pytest.mark.parametrize("name", STATE_NAMES)
+def test_state_dict_has_the_names_of_the_first_release(name: str, y: np.ndarray) -> None:
+    """A state dict of version 0.1.0a0 must load with ``strict=True``."""
+    model = {
+        "bgplvm": lambda: BayesianGPLVM(y, Q, M, seed=0),
+        "mrd": lambda: MRD([y[:, :1], y[:, 1:]], Q, M, seed=0),
+        "dp_gp_lvm": lambda: DPGPLVM(y, Q, M, T, mask_size=2, seed=0),
+        "dp_gp_lvm_without_mask": lambda: DPGPLVM(y, Q, M, T, seed=0),
+    }[name]()
+    assert set(model.state_dict()) == LATENT_NAMES | STATE_NAMES[name]
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf])
+def test_training_data_without_finite_values_raise(y: np.ndarray, value: float) -> None:
+    y[1, 2] = value
+    builders = [lambda: BayesianGPLVM(y, Q, M), lambda: MRD([y[:, :2], y[:, 2:]], Q, M), lambda: DPGPLVM(y, Q, M, T)]
+    if np.isinf(value):  # The SVI models use NaN for a missing value.
+        builders.append(lambda: SVIBayesianGPLVM(y, Q, M))
+    for build in builders:
+        with pytest.raises(ValueError, match=r"training data must have finite values\. Only the SVI models"):
+            build()
+
+
 @pytest.mark.parametrize("name", ["bgplvm", "mrd", "dp_gp_lvm", "dp_gp_lvm_mixture"])
 def test_objective_does_not_save_a_tensor_for_each_pair_of_observations(name: str, rng: np.random.Generator) -> None:
     """Autograd must not keep an (N, N) tensor. With these sizes, all other tensors are smaller than (N, N)."""
@@ -295,3 +324,37 @@ def test_objective_does_not_save_a_tensor_for_each_pair_of_observations(name: st
         model.objective()
     assert sizes
     assert max(sizes) < n * n
+
+
+ALL_MODELS: dict[str, Callable[[np.ndarray], torch.nn.Module]] = {
+    "BayesianGPLVM": lambda y: BayesianGPLVM(y, Q, M, seed=0),
+    "MRD": lambda y: MRD([y[:, :2], y[:, 2:]], Q, M, seed=0),
+    "DPGPLVM": lambda y: DPGPLVM(y, Q, M, T, seed=0),
+    "mixture": lambda y: DPGPLVM(y, Q, M, T, expectation="mixture", seed=0),
+    "SVIBayesianGPLVM": lambda y: SVIBayesianGPLVM(y, Q, M, seed=0),
+    "SVIMRD": lambda y: SVIMRD([y[:, :2], y[:, 2:]], Q, M, seed=0),
+    "SVIDPGPLVM": lambda y: SVIDPGPLVM(y, Q, M, T, seed=0),
+}
+
+
+@pytest.mark.parametrize("name", ALL_MODELS)
+class TestAllModels:
+    def test_a_later_change_of_the_data_does_not_change_the_model(self, name: str, y: np.ndarray) -> None:
+        model = ALL_MODELS[name](y)
+        before, x_init = model().item(), np.array(model.x_init)
+        y[:] = 0.0
+        assert model().item() == before
+        model.get_parameter("x_mean").data += 1.0
+        np.testing.assert_array_equal(model.x_init, x_init)
+
+    def test_the_gradient_works_with_vmap(self, name: str, y: np.ndarray) -> None:
+        model = ALL_MODELS[name](y)
+        gradient = torch.func.grad(lambda x_mean: torch.func.functional_call(model, {"x_mean": x_mean}, ()))
+        batch = torch.stack([model.get_parameter("x_mean").detach() + shift for shift in (0.0, 0.1, -0.2)])
+        torch.testing.assert_close(torch.func.vmap(gradient)(batch), torch.stack([gradient(x) for x in batch]))
+
+    @pytest.mark.slow
+    @pytest.mark.filterwarnings("ignore")  # PyTorch gives warnings about its own code here.
+    def test_the_objective_compiles_to_one_graph(self, name: str, y: np.ndarray) -> None:
+        model = ALL_MODELS[name](y)
+        torch.testing.assert_close(torch.compile(model, backend="aot_eager", fullgraph=True)(), model())

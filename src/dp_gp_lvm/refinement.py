@@ -3,7 +3,7 @@ r"""Moves that change a trained DP-GP-LVM, kept only if the objective becomes lo
 The optimiser changes the model in small steps. From a local optimum, it cannot move one observed dimension to a
 different group, join two groups, or turn the latent space, because the objective becomes worse on the way.
 :func:`refine` makes such changes in one step. After each change, it trains the model for some steps. If the objective
-is then lower than before the change, the function keeps the new model. If not, it puts all parameters back.
+is then lower than before the change, the function keeps the new model. If not, it restores all parameters.
 Thus, the objective after :func:`refine` is never higher than before.
 
 The moves are:
@@ -28,32 +28,37 @@ After training, an :class:`~dp_gp_lvm.SVIDPGPLVM` can have mixed assignments: an
 probability on two DP components, and its hyperparameters are a mix of the two. To put all assignments on one group
 each makes the objective of such a model much higher. Thus, a move on an :class:`~dp_gp_lvm.SVIDPGPLVM` changes only
 the assignments that it moves, and ``"reassign"`` moves an assignment only if one group is better than its mix.
+
+A :class:`~dp_gp_lvm.DPGPLVM` can also have mixed assignments, most frequently with a GP prior on the latent space. But
+there, ``"reassign"``, ``"merge"``, and ``"split"`` put all assignments on one group each. Thus, the function frequently
+keeps no move for such a model.
 """
 
 from __future__ import annotations
 
+import copy
 import math
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Literal, get_args, overload, override
+from typing import Literal, get_args, override
 
 import numpy as np
 import torch
 
-from dp_gp_lvm._bound import collapsed_factors, inducing_cholesky, with_mean
+from dp_gp_lvm._bound import View, with_mean
 from dp_gp_lvm._init import leading_eigenvectors
-from dp_gp_lvm._numerics import positive, transpose
-from dp_gp_lvm.distributions import log_normal_log_pdf, multinomial_entropy
+from dp_gp_lvm._numerics import inverse_positive, positive
+from dp_gp_lvm.distributions import log_normal_prior, multinomial_entropy
 from dp_gp_lvm.dp_gp_lvm import DPGPLVM
-from dp_gp_lvm.kernels import ARDRBFKernel, Kernel
 from dp_gp_lvm.latent_priors import StandardNormalPrior
 from dp_gp_lvm.likelihoods import GaussianLikelihood
-from dp_gp_lvm.means import MeanFunction, PsiMeanFunction, total_ard_weights
+from dp_gp_lvm.means import total_ard_weights
 from dp_gp_lvm.optim import _lbfgs_steps
 from dp_gp_lvm.svi import SVIDPGPLVM
 from dp_gp_lvm.svi._bound import inducing_features, sample_points
 from dp_gp_lvm.svi._inducing import gaussian_optimum_bound, optimal_inducing_distribution
+from dp_gp_lvm.training import final_objective, training_objective
 
 #: The models that :func:`refine` can change.
 type RefinableModel = DPGPLVM | SVIDPGPLVM
@@ -111,8 +116,6 @@ RESET_COMPONENTS = 3
 
 #: The part of the largest relevance that the choice of the latent dimensions to rotate adds to each relevance.
 ROTATE_FLOOR = 0.05
-
-_LOG_2PI = math.log(2.0 * math.pi)
 
 
 @dataclass(frozen=True)
@@ -198,32 +201,6 @@ def ward_clusters(points: np.ndarray, num_clusters: int) -> np.ndarray:
     return np.argsort(np.argsort(first_points))[clusters]
 
 
-def _inverse_positive(value: torch.Tensor) -> torch.Tensor:
-    """Return the raw tensor that :func:`~dp_gp_lvm._numerics.positive` maps to ``value``."""
-    return value + torch.log(-torch.expm1(-value))
-
-
-#: The name of the state of the sample generator of an SVI model in a snapshot. No parameter has this name.
-_GENERATOR = "sample generator"
-
-
-def _snapshot(model: torch.nn.Module) -> dict[str, torch.Tensor]:
-    """Return a copy of all parameters and buffers of a model, and of the state of its sample generator."""
-    state = {name: value.detach().clone() for name, value in model.state_dict().items()}
-    if isinstance(model, SVIDPGPLVM):
-        state[_GENERATOR] = model._generator.get_state()
-    return state
-
-
-def _restore(model: torch.nn.Module, state: dict[str, torch.Tensor]) -> None:
-    """Put the parameters, the buffers, and the sample generator of a model back to the values of a snapshot."""
-    with torch.no_grad():
-        for name, value in model.state_dict().items():
-            value.copy_(state[name])
-    if isinstance(model, SVIDPGPLVM):
-        model._generator.set_state(state[_GENERATOR])
-
-
 class _Bounds(ABC):
     """The lower bound of each observed dimension of a model as a function of its hyperparameters."""
 
@@ -234,7 +211,7 @@ class _Bounds(ABC):
     def matrix(self, values: Sequence[torch.Tensor]) -> torch.Tensor:
         """Return the bound of each observed dimension with each row of hyperparameters, with the shape ``(B, D)``.
 
-        ``values`` has the hyperparameters in the order of :func:`_atoms`, each with ``B`` rows.
+        ``values`` has the hyperparameters in the order of the model, each with ``B`` rows.
         """
 
     @abstractmethod
@@ -246,21 +223,12 @@ class _Bounds(ABC):
         """Return the training data minus the mean of the GP prediction at the training points, as ``(N, D)``."""
 
     def local_fit(self, dims: torch.Tensor) -> list[torch.Tensor]:
-        """Fit separate hyperparameters to some observed dimensions, from their present values.
+        """Fit separate hyperparameters to the ``B`` observed dimensions ``dims``, from their present values.
 
-        Parameters
-        ----------
-        dims : torch.Tensor
-            The indices of the observed dimensions, with the shape ``(B,)``.
-
-        Returns
-        -------
-        list of torch.Tensor
-            The raw hyperparameters in the order of :func:`_atoms`, each with ``B`` rows.
+        The result has the raw hyperparameters in the order of the model, each with ``B`` rows.
         """
         with torch.no_grad():
-            phi = self.model.assignments[dims]
-            raw = [_inverse_positive(phi @ positive(atoms)).clone() for atoms in _atoms(self.model)]
+            raw = [inverse_positive(value[dims]) for value in _expected(self.model)]
         with torch.enable_grad():
             for value in raw:
                 value.requires_grad_(True)
@@ -268,8 +236,7 @@ class _Bounds(ABC):
             for _ in range(SPLIT_FIT_STEPS):
                 adam.zero_grad()
                 values = [positive(value) for value in raw]
-                prior = torch.stack([log_normal_log_pdf(value).sum() for value in values]).sum()
-                loss = -self.pairs(values, dims).sum() - prior
+                loss = -self.pairs(values, dims).sum() - log_normal_prior(values)
                 loss.backward()
                 adam.step()
         return [value.detach() for value in raw]
@@ -281,77 +248,40 @@ class _DimensionBounds(_Bounds):
     Parameters
     ----------
     model : DPGPLVM
-        The model.
-    held : bool, default True
-        If True, q(X) and the inducing inputs have the values of the model when the object is made. If False, they
-        are the parameters of the model at each call, so the bounds have a gradient with respect to them.
+        The model. The object uses its hyperparameters only as the start of a fit.
+    x_mean, x_variance : torch.Tensor
+        The means and the variances of q(X), each with the shape ``(N, Q)``.
+    x_u : torch.Tensor
+        The inducing inputs, with the shape ``(M, Q)``.
     """
 
     model: DPGPLVM
 
-    def __init__(self, model: DPGPLVM, *, held: bool = True) -> None:
+    def __init__(self, model: DPGPLVM, x_mean: torch.Tensor, x_variance: torch.Tensor, x_u: torch.Tensor) -> None:
         self.model = model
         self.y = model.y_train
-        self._held: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None
-        if held:
-            with torch.no_grad():
-                self._held = (model.latent_mean.clone(), model.latent_variance.clone(), model.x_u.detach().clone())
+        self.latents = x_mean, x_variance
+        self.x_u = x_u
 
-    def _latents(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Return the means and the variances of q(X), each ``(N, Q)``, and the inducing inputs ``(M, Q)``."""
-        if self._held is not None:
-            return self._held
-        return self.model.latent_mean, self.model.latent_variance, self.model.x_u
-
-    def factors(self, values: Sequence[torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Return the terms of the bound that do not depend on the data, the noise precisions, and ``C``.
-
-        Parameters
-        ----------
-        values : sequence of torch.Tensor
-            The ARD weights ``(B, Q)``, the signal variances ``(B, 1)``, and the noise precisions ``(B, 1)``. With a
-            mean function, the weight variances follow, each with the shape ``(B, K)``.
-
-        Returns
-        -------
-        tuple of torch.Tensor
-            The terms without the data ``(B, 1)``, the noise precisions ``(B, 1)``, and ``C`` ``(B, M, N)`` of
-            :func:`~dp_gp_lvm._bound.collapsed_factors`. With a mean function, ``C`` has ``K`` more rows.
-        """
-        beta = values[2]
-        kernel = with_mean(ARDRBFKernel(values[0], values[1]), _mean_function(self.model, values))
-        mean, variance, x_u = self._latents()
-        l_uu = inducing_cholesky(kernel, x_u)
-        psi_0 = kernel.psi_0(x_u, mean, variance)
-        psi_1 = kernel.psi_1(x_u, mean, variance)
-        psi_2 = kernel.psi_2(x_u, mean, variance)
-        whitened, l_a, c = collapsed_factors(beta.unsqueeze(-1), l_uu, psi_1, psi_2)
-        trace_whitened = torch.diagonal(whitened, dim1=-2, dim2=-1).sum(dim=-1, keepdim=True)
-        log_det_l_a = torch.log(torch.diagonal(l_a, dim1=-2, dim2=-1)).sum(dim=-1, keepdim=True)
-        constant = (
-            0.5 * self.y.shape[0] * (torch.log(beta) - _LOG_2PI) + 0.5 * beta * (trace_whitened - psi_0) - log_det_l_a
-        )
-        return constant, beta, c
+    def _view(self, values: Sequence[torch.Tensor], *, paired: bool) -> View:
+        """Return the kernels of ``B`` sets of hyperparameters."""
+        kernel, noise_precision, mean_function = self.model._build(values)
+        return View.build(with_mean(kernel, mean_function), noise_precision, self.x_u, paired=paired)
 
     @override
     def matrix(self, values: Sequence[torch.Tensor]) -> torch.Tensor:
-        constant, beta, c = self.factors(values)
-        return constant - 0.5 * beta * (self.y**2).sum(dim=0) + 0.5 * beta**2 * ((c @ self.y) ** 2).sum(dim=1)
+        view = self._view(values, paired=False)
+        return view.bounds(view.statistics(*self.latents, self.y))
 
     @override
     def pairs(self, values: Sequence[torch.Tensor], dims: torch.Tensor) -> torch.Tensor:
-        constant, beta, c = self.factors(values)
-        y = self.y[:, dims].T.unsqueeze(-1)
-        fit = ((c @ y) ** 2).sum(dim=(1, 2))
-        return constant[:, 0] - 0.5 * beta[:, 0] * (y**2).sum(dim=(1, 2)) + 0.5 * beta[:, 0] ** 2 * fit
+        view = self._view(values, paired=True)
+        return view.bounds(view.statistics(*self.latents, self.y[:, dims]))[:, 0]
 
     @override
     def residuals(self) -> np.ndarray:
-        phi = self.model.assignments
-        _, beta, c = self.factors([phi @ positive(atoms) for atoms in _atoms(self.model)])
-        y = self.y.T.unsqueeze(-1)
-        prediction = (beta.unsqueeze(-1) * transpose(c) @ (c @ y)).squeeze(-1)
-        return (self.y.T - prediction).T.cpu().numpy()
+        view = self._view(_expected(self.model), paired=True)
+        return (self.y - view.predict_mean(view.statistics(*self.latents, self.y), *self.latents)).cpu().numpy()
 
 
 class _SVIDimensionBounds(_Bounds):
@@ -376,29 +306,16 @@ class _SVIDimensionBounds(_Bounds):
             self.weight = 1.0 / samples.shape[0]
             self.points = sample_points(model.latent_mean, model.latent_variance, samples)
             self.x_u = model.x_u.detach().clone()
-            self.offset = None if model.bias is None else model.bias.detach().unsqueeze(-1)
-            self.values = self.y.T.repeat(1, samples.shape[0])
-            target = self.values if self.offset is None else self.values - self.offset
-            missing = torch.isnan(target)
-            self.target = torch.where(missing, 0.0, target)
-            self.observed = (~missing).to(target.dtype) if bool(missing.any()) else None
-
-    def _families(self, values: Sequence[torch.Tensor]) -> tuple[Kernel, torch.Tensor, MeanFunction | None]:
-        """Return the kernel batch, the noise precisions ``(B, 1)``, and the mean function batch of some values."""
-        model = self.model
-        num_kernel = len(model.kernel_atoms_raw)
-        kernel = model.kernel_family.build(dict(zip(model.kernel_atoms_raw, values[:num_kernel], strict=True)))
-        return kernel, values[num_kernel], _mean_function(model, values)
+            self.target, self.observed = model._targets(samples.shape[0])
 
     def factors(self, values: Sequence[torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Return the noise precisions ``(B, 1)``, the vectors ``a`` ``(B, M, P)``, and the variances ``c`` ``(B, P)``.
 
-        ``values`` has the hyperparameters in the order of :func:`_atoms`, each with ``B`` rows. ``P`` is the number
-        of sample points. With a mean function, the vectors have ``K`` more rows.
+        ``P`` is the number of sample points. With a mean function, the vectors have ``K`` more rows.
         """
-        kernel, beta, mean_function = self._families(values)
+        kernel, likelihood, mean_function = self.model._build(values)
         features, residual = inducing_features(kernel, self.x_u, self.points, mean_function)
-        return beta, features, residual
+        return likelihood["noise_precision"], features, residual
 
     @override
     def matrix(self, values: Sequence[torch.Tensor]) -> torch.Tensor:
@@ -416,15 +333,15 @@ class _SVIDimensionBounds(_Bounds):
     @override
     def residuals(self) -> np.ndarray:
         model = self.model
-        phi = model.assignments
-        beta, features, residual = self.factors([phi @ positive(atoms) for atoms in _atoms(model)])
+        beta, features, residual = self.factors(_expected(model))
+        values = self.target if self.observed is None else torch.where(self.observed > 0.0, self.target, torch.nan)
         mean, _ = optimal_inducing_distribution(
             model.likelihood,
             {"noise_precision": beta},
-            self.values,
+            values,
             features,
             residual,
-            self.offset,
+            None,
             model.u_mean,
             model.u_tril,
             self.weight,
@@ -437,18 +354,10 @@ class _SVIDimensionBounds(_Bounds):
         return errors.reshape(num_dims, -1, num_data).mean(dim=1).T.cpu().numpy()
 
 
-def _atoms(model: RefinableModel) -> list[torch.nn.Parameter]:
-    """Return the raw DP atoms of a model, each with the shape ``(T, K)``.
-
-    For a :class:`~dp_gp_lvm.DPGPLVM`: the ARD weights ``(T, Q)``, the signal variances ``(T, 1)``, and the noise
-    precisions ``(T, 1)``. For an :class:`~dp_gp_lvm.SVIDPGPLVM`: the hyperparameters of the kernel, and then those
-    of the likelihood. With a mean function, its raw weight variances follow.
-    """
-    if isinstance(model, SVIDPGPLVM):
-        atoms = [*model.kernel_atoms_raw.values(), *model.likelihood_atoms_raw.values()]
-    else:
-        atoms = [model.gamma_atoms_raw, model.sig_var_atoms_raw, model.beta_atoms_raw]
-    return atoms if model.mean_atoms_raw is None else [*atoms, *model.mean_atoms_raw.values()]
+def _expected(model: RefinableModel) -> list[torch.Tensor]:
+    """Return the expected hyperparameters of each observed dimension, each with the shape ``(D, K)``."""
+    phi = model.assignments
+    return [phi @ atoms for atoms in model._hyperparameters()]
 
 
 def _ard_atoms(model: RefinableModel) -> list[torch.nn.Parameter]:
@@ -461,39 +370,19 @@ def _ard_atoms(model: RefinableModel) -> list[torch.nn.Parameter]:
     return [model.gamma_atoms_raw]
 
 
-@overload
-def _mean_function(model: DPGPLVM, values: Sequence[torch.Tensor]) -> PsiMeanFunction | None: ...
-
-
-@overload
-def _mean_function(model: SVIDPGPLVM, values: Sequence[torch.Tensor]) -> MeanFunction | None: ...
-
-
-def _mean_function(model: RefinableModel, values: Sequence[torch.Tensor]) -> MeanFunction | None:
-    """Return the mean function batch of hyperparameter values in the order of :func:`_atoms`, or None."""
-    family, raw = model.mean_function_family, model.mean_atoms_raw
-    if family is None or raw is None:
-        return None
-    return family.build(dict(zip(raw, values[len(values) - len(raw) :], strict=True)))
-
-
 def _ard_weights(model: RefinableModel, values: Sequence[torch.Tensor]) -> torch.Tensor:
     """Return the ARD weights ``(B, Q)`` of hyperparameter values. They include the weights of a mean function."""
-    if isinstance(model, SVIDPGPLVM):
-        names = model.kernel_atoms_raw
-        kernel: Kernel = model.kernel_family.build(dict(zip(names, values[: len(names)], strict=True)))
-        return total_ard_weights(kernel, _mean_function(model, values))
-    return total_ard_weights(ARDRBFKernel(values[0], values[1]), _mean_function(model, values))
+    kernel, _, mean_function = model._build(values)
+    return total_ard_weights(kernel, mean_function)
 
 
 def _bounds(model: RefinableModel) -> _Bounds:
     """Return the lower bounds of the observed dimensions of a model, with q(X) and the inducing inputs held."""
-    return _SVIDimensionBounds(model) if isinstance(model, SVIDPGPLVM) else _DimensionBounds(model)
-
-
-def _block_matrix(model: RefinableModel) -> torch.Tensor | None:
-    """Return the matrix ``(D, B)`` that maps each observed dimension to its assignment, or None if ``D = B``."""
-    return model.dp.phi_mask
+    if isinstance(model, SVIDPGPLVM):
+        return _SVIDimensionBounds(model)
+    with torch.no_grad():
+        posterior = model._posterior()
+        return _DimensionBounds(model, posterior.mean.clone(), posterior.variance.clone(), model.x_u.clone())
 
 
 def _groups(model: RefinableModel) -> np.ndarray:
@@ -502,34 +391,25 @@ def _groups(model: RefinableModel) -> np.ndarray:
 
 
 def _set_groups(model: RefinableModel, groups: np.ndarray, changed: np.ndarray | None = None) -> None:
-    """Set the assignment probabilities so that each assignment has nearly all its mass on one group.
+    """Give nearly all probability of each assignment to one group.
 
-    ``changed`` is a boolean array ``(B,)``. If it is given, only these assignments change.
+    With ``changed``, a boolean array ``(B,)``, only these assignments of an SVI model change. After training, an SVI
+    model can have mixed assignments: an observed dimension then uses a mix of the hyperparameters of two DP atoms. A
+    move must not change the assignments that it does not move.
     """
+    rows = np.arange(len(groups))
+    if changed is not None and isinstance(model, SVIDPGPLVM):
+        rows = np.flatnonzero(changed)
     logits = model.dp.phi_logits
-    rows = np.arange(len(groups)) if changed is None else np.flatnonzero(changed)
+    index = torch.as_tensor(rows, device=logits.device)
     with torch.no_grad():
-        if changed is None:
-            logits.zero_()
-        else:
-            logits[torch.as_tensor(rows, device=logits.device)] = 0.0
-        logits[torch.as_tensor(rows, device=logits.device), torch.as_tensor(groups[rows], device=logits.device)] = (
-            GROUP_LOGIT
-        )
-
-
-def _moved(model: RefinableModel, selected: np.ndarray) -> np.ndarray | None:
-    """Return the assignments that a move sets: all for a collapsed model, the selected ones for an SVI model.
-
-    An SVI model can have mixed assignments after training: an observed dimension then uses a mix of the
-    hyperparameters of two DP atoms. A move must not change the assignments that it does not move.
-    """
-    return selected if isinstance(model, SVIDPGPLVM) else None
+        logits[index] = 0.0
+        logits[index, torch.as_tensor(groups[rows], device=logits.device)] = GROUP_LOGIT
 
 
 def _per_assignment(model: RefinableModel, bounds: torch.Tensor) -> torch.Tensor:
     """Sum a matrix ``(B', D)`` over the observed dimensions of each assignment. The result is ``(B', B)``."""
-    blocks = _block_matrix(model)
+    blocks = model.dp.phi_mask
     return bounds if blocks is None else bounds @ blocks
 
 
@@ -551,7 +431,7 @@ def _stick_terms(model: RefinableModel) -> torch.Tensor:
 def _relevance(model: RefinableModel) -> np.ndarray:
     """Return the relevance of each latent dimension: its largest ARD weight times the variance of its means."""
     with torch.no_grad():
-        ard_weights = model.assignments @ _ard_weights(model, [positive(atoms) for atoms in _atoms(model)])
+        ard_weights = model.assignments @ _ard_weights(model, model._hyperparameters())
         return (ard_weights.max(dim=0).values * model.latent_mean.var(dim=0)).cpu().numpy()
 
 
@@ -561,29 +441,23 @@ def _present_terms(model: RefinableModel, bounds: _Bounds) -> torch.Tensor:
     The terms are the bound of its observed dimensions with their expected hyperparameters, the expected log weight
     of its DP components, and the entropy of its assignment probabilities.
     """
-    phi = model.assignments
-    dims = torch.arange(phi.shape[0], device=phi.device)
-    own = bounds.pairs([phi @ positive(atoms) for atoms in _atoms(model)], dims)
+    values = _expected(model)
+    own = bounds.pairs(values, torch.arange(values[0].shape[0], device=values[0].device))
     rows = torch.softmax(model.dp.phi_logits, dim=-1)
     return _per_assignment(model, own.unsqueeze(0))[0] + rows @ _stick_terms(model) + multinomial_entropy(rows)
 
 
 def _reassign(model: RefinableModel, groups: np.ndarray) -> bool:
     bounds = _bounds(model)
-    matrix = _per_assignment(model, bounds.matrix([positive(atoms) for atoms in _atoms(model)]))
-    terms = matrix + _stick_terms(model).unsqueeze(-1)
+    terms = _per_assignment(model, bounds.matrix(model._hyperparameters())) + _stick_terms(model).unsqueeze(-1)
     new = terms.argmax(dim=0).cpu().numpy()
+    changed = new != groups
     if isinstance(model, SVIDPGPLVM):
         # A mixed assignment moves only if one group is better than the mix.
-        better = (terms.max(dim=0).values > _present_terms(model, bounds)).cpu().numpy()
-        changed = better & (new != groups)
-        if not changed.any():
-            return False
-        _set_groups(model, np.where(changed, new, groups), changed)
-        return True
-    if (new == groups).all():
+        changed &= (terms.max(dim=0).values > _present_terms(model, bounds)).cpu().numpy()
+    if not changed.any():
         return False
-    _set_groups(model, new)
+    _set_groups(model, new, changed)
     return True
 
 
@@ -592,14 +466,14 @@ def _merge(model: RefinableModel, groups: np.ndarray, rng: np.random.Generator) 
     if len(used) < 2:
         return False
     bounds = _bounds(model)
-    matrix = _per_assignment(model, bounds.matrix([positive(atoms) for atoms in _atoms(model)])).cpu().numpy()
+    matrix = _per_assignment(model, bounds.matrix(model._hyperparameters())).cpu().numpy()
     pairs = [(source, target) for source in used for target in used if source != target]
     loss = np.array([(matrix[source] - matrix[target])[groups == source].sum() for source, target in pairs])
     weights = np.exp(-(loss - loss.min()) / MERGE_SCALE)
     source, target = pairs[rng.choice(len(pairs), p=weights / weights.sum())]
     new = groups.copy()
     new[groups == source] = target
-    _set_groups(model, new, _moved(model, groups == source))
+    _set_groups(model, new, groups == source)
     return True
 
 
@@ -628,15 +502,15 @@ def _split(model: RefinableModel, groups: np.ndarray, rng: np.random.Generator) 
     new[members[parts == 1]] = new_group
     part_of_dim = torch.as_tensor(np.repeat(parts, mask_size), device=model.x_u.device)
     with torch.no_grad():
-        for atoms, value in zip(_atoms(model), raw, strict=True):
+        for atoms, value in zip(model._raw_hyperparameters(), raw, strict=True):
             atoms[group] = value[part_of_dim == 0].mean(dim=0)
             atoms[new_group] = value[part_of_dim == 1].mean(dim=0)
-        both = [positive(atoms)[[group, new_group]] for atoms in _atoms(model)]
+        both = [atoms[[group, new_group]] for atoms in model._hyperparameters()]
         matrix = bounds.matrix(both)[:, dims_tensor]
         best = matrix.reshape(2, len(members), mask_size).sum(dim=-1).argmax(dim=0).cpu().numpy()
     if len(set(best.tolist())) == 2:
         new[members] = np.where(best == 0, group, new_group)
-    _set_groups(model, new, _moved(model, groups == group))
+    _set_groups(model, new, groups == group)
     return True
 
 
@@ -654,7 +528,7 @@ def _reset(model: RefinableModel, groups: np.ndarray, rng: np.random.Generator) 
         left = leading_eigenvectors(residuals - residuals.mean(axis=0), component + 1)[:, component]
         new = torch.as_tensor(left * math.sqrt(len(left)), dtype=model.x_mean.dtype)
         nearest = torch.cdist(model.x_u, model.x_mean).argmin(dim=1)
-        raw_value = float(_inverse_positive(torch.tensor(RESET_VALUE, dtype=torch.float64)))
+        raw_value = float(inverse_positive(torch.tensor(RESET_VALUE, dtype=torch.float64)))
         model.x_mean[:, latent_dim] = new.to(model.x_mean.device)
         model.x_u[:, latent_dim] = model.x_mean[nearest, latent_dim]
         model.x_covar_raw[:, latent_dim] = raw_value
@@ -678,8 +552,8 @@ def _rotate(model: RefinableModel, rng: np.random.Generator) -> bool:
             points[:, second] = -sin * a + cos * b
         for raw in (model.x_covar_raw, *_ard_atoms(model)):
             a, b = positive(raw[:, first]), positive(raw[:, second])
-            raw[:, first] = _inverse_positive(cos * cos * a + sin * sin * b)
-            raw[:, second] = _inverse_positive(sin * sin * a + cos * cos * b)
+            raw[:, first] = inverse_positive(cos * cos * a + sin * sin * b)
+            raw[:, second] = inverse_positive(sin * sin * a + cos * cos * b)
     return True
 
 
@@ -699,7 +573,7 @@ def _propose(model: RefinableModel, name: MoveName, rng: np.random.Generator) ->
     return _rotate(model, rng)
 
 
-def _check_model(model: object) -> None:
+def check_refinable(model: object) -> None:
     """Raise an error if :func:`refine` cannot change the model."""
     if isinstance(model, DPGPLVM):
         return
@@ -738,12 +612,11 @@ def refine(
 
     For an :class:`~dp_gp_lvm.SVIDPGPLVM`, these things are different:
 
-    - Each evaluation of the L-BFGS steps first sets q(U) to its optimum, as the L-BFGS steps of
-      ``fit(..., inducing="after-adam")`` do. L-BFGS changes only the other parameters.
+    - The L-BFGS steps minimise the objective at the optimum of q(U), as the L-BFGS steps of
+      ``fit(..., inducing="after-adam")`` do. They change only the other parameters.
     - The objective that decides is :meth:`~dp_gp_lvm.svi.SVIModel.evaluate`, as in
       :func:`~dp_gp_lvm.fit_restarts`. It uses other samples than the training. Thus, a move that only fits the
       fixed samples of the training does not stay.
-    - A rejected trial also puts back all buffers and the state of the sample generator.
     - The gain of the moves is very different from one restart to the next, and the restart with the lowest
       objective is frequently not the best one after the moves. Thus, use the function after each restart, and
       compare the results. For a :class:`~dp_gp_lvm.DPGPLVM`, use it on the best model of
@@ -803,7 +676,7 @@ def refine(
     ...     results.append((refine(model, iterations=1500, seed=seed).objective, model))
     >>> objective, model = min(results, key=lambda result: result[0])
     """
-    _check_model(model)
+    check_refinable(model)
     if moves is None:
         moves = SVI_DEFAULT_MOVES if isinstance(model, SVIDPGPLVM) else DEFAULT_MOVES
     moves = tuple(moves)
@@ -811,55 +684,23 @@ def refine(
     if unknown or not moves:
         msg = f"Each move must be one of {get_args(MoveName.__value__)}, with at least one move. The moves are {moves}."
         raise ValueError(msg)
-    held = [model.u_mean, model.u_tril_raw] if isinstance(model, SVIDPGPLVM) else []
-    flags = [parameter.requires_grad for parameter in held]
-    for parameter in held:
-        parameter.requires_grad_(False)
-    try:
-        return _refine(model, iterations, moves, trial_iterations, np.random.default_rng(seed), callback)
-    finally:
-        for parameter, flag in zip(held, flags, strict=True):
-            parameter.requires_grad_(flag)
+    with training_objective(model, optimal=True) as objective:
+        return _refine(model, objective, iterations, moves, trial_iterations, np.random.default_rng(seed), callback)
 
 
 def _refine(
     model: RefinableModel,
+    objective: Callable[[], torch.Tensor],
     iterations: int,
     moves: tuple[MoveName, ...],
     trial_iterations: int,
     rng: np.random.Generator,
     callback: Callable[[Move], None] | None,
 ) -> Refinement:
-    """Do the trials of :func:`refine`. q(U) of an SVI model does not track gradients here."""
+    """Do the trials of :func:`refine` with the objective of :func:`~dp_gp_lvm.training.training_objective`."""
     parameters = [parameter for parameter in model.parameters() if parameter.requires_grad]
-    if isinstance(model, SVIDPGPLVM):
-        svi_model = model
-
-        def training_objective() -> torch.Tensor:
-            svi_model.optimise_inducing_distribution()
-            return svi_model.objective()
-
-        def objective() -> float:
-            with torch.no_grad():
-                # The last evaluation of the optimiser can be at a point that the line search rejected.
-                svi_model.optimise_inducing_distribution()
-                return float(svi_model.evaluate())
-
-        def first_objective() -> float:
-            with torch.no_grad():
-                return float(svi_model.evaluate())
-
-    else:
-        training_objective = model.objective
-
-        def objective() -> float:
-            with torch.no_grad():
-                return float(model.objective())
-
-        first_objective = objective
-
-    initial = best = first_objective()
-    state = _snapshot(model)
+    initial = best = final_objective(model)
+    state = copy.deepcopy(model.state_dict())
     records: list[Move] = []
     remaining, index, idle = iterations, 0, 0
     changed = False  # True if the function kept a move after the last trial of "train".
@@ -871,22 +712,24 @@ def _refine(
         except torch.linalg.LinAlgError:
             possible = False
         if not possible:
-            _restore(model, state)
+            model.load_state_dict(state)
             idle += 1
             continue
         idle = 0
         history: list[float] = []
         try:
-            _lbfgs_steps(training_objective, parameters, min(trial_iterations, remaining), history.append)
-            new = objective()
+            _lbfgs_steps(objective, parameters, min(trial_iterations, remaining), history.append)
+            if isinstance(model, SVIDPGPLVM):
+                model.optimise_inducing_distribution()
+            new = final_objective(model)
         except torch.linalg.LinAlgError:
             new = math.nan
         remaining -= max(len(history), 1)
         accepted = new < best - MIN_IMPROVEMENT
         if accepted:
-            best, state = new, _snapshot(model)
+            best, state = new, copy.deepcopy(model.state_dict())
         else:
-            _restore(model, state)
+            model.load_state_dict(state)
         changed = name != "train" and (accepted or changed)
         records.append(Move(name, accepted, new, len(history)))
         if callback is not None:

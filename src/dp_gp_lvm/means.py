@@ -24,9 +24,9 @@ from typing import Self, override
 
 import torch
 from torch import nn
+from torch.nn import functional
 
-from dp_gp_lvm._numerics import as_tensor, inverse_softplus, positive
-from dp_gp_lvm.distributions import log_normal_log_pdf
+from dp_gp_lvm._numerics import raw_parameters, transpose
 from dp_gp_lvm.kernels import ARDRBFKernel, Kernel
 
 __all__ = ["ConstantMean", "LinearMean", "MeanFunction", "PsiMeanFunction"]
@@ -108,11 +108,6 @@ class MeanFunction(ABC):
         The weight is zero only if the mean function does not depend on that input dimension. The models add these
         weights to the ARD weights of the kernel.
         """
-
-    @property
-    def prior_log_likelihood(self) -> torch.Tensor:
-        """The sum of the standard log-normal log densities of all hyperparameters."""
-        return log_normal_log_pdf(self.weight_variances).sum()
 
     def select(self, index: slice | torch.Tensor) -> Self:
         """Return the mean functions of some batch entries.
@@ -221,8 +216,8 @@ class PsiMeanFunction(MeanFunction):
         """
 
     @abstractmethod
-    def expected_basis_product(self, latent_mean: torch.Tensor, latent_variance: torch.Tensor) -> torch.Tensor:
-        """Return the expected products ``Σ_n E[h(x_n) h(x_n)ᵀ]`` of the basis functions, summed over the data.
+    def basis_covariance(self, latent_mean: torch.Tensor, latent_variance: torch.Tensor) -> torch.Tensor:
+        """Return the covariances ``Σ_n Cov[h(x_n)]`` of the basis functions under q(X), summed over the data.
 
         Parameters
         ----------
@@ -234,18 +229,18 @@ class PsiMeanFunction(MeanFunction):
         Returns
         -------
         torch.Tensor
-            The expectations, with the shape ``(K, K)``.
+            The covariances, with the shape ``(K, K)``.
         """
 
     @abstractmethod
-    def expected_kernel_product(
+    def kernel_covariance(
         self,
         kernel: ARDRBFKernel,
         inducing_input: torch.Tensor,
         latent_mean: torch.Tensor,
         latent_variance: torch.Tensor,
     ) -> torch.Tensor:
-        """Return the expected products ``Σ_n E[k(X_u, x_n) h(x_n)ᵀ]`` with the kernel, summed over the data.
+        """Return the covariances ``Σ_n Cov[k(X_u, x_n), h(x_n)]`` with the kernel under q(X), summed over the data.
 
         Parameters
         ----------
@@ -261,7 +256,7 @@ class PsiMeanFunction(MeanFunction):
         Returns
         -------
         torch.Tensor
-            The expectations, with the shape ``(B, M, K)``.
+            The covariances, with the shape ``(B, M, K)``.
         """
 
 
@@ -302,21 +297,22 @@ class ConstantMean(PsiMeanFunction):
         return self.basis(latent_mean)
 
     @override
-    def expected_basis_product(self, latent_mean: torch.Tensor, latent_variance: torch.Tensor) -> torch.Tensor:
-        """Return the number of latent points: the sum of ``E[h(x_n) h(x_n)ᵀ]`` over the data."""
-        basis = self.expected_basis(latent_mean, latent_variance)
-        return basis.T @ basis
+    def basis_covariance(self, latent_mean: torch.Tensor, latent_variance: torch.Tensor) -> torch.Tensor:
+        """Return zero: the basis function does not depend on the latent point."""
+        del latent_variance
+        return latent_mean.new_zeros(1, 1)
 
     @override
-    def expected_kernel_product(
+    def kernel_covariance(
         self,
         kernel: ARDRBFKernel,
         inducing_input: torch.Tensor,
         latent_mean: torch.Tensor,
         latent_variance: torch.Tensor,
     ) -> torch.Tensor:
-        """Return ``Σ_n E[k(X_u, x_n)]``: the sum of the Psi-1 statistic over the data."""
-        return kernel.psi_1(inducing_input, latent_mean, latent_variance).sum(dim=1).unsqueeze(-1)
+        """Return zeros: the basis function does not depend on the latent point."""
+        del latent_variance
+        return latent_mean.new_zeros(kernel.batch_size, inducing_input.shape[0], 1)
 
 
 @dataclass(frozen=True, eq=False)
@@ -361,64 +357,44 @@ class LinearMean(PsiMeanFunction):
         return self.basis(latent_mean)
 
     @override
-    def expected_basis_product(self, latent_mean: torch.Tensor, latent_variance: torch.Tensor) -> torch.Tensor:
-        """Return ``Σ_n E[h(x_n) h(x_n)ᵀ]``, with ``E[x_n x_nᵀ] = μ_n μ_nᵀ + diag(s_n)``."""
-        basis = self.expected_basis(latent_mean, latent_variance)
-        variance = latent_variance.sum(dim=0)
-        return basis.T @ basis + torch.diag(torch.cat([torch.zeros_like(variance[:1]), variance]))
+    def basis_covariance(self, latent_mean: torch.Tensor, latent_variance: torch.Tensor) -> torch.Tensor:
+        """Return ``Σ_n Cov[(1, x_n)]``: a diagonal matrix with a zero and the sums of the variances."""
+        del latent_mean
+        return torch.diag(functional.pad(latent_variance.sum(dim=0), (1, 0)))
 
     @override
-    def expected_kernel_product(
+    def kernel_covariance(
         self,
         kernel: ARDRBFKernel,
         inducing_input: torch.Tensor,
         latent_mean: torch.Tensor,
         latent_variance: torch.Tensor,
     ) -> torch.Tensor:
-        """Return ``Σ_n E[k(X_u, x_n) h(x_n)ᵀ]``."""
-        offset = kernel.psi_1(inducing_input, latent_mean, latent_variance).sum(dim=1).unsqueeze(-1)
-        return torch.cat([offset, kernel.psi_1_times_input(inducing_input, latent_mean, latent_variance)], dim=-1)
+        """Return ``Σ_n Cov[k(X_u, x_n), (1, x_n)]``.
+
+        The kernel times the Gaussian q(x_n) is an unnormalised Gaussian. Its integral is the Psi-1 statistic. Its
+        mean is ``μ + u (z - μ) / (1 + u)`` for the inducing input ``z``, with ``u = γ s``. Thus, the covariance is the
+        Psi-1 statistic times the second term.
+        """
+        centre = inducing_input.detach().mean(dim=0)
+        psi_1 = transpose(kernel.psi_1(inducing_input, latent_mean, latent_variance))
+        u = kernel.ard_weights.unsqueeze(1) * latent_variance  # (B, N, Q)
+        ratio = u / (1.0 + u)
+        slopes = (psi_1 @ ratio) * (inducing_input - centre) - psi_1 @ (ratio * (latent_mean - centre))
+        return functional.pad(slopes, (1, 0))
 
 
 def total_ard_weights(kernel: Kernel, mean_function: MeanFunction | None) -> torch.Tensor:
-    """Return the ARD weights of a kernel plus the weights of a mean function.
+    """Return the ARD weights of a kernel plus those of a mean function, with the shape ``(B, Q)``.
 
     A weight is zero only if the function does not depend on that input dimension. This is the rule of
     :class:`~dp_gp_lvm.SumKernel`, because a mean function adds its covariance to the kernel.
-
-    Parameters
-    ----------
-    kernel : Kernel
-        The kernel batch.
-    mean_function : MeanFunction or None
-        The mean function batch, or ``None`` for a zero mean.
-
-    Returns
-    -------
-    torch.Tensor
-        The ARD weights, with the shape ``(B, Q)``.
     """
     return kernel.ard_weights if mean_function is None else kernel.ard_weights + mean_function.ard_weights
 
 
 def check_mean_function[T: MeanFunction](mean_function: T | None) -> T:
-    """Return a mean function, or raise an error for a zero mean.
-
-    Parameters
-    ----------
-    mean_function : MeanFunction or None
-        The mean function of a model.
-
-    Returns
-    -------
-    MeanFunction
-        The same mean function.
-
-    Raises
-    ------
-    ValueError
-        If the model has a zero mean.
-    """
+    """Return the mean function of a model. Raise a ``ValueError`` if the model has a zero mean."""
     if mean_function is None:
         msg = "The model has a zero mean. To get the weights, give it a mean function, for example LinearMean."
         raise ValueError(msg)
@@ -426,20 +402,7 @@ def check_mean_function[T: MeanFunction](mean_function: T | None) -> T:
 
 
 def count_weights(family: type[MeanFunction] | None, num_input_dims: int) -> int:
-    """Return the number of weights ``K`` of a mean function family.
-
-    Parameters
-    ----------
-    family : type of MeanFunction or None
-        The mean function family, or ``None`` for a zero mean.
-    num_input_dims : int
-        The number of input dimensions ``Q``.
-
-    Returns
-    -------
-    int
-        The number of weights. It is zero for a zero mean.
-    """
+    """Return the number of weights ``K`` of a mean function family for ``Q`` input dimensions. ``None`` has zero."""
     if family is None:
         return 0
     return sum(math.prod(shape) for shape in family.hyperparameter_shapes(num_input_dims).values())
@@ -451,76 +414,24 @@ def raw_mean_parameters(
     batch: int,
     dtype: torch.dtype,
     device: torch.device | str | None,
-) -> nn.ParameterDict | None:
-    """Return the raw weight variances of the mean function of the mapping from the latent space to the data.
+) -> nn.ParameterDict:
+    """Return the raw weight variances of a mean function of ``Q`` latent dimensions. The result is empty for ``None``.
 
     Each variance starts at ``1 / Q``. With the N(0, 1) prior on the latent space, the sum of the slopes then has a
     first variance of 1, as the kernel has.
-
-    Parameters
-    ----------
-    family : type of MeanFunction or None
-        The mean function family, or ``None`` for a zero mean.
-    num_input_dims : int
-        The number of latent dimensions ``Q``.
-    batch : int
-        The size of the batch dimension.
-    dtype : torch.dtype
-        The floating point type of the parameters.
-    device : torch.device or str, optional
-        The device of the parameters.
-
-    Returns
-    -------
-    torch.nn.ParameterDict or None
-        One raw parameter with the shape ``(batch, K)`` for each hyperparameter, or ``None`` for a zero mean.
     """
-    if family is None:
-        return None
-    parameters = nn.ParameterDict()
-    for name, shape in family.hyperparameter_shapes(num_input_dims).items():
-        raw = inverse_softplus(1.0 / num_input_dims, (batch, *shape))
-        parameters[name] = nn.Parameter(as_tensor(raw, dtype=dtype, device=device))
-    return parameters
-
-
-def positive_mean_parameters(raw: nn.ParameterDict | None) -> dict[str, torch.Tensor]:
-    """Return the weight variances from the raw parameters of a mean function.
-
-    Parameters
-    ----------
-    raw : torch.nn.ParameterDict or None
-        The raw parameters, or ``None`` for a zero mean.
-
-    Returns
-    -------
-    dict of str to torch.Tensor
-        The positive value of each hyperparameter. It is empty for a zero mean.
-    """
-    return {} if raw is None else {name: positive(value) for name, value in raw.items()}
+    shapes = {} if family is None else family.hyperparameter_shapes(num_input_dims)
+    return raw_parameters(shapes, batch, 1.0 / num_input_dims, dtype=dtype, device=device)
 
 
 def weight_moments(
     mean_function: MeanFunction, whitened_mean: torch.Tensor, whitened_variance: torch.Tensor
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Return the posterior means and variances of the weights from the whitened inducing variables.
+    """Return the posterior means and variances of the weights from the whitened inducing variables, each ``(D, K)``.
 
-    The scaled basis functions are the last ``K`` inducing variables of a model with a mean function. Their prior is a
-    standard normal distribution.
-
-    Parameters
-    ----------
-    mean_function : MeanFunction
-        The batch of mean functions. The batch size is ``D``, or 1 if all observed dimensions share it.
-    whitened_mean : torch.Tensor
-        The means of the whitened inducing variables, with the shape ``(D, M + K)``.
-    whitened_variance : torch.Tensor
-        The variances of the whitened inducing variables, with the shape ``(D, M + K)`` or ``(1, M + K)``.
-
-    Returns
-    -------
-    tuple of torch.Tensor
-        The means and the variances of the weights, each with the shape ``(D, K)``.
+    The scaled basis functions are the last ``K`` inducing variables, and their prior is a standard normal distribution.
+    ``whitened_mean`` has the shape ``(D, M + K)``, and ``whitened_variance`` has the same shape or ``(1, M + K)``. The
+    batch size of the mean functions is ``D``, or one if all observed dimensions share the mean function.
     """
     prior, size = mean_function.weight_variances, mean_function.num_weights
     mean = torch.sqrt(prior) * whitened_mean[:, -size:]

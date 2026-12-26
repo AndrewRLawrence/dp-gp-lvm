@@ -146,9 +146,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             ("linear interpolation", part, all_scores(truth, interpolate(part_times, train_times, y_train), trending))
         )
         rows.append(("straight line", part, all_scores(truth, line, trending)))
+    config = {name: getattr(args, name) for name in ("sequence", "frame_step", "gap", "horizon")} | vars(run)
     for label in args.models:
         result = f"{label}_cmu_dynamics_seq{args.sequence}"
-        if not store.skip(result):
+        if not store.skip(result, config):
             trained = train(partial(build_model, label, y_train, run, train_times), run, label)
             arrays: dict[str, np.ndarray | float] = {**trained.arrays()}
             for part, (part_times, truth) in held_out.items():
@@ -158,8 +159,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 arrays |= {f"{part}_latent_mean": prediction.latent_mean.cpu().numpy(), f"{part}_times": part_times}
                 values = all_scores(truth, mean, trending, variance)
                 arrays |= {f"{part}_{key}": value for key, value in values.items()}
-            config = {"sequence": args.sequence, "frame_step": args.frame_step, **vars(run), **trained.config()}
-            store.save(result, config, y_train=y_train, train_times=train_times, trending=trending, **arrays)
+            arrays |= {"y_train": y_train, "train_times": train_times, "trending": trending}
+            store.save(result, config | trained.config(), **arrays)
         saved = store.load(result)
         keys = ("rmse", "trend_rmse", "log_density")
         rows.extend(
@@ -180,11 +181,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def plot_latent_space(saved: dict[str, np.ndarray], num_dims: int = 3) -> None:
-    """Plot the latent dimensions with the largest ARD weights against the time, with the predicted frames."""
+    """Plot the most relevant latent dimensions against the time, with the predicted frames."""
     import matplotlib.pyplot as plt
 
-    relevance = saved["ard_weights"].reshape(-1, saved["x_mean"].shape[1]).max(axis=0)
-    for q in np.argsort(relevance)[::-1][:num_dims]:
+    for q in saved["used_latent_dims"][:num_dims]:
         (line,) = plt.plot(saved["train_times"], saved["x_mean"][:, q], ".", label=f"Latent dimension {q}")
         for part in ("gap", "future"):
             plt.plot(saved[f"{part}_times"], saved[f"{part}_latent_mean"][:, q], "x", color=line.get_color())

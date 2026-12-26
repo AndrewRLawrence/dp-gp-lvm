@@ -11,10 +11,8 @@ Each data set has its own source and licence. Check the licence before you use a
 | `frey_faces/frey_rawface.mat` | 1965 grey-scale images of one face, each 28 x 20 pixels. | Brendan Frey, via Sam Roweis's data page. | Public research data set. |
 | `colposcopy/*.csv` | Quality Assessment of Digital Colposcopies: 62 attributes and 7 expert assessments for 3 modalities. | UCI Machine Learning Repository, <https://archive.ics.uci.edu/dataset/384> | CC BY 4.0 |
 | `skin_cancer_mnist/hmnist_8_8_L.csv` | Skin cancer MNIST: HAM10000 images, scaled to 8 x 8 luminance pixels. | Kaggle "Skin Cancer MNIST: HAM10000", from Tschandl et al. (2018), <https://doi.org/10.7910/DVN/DBW86T> | CC BY-NC 4.0 |
-| `skin_cancer_mnist/*_conditions_data_*.npy` | Cached subsets of the file above: one image of each condition in each row. | Derived from the file above with the legacy random stream. | CC BY-NC 4.0 |
 
 ## Notes
 
 - The PoseTrack and horse motion capture data of the paper are not available here.
-- The three-condition cache files use the legacy prefix `two_conditions_data_`. The readers keep this name.
 - To use a different directory, set the `DP_GP_LVM_DATA` environment variable.

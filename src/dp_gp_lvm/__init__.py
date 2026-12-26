@@ -9,6 +9,7 @@ from importlib.metadata import version
 from dp_gp_lvm.dimensions import used_latent_dims
 from dp_gp_lvm.dirichlet_process import DirichletProcess
 from dp_gp_lvm.dp_gp_lvm import DPGPLVM
+from dp_gp_lvm.estimator import Estimator
 from dp_gp_lvm.gplvm import MRD, BayesianGPLVM
 from dp_gp_lvm.kernels import (
     ARDLinearKernel,
@@ -66,6 +67,7 @@ __all__ = [
     "BetaLikelihood",
     "ConstantMean",
     "DirichletProcess",
+    "Estimator",
     "GPPrior",
     "GaussianLikelihood",
     "InputPrediction",

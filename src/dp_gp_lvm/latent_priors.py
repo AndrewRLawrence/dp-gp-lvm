@@ -5,15 +5,19 @@ other terms use only the marginal mean and variance of each latent point. Thus, 
 from the free parameters of q(X) to the marginals, and the KL divergence.
 
 The GP prior is the dynamical prior of Damianou et al. (2016), section 3.3.2. Each latent dimension is a function of
-an observed input, for example the time:
+an observed input, for example the time. The best Gaussian q(X) has the form of an exact GP regression: each latent
+point has one pseudo-observation :math:`\tilde x_{nq}` with the noise variance :math:`r_{nq}`.
 
 .. math::
 
     p(X \mid t) = \prod_q N(x_q \mid 0, K_t), \qquad
-    q(X) = \prod_q N(x_q \mid K_t \bar\mu_q, (K_t^{-1} + \Lambda_q)^{-1})
+    q(x_q) \propto N(x_q \mid 0, K_t) \prod_n N(\tilde x_{nq} \mid x_{nq}, r_{nq})
 
-The free parameters are :math:`\bar\mu` and the diagonal of :math:`\Lambda_q`, so their number is the same as for the
-standard normal prior.
+The pseudo-observations and their noise variances are the free parameters, so their number is the same as for the
+standard normal prior. Damianou et al. have the free parameters :math:`\Lambda_q = R_q^{-1}` and
+:math:`\bar\mu_q = (K_t + R_q)^{-1} \tilde x_q`, with :math:`R_q = \mathrm{diag}(r_q)`. The two forms give the same
+distributions. But the pseudo-observations have the scale of the latent points, and the training converges faster with
+them.
 
 A mean function with Gaussian weights, for example a linear trend, adds its covariance to :math:`K_t`. The prior
 integrates the weights out (Rasmussen and Williams 2006, eq. 2.40), so the equations above do not change.
@@ -21,27 +25,32 @@ integrates the weights out (Rasmussen and Williams 2006, eq. 2.40), so the equat
 
 from __future__ import annotations
 
-import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
-from typing import ClassVar, override
+from typing import ClassVar, NamedTuple, override
 
 import numpy as np
 import torch
 from torch import nn
 
-from dp_gp_lvm._numerics import DTYPE, ArrayInput, as_tensor, positive, solve_lower
+from dp_gp_lvm._numerics import (
+    DTYPE,
+    JITTER,
+    ArrayInput,
+    add_identity,
+    as_tensor,
+    check_dtype,
+    inverse_lower,
+    inverse_softplus,
+    positive,
+    transpose,
+)
 from dp_gp_lvm.distributions import kl_standard_normal
 from dp_gp_lvm.kernels import ARDRBFKernel, Kernel, KernelFamily
 from dp_gp_lvm.means import MeanFunction
 
-__all__ = ["INITIAL_LAMBDA", "GPPrior", "JointLatents", "LatentPrior", "StandardNormalPrior"]
-
-#: The initial value of the diagonal of ``Λ`` for the GP prior. The first q(X) is the GP regression on the initial
-#: means with the noise variance ``1 / Λ``. The marginal variance is 0.5 for a point that is far from the other points,
-#: and less for a point that has near points.
-INITIAL_LAMBDA = 1.0
+__all__ = ["GPPrior", "JointLatents", "LatentPrior", "Posterior", "StandardNormalPrior"]
 
 #: The number of length scales of the time kernel in the range of the inputs, for the initial ARD weights.
 INITIAL_LENGTH_SCALES = 10.0
@@ -49,6 +58,10 @@ INITIAL_LENGTH_SCALES = 10.0
 #: The number of periods in the range of the inputs, for the initial period of a periodic time kernel. This is the
 #: longest period that occurs two times in the data. A first value that is too short stays at a short period.
 INITIAL_PERIODS = 2.0
+
+#: The maximum number of points in a batch of sequences, if a batch has more than one sequence. The kernel has a value
+#: for each pair of points in a batch, also for the pairs in different sequences, so a larger batch is slower.
+SEQUENCE_BATCH = 128
 
 #: The start of the name of each hyperparameter of the mean function, for example ``"mean_slope_variance"``.
 MEAN_PREFIX = "mean_"
@@ -83,6 +96,14 @@ class JointLatents:
     coupled: bool
 
 
+class Posterior(NamedTuple):
+    """The marginal means and variances of q(X), each with the shape ``(N, Q)``, and the KL divergence to the prior."""
+
+    mean: torch.Tensor
+    variance: torch.Tensor
+    kl: torch.Tensor
+
+
 class LatentPrior(nn.Module, ABC):
     """The base class for a prior p(X) on the latent space with a Gaussian q(X).
 
@@ -98,45 +119,36 @@ class LatentPrior(nn.Module, ABC):
     ----------
     coupled : bool
         True if the prior couples the points. The fit of test data then changes q(X) of the training points too.
+    initial_test_variances : tuple of float
+        The first values of the free variances of the test points. A fit of test data starts one time from each value.
+        It keeps the result with the highest lower bound.
     """
 
     coupled: ClassVar[bool] = False
+    initial_test_variances: ClassVar[tuple[float, ...]] = (1.0, 0.01)
 
     @abstractmethod
     def check_num_points(self, num_points: int) -> None:
         """Raise an error if the prior does not fit the number of training points ``N``."""
 
-    @abstractmethod
-    def initial_free_mean(self, mean: torch.Tensor) -> torch.Tensor:
-        """Return the free means that give the marginal means ``mean``, or values near them."""
-
-    @abstractmethod
-    def initial_free_variance(self, variance: float) -> float:
-        """Return the initial value of each free variance, for the marginal variance that the model asks for."""
-
-    @abstractmethod
     def initial_test_free_mean(
         self,
         mean: torch.Tensor,
+        free_mean: torch.Tensor,
+        free_variance: torch.Tensor,
         test_inputs: ArrayInput | None = None,
         test_sequence_ids: ArrayInput | None = None,
     ) -> torch.Tensor:
-        """Return the initial free means of the test points.
+        """Return the initial free means of the test points, with the shape ``(N*, Q)``.
 
-        ``mean`` has the marginal means that the model proposes for the test points, with the shape ``(N*, Q)``.
+        ``mean`` has the values that the model proposes. The default is to use them.
         """
+        del free_mean, free_variance, test_inputs, test_sequence_ids
+        return mean
 
     @abstractmethod
-    def mean(self, free_mean: torch.Tensor) -> torch.Tensor:
-        """Return the marginal means of q(X) for the free means."""
-
-    @abstractmethod
-    def variance(self, free_variance: torch.Tensor) -> torch.Tensor:
-        """Return the marginal variances of q(X) for the free variances."""
-
-    @abstractmethod
-    def kl(self, free_mean: torch.Tensor, free_variance: torch.Tensor) -> torch.Tensor:
-        """Return KL(q(X) || p(X)) as a scalar."""
+    def posterior(self, free_mean: torch.Tensor, free_variance: torch.Tensor) -> Posterior:
+        """Return the marginal means and variances of q(X), and KL(q(X) || p(X)) as a scalar."""
 
     @abstractmethod
     def joint(
@@ -175,40 +187,9 @@ class StandardNormalPrior(LatentPrior):
         """Do nothing. The prior fits each number of training points."""
 
     @override
-    def initial_free_mean(self, mean: torch.Tensor) -> torch.Tensor:
-        """Return ``mean``. The free means are the marginal means."""
-        return mean
-
-    @override
-    def initial_free_variance(self, variance: float) -> float:
-        """Return ``variance``. The free variances are the marginal variances."""
-        return variance
-
-    @override
-    def initial_test_free_mean(
-        self,
-        mean: torch.Tensor,
-        test_inputs: ArrayInput | None = None,
-        test_sequence_ids: ArrayInput | None = None,
-    ) -> torch.Tensor:
-        """Return ``mean``. The free means are the marginal means."""
-        del test_inputs, test_sequence_ids
-        return mean
-
-    @override
-    def mean(self, free_mean: torch.Tensor) -> torch.Tensor:
-        """Return the marginal means of q(X), which are the free means."""
-        return free_mean
-
-    @override
-    def variance(self, free_variance: torch.Tensor) -> torch.Tensor:
-        """Return the marginal variances of q(X), which are the free variances."""
-        return free_variance
-
-    @override
-    def kl(self, free_mean: torch.Tensor, free_variance: torch.Tensor) -> torch.Tensor:
-        """Return KL(q(X) || p(X)) for the factorised q(X) (supplemental eq. 32)."""
-        return kl_standard_normal(free_mean, free_variance)
+    def posterior(self, free_mean: torch.Tensor, free_variance: torch.Tensor) -> Posterior:
+        """Return the free means, the free variances, and KL(q(X) || p(X)) (supplemental eq. 32)."""
+        return Posterior(free_mean, free_variance, kl_standard_normal(free_mean, free_variance))
 
     @override
     def joint(
@@ -252,20 +233,12 @@ class StandardNormalPrior(LatentPrior):
         raise ValueError(msg)
 
 
-def _inverse_softplus(values: np.ndarray) -> np.ndarray:
-    """Return the raw values that the softplus function maps to ``values``. The formula is stable for large values."""
-    if np.any(values <= 0.0):
-        msg = f"Each initial value must be positive. The values are {values}."
-        raise ValueError(msg)
-    return values + np.log(-np.expm1(-values))
-
-
 class GPPrior(LatentPrior):
     r"""A Gaussian process prior on the latent space: each latent dimension is a function of an observed input.
 
     For sequence data, the input is the time. The prior is :math:`p(X \mid t) = \prod_q N(x_q \mid 0, K_t)`, where
     :math:`K_t` is the covariance matrix of a kernel on the inputs. All latent dimensions share the kernel. The
-    model learns the hyperparameters of the kernel.
+    model learns the hyperparameters of the kernel, so make a new prior for each model.
 
     Parameters
     ----------
@@ -277,7 +250,7 @@ class GPPrior(LatentPrior):
     mean_function : type of MeanFunction, optional
         The mean function of the inputs: :class:`~dp_gp_lvm.LinearMean` for a trend, or
         :class:`~dp_gp_lvm.ConstantMean` for an offset. The default is a zero mean. Far from the data, the forecast
-        with a zero mean goes back to zero. With a linear mean, it continues the trend. Each latent dimension and each
+        with a zero mean returns to zero. With a linear mean, it continues the trend. Each latent dimension and each
         sequence has its own weights. All of them share the prior variances of the weights.
     sequence_ids : array_like, optional
         The sequence of each training point, as integers with the shape ``(N,)``. Points of different sequences are
@@ -293,11 +266,11 @@ class GPPrior(LatentPrior):
         The names of the hyperparameters that the model does not learn. They keep their initial values. The default
         is ``("signal_variance",)`` for a kernel that has this hyperparameter. With a fixed signal variance of 1, the
         prior has a unit variance, as the standard normal prior. The ARD weights of the kernel on the latent space
-        then set the scale of each latent dimension. For a sum or a product of kernels, the default is to learn all
-        hyperparameters. Their names start with the position of the kernel, for example ``"k0_signal_variance"``.
+        then set the scale of each latent dimension. With a mean function, and for a sum or a product of kernels, the
+        default is to learn all hyperparameters, because the prior has more than one variance. The names of a sum or a
+        product start with the position of the kernel, for example ``"k0_signal_variance"``.
     dtype : torch.dtype, default torch.float64
-        The floating point type of the parameters. Use float64. With a different type, the prior gives a warning,
-        because the Cholesky factorisations can fail: the jitter is less than the resolution of float32.
+        The floating point type of the parameters. A type other than float64 gives a warning.
     device : torch.device or str, optional
         The device of the parameters.
 
@@ -315,8 +288,8 @@ class GPPrior(LatentPrior):
     have the free parameters of the ``N`` training points in their first rows. These rows then replace the values of
     the model.
 
-    The cost of one evaluation is ``O(Q N³)``. The prior does not need the inverse of ``K_t``. It uses the Cholesky
-    factor of ``B_q = I + Λ_q^½ K_t Λ_q^½``, which has no eigenvalue less than one.
+    The cost of one evaluation is ``O(Q N³)`` for a sequence with ``N`` points. The prior does not need the inverse of
+    ``K_t``. It uses the Cholesky factor of ``B_q = I + R_q^-½ K_t R_q^-½``, which has no eigenvalue less than one.
 
     The mean function gets the inputs on a scale where the training inputs are in the range from -1 to 1. Thus, the
     unit of the inputs does not change the prior of the weights. At the ends of the range, a linear mean function adds
@@ -333,6 +306,9 @@ class GPPrior(LatentPrior):
     """
 
     coupled: ClassVar[bool] = True
+    # The free variances are the noise of the pseudo-observations. The nearest training rows of a new sequence are not
+    # values of a smooth function, so with less noise, the KL divergence is very large at the start.
+    initial_test_variances: ClassVar[tuple[float, ...]] = (0.1,)
     inputs: torch.Tensor
     sequence_ids: torch.Tensor | None
 
@@ -349,15 +325,13 @@ class GPPrior(LatentPrior):
         device: torch.device | str | None = None,
     ) -> None:
         super().__init__()
-        if dtype != torch.float64:
-            msg = f"A GP prior needs float64. With {dtype}, the Cholesky factorisations can fail."
-            warnings.warn(msg, UserWarning, stacklevel=2)
-        self.register_buffer("inputs", self._as_inputs(inputs, dtype, device))
+        check_dtype(dtype)
+        self.register_buffer("inputs", self._as_inputs(inputs, dtype, device).clone())
         num_points, num_input_dims = self.inputs.shape
         if sequence_ids is None:
             self.register_buffer("sequence_ids", None)
         else:
-            self.register_buffer("sequence_ids", self._as_ids(sequence_ids, num_points, device))
+            self.register_buffer("sequence_ids", self._as_ids(sequence_ids, num_points, device).clone())
         self.kernel_family = kernel
         self.mean_function_family = mean_function
         shapes = kernel.hyperparameter_shapes(num_input_dims)
@@ -368,11 +342,10 @@ class GPPrior(LatentPrior):
         if unknown:
             msg = f"The prior has no hyperparameters with the names {unknown}. The names are {sorted(all_shapes)}."
             raise ValueError(msg)
-        fixed = ("signal_variance",) if fixed is None else fixed
+        if fixed is None:
+            fixed = ("signal_variance",) if mean_function is None else ()
         self.kernel_raw = self._raw_parameters(shapes, "", initial, fixed)
-        self.mean_raw = (
-            None if mean_function is None else self._raw_parameters(mean_shapes, MEAN_PREFIX, initial, fixed)
-        )
+        self.mean_raw = self._raw_parameters(mean_shapes, MEAN_PREFIX, initial, fixed)
 
     def _raw_parameters(
         self,
@@ -389,7 +362,7 @@ class GPPrior(LatentPrior):
         for name, shape in shapes.items():
             value = initial[prefix + name] if prefix + name in initial else self._default_initial(name, shapes)
             values = np.broadcast_to(np.asarray(value, dtype=np.float64), (1, *shape))
-            raw = as_tensor(_inverse_softplus(values), dtype=self.inputs.dtype, device=self.inputs.device)
+            raw = as_tensor(inverse_softplus(values), dtype=self.inputs.dtype, device=self.inputs.device)
             if prefix + name in fixed:
                 self.register_buffer(f"fixed_{prefix}{name}", raw)
             else:
@@ -408,16 +381,20 @@ class GPPrior(LatentPrior):
         if tensor.ndim != 2:
             msg = f"The inputs must have the shape (N,) or (N, P). The shape is {tuple(tensor.shape)}."
             raise ValueError(msg)
+        if not torch.isfinite(tensor).all():
+            msg = "The inputs must have finite values."
+            raise ValueError(msg)
         return tensor
 
     @staticmethod
     def _as_ids(ids: ArrayInput, num_points: int, device: torch.device | str | None) -> torch.Tensor:
         """Return sequence ids as integers with the shape ``(N,)``."""
-        tensor = torch.as_tensor(np.asarray(ids), dtype=torch.int64, device=device)
-        if tensor.shape != (num_points,):
-            msg = f"The sequence ids must have the shape ({num_points},). The shape is {tuple(tensor.shape)}."
+        values = np.asarray(ids.cpu() if isinstance(ids, torch.Tensor) else ids)
+        numeric = values.dtype.kind in "biuf" and bool(np.isfinite(values).all())
+        if values.shape != (num_points,) or not numeric or not np.array_equal(values, np.trunc(values)):
+            msg = f"The sequence ids must be {num_points} integers. The ids are {values}."
             raise ValueError(msg)
-        return tensor
+        return torch.as_tensor(values, dtype=torch.int64, device=device)
 
     def _default_initial(self, name: str, names: Collection[str]) -> float | np.ndarray:
         """Return the default initial value of a hyperparameter.
@@ -448,7 +425,7 @@ class GPPrior(LatentPrior):
     @property
     def mean_function(self) -> MeanFunction | None:
         """The mean function of the scaled inputs, or ``None`` for a zero mean. The batch size is one."""
-        if self.mean_function_family is None or self.mean_raw is None:
+        if self.mean_function_family is None:
             return None
         names = self.mean_function_family.hyperparameter_shapes(self.inputs.shape[1])
         return self.mean_function_family.build(self._positive_values(self.mean_raw, names, MEAN_PREFIX))
@@ -471,9 +448,12 @@ class GPPrior(LatentPrior):
         return (inputs - 0.5 * (low + high)) / half_range
 
     def _test_inputs(
-        self, test_inputs: ArrayInput | None, test_sequence_ids: ArrayInput | None
+        self, test_inputs: ArrayInput | None, test_sequence_ids: ArrayInput | None, num_points: int | None = None
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        """Return the test inputs ``(N*, P)`` and the test sequence ids ``(N*,)``, after checks."""
+        """Return the test inputs ``(N*, P)`` and the test sequence ids ``(N*,)``, after checks.
+
+        ``num_points`` is the number of test points, if the function must check the number of inputs.
+        """
         if test_inputs is None:
             msg = "The GP prior needs the inputs of the test points. Give the test inputs."
             raise ValueError(msg)
@@ -483,6 +463,9 @@ class GPPrior(LatentPrior):
                 f"The test inputs must have {self.inputs.shape[1]} dimensions, as the training inputs. "
                 f"They have {inputs.shape[1]}."
             )
+            raise ValueError(msg)
+        if num_points is not None and inputs.shape[0] != num_points:
+            msg = f"There are {num_points} test points, but {inputs.shape[0]} test inputs. Give one for each point."
             raise ValueError(msg)
         if self.sequence_ids is None:
             if test_sequence_ids is not None:
@@ -524,31 +507,52 @@ class GPPrior(LatentPrior):
         return self._covariance(self.inputs, self.sequence_ids)
 
     @staticmethod
-    def _cholesky_b(k: torch.Tensor, free_variance: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return ``Λ^½`` with the shape ``(Q, N)`` and the Cholesky factors of ``B_q`` with the shape ``(Q, N, N)``.
+    def _regression(k: torch.Tensor, free_mean: torch.Tensor, noise: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return ``F_q`` with ``F_qᵀ F_q = (K + R_q)⁻¹``, and the weights ``(K + R_q)⁻¹ x̃_q``.
 
-        ``Λ`` can be zero: that point then adds no evidence to q(X). The lower limit keeps the gradient of the square
-        root finite at zero.
+        ``k`` has the shape ``(..., N, N)``. ``free_mean``, ``noise``, and the weights have the shape ``(..., N, Q)``.
+        ``F`` has the shape ``(Q, ..., N, N)``.
         """
-        sqrt_lambda = torch.sqrt(free_variance.clamp_min(torch.finfo(free_variance.dtype).tiny)).T
-        eye = torch.eye(k.shape[0], dtype=k.dtype, device=k.device)
-        return sqrt_lambda, torch.linalg.cholesky(sqrt_lambda.unsqueeze(-1) * k * sqrt_lambda.unsqueeze(-2) + eye)
+        scale = torch.rsqrt(noise).movedim(-1, 0)
+        l_b = torch.linalg.cholesky(add_identity(scale.unsqueeze(-1) * k * scale.unsqueeze(-2)))
+        factor = inverse_lower(l_b) * scale.unsqueeze(-2)
+        weights = transpose(factor) @ (factor @ free_mean.movedim(-1, 0).unsqueeze(-1))
+        return factor, weights.squeeze(-1).movedim(0, -1)
 
     @staticmethod
-    def _variance(k: torch.Tensor, sqrt_lambda: torch.Tensor, l_b: torch.Tensor) -> torch.Tensor:
-        """Return the diagonal of ``S_q = K - K Λ^½ B⁻¹ Λ^½ K`` for each latent dimension, with the shape ``(N, Q)``."""
-        v = solve_lower(l_b, sqrt_lambda.unsqueeze(-1) * k)
-        return (torch.diagonal(k) - (v**2).sum(dim=1)).T
+    def _sequence_rows(ids: torch.Tensor) -> list[torch.Tensor]:
+        """Return the rows of each sequence, in batches ``(S, L)`` of ``S`` sequences with the same length ``L``."""
+        lengths = ids.unique(return_counts=True)[1].tolist()
+        rows = torch.argsort(ids, stable=True).split(lengths)
+        batches = []
+        for length in sorted(set(lengths)):
+            same_length = torch.stack([row for row in rows if len(row) == length])
+            batches += same_length.split(max(1, SEQUENCE_BATCH // length))
+        return batches
 
-    @staticmethod
-    def _kl(k: torch.Tensor, free_mean: torch.Tensor, l_b: torch.Tensor) -> torch.Tensor:
-        """Return ``½ Σ_q [tr(B_q⁻¹) + μ̄_qᵀ K μ̄_q - N + log|B_q|]``."""
-        num_points, num_latent_dims = free_mean.shape
-        eye = torch.eye(num_points, dtype=k.dtype, device=k.device)
-        trace = (solve_lower(l_b, eye.expand_as(l_b)) ** 2).sum()
-        quadratic = (free_mean * (k @ free_mean)).sum()
-        log_det = 2.0 * torch.log(torch.diagonal(l_b, dim1=-2, dim2=-1)).sum()
-        return 0.5 * (trace + quadratic - num_points * num_latent_dims + log_det)
+    def _posterior(
+        self, inputs: torch.Tensor, ids: torch.Tensor | None, free_mean: torch.Tensor, free_variance: torch.Tensor
+    ) -> Posterior:
+        """Return :meth:`posterior` for points with some inputs and sequence ids.
+
+        For each latent dimension, the mean is ``K w_q`` with the weights ``w_q = (K + R_q)⁻¹ x̃_q``. The variances are
+        the diagonal of ``R_q - R_q (K + R_q)⁻¹ R_q``. With ``B_q = I + R_q^-½ K R_q^-½``, the KL divergence is
+        ``½ [log|B_q| + w_qᵀ K w_q - tr(R_q⁻¹ S_q)]``, where ``S_q`` is the covariance matrix of q(x_q). The noise
+        variances have an upper limit, because the variances have rounding errors in proportion to ``R_q``.
+        """
+        ids = inputs.new_zeros(len(inputs)) if ids is None else ids
+        noise = free_variance.clamp_max(1.0 / JITTER) + JITTER
+        mean, variance, weights = (torch.empty_like(free_mean) for _ in range(3))
+        log_det = -torch.log(noise).sum()
+        for rows in self._sequence_rows(ids):
+            blocks = self._covariance(inputs[rows.flatten()], None).reshape(*rows.shape, *rows.shape)
+            k = torch.diagonal(blocks, dim1=0, dim2=2).movedim(-1, 0)
+            factor, weights[rows] = self._regression(k, free_mean[rows], noise[rows])
+            mean[rows] = k @ weights[rows]
+            variance[rows] = noise[rows] * (1.0 - noise[rows] * (factor**2).sum(dim=-2).movedim(0, -1))
+            log_det = log_det - 2.0 * torch.log(torch.diagonal(factor, dim1=-2, dim2=-1)).sum()
+        kl = 0.5 * (log_det + (weights * mean).sum() - (variance / noise).sum())
+        return Posterior(mean, variance, kl)
 
     @override
     def check_num_points(self, num_points: int) -> None:
@@ -567,73 +571,29 @@ class GPPrior(LatentPrior):
             raise ValueError(msg)
 
     @override
-    def initial_free_mean(self, mean: torch.Tensor) -> torch.Tensor:
-        """Return the free means ``(K_t + Λ⁻¹)⁻¹ mean``, with the initial ``Λ``.
-
-        The first q(X) is then the GP regression on ``mean`` with the noise variance ``1 / Λ``, so the marginal means
-        are a smooth version of ``mean``. Free means that give ``mean`` exactly have a very large KL divergence,
-        because ``mean`` is not smooth. Training then removes the latent dimensions, and it does not recover them.
-        """
-        with torch.no_grad():
-            k = self._train_covariance()
-            eye = torch.eye(k.shape[0], dtype=k.dtype, device=k.device)
-            return torch.linalg.solve(k + eye / INITIAL_LAMBDA, mean)
-
-    @override
-    def initial_free_variance(self, variance: float) -> float:
-        """Return :data:`INITIAL_LAMBDA`, the initial value of each entry of ``Λ``. ``variance`` is not used."""
-        del variance
-        return INITIAL_LAMBDA
-
-    @override
     def initial_test_free_mean(
         self,
         mean: torch.Tensor,
+        free_mean: torch.Tensor,
+        free_variance: torch.Tensor,
         test_inputs: ArrayInput | None = None,
         test_sequence_ids: ArrayInput | None = None,
     ) -> torch.Tensor:
-        """Return the initial free means of the test points.
+        """Return the initial pseudo-observations of the test points.
 
-        The value is zero for a test point in a sequence of the training data. Its marginal mean is then the GP
-        prediction from the training points of that sequence. A sequence that is not in the training data has no
-        such prediction: with zeros, all its points start at the prior mean. Thus, the points of such a sequence
-        start at ``(K_** + Λ⁻¹)⁻¹ mean`` with the initial ``Λ``, as the training points do in
-        :meth:`initial_free_mean`. Their marginal means are then a smooth version of ``mean``. In 24 tests with one
-        CMU walk as the training data and a different walk as the test sequence, this start gave a lower error of
-        the predicted dimensions in 14 tests after 1000 steps, and no clear change in the other 10 tests.
+        In a sequence of the training data, they are the GP prediction from the training points. In a new sequence,
+        this prediction is the prior mean for each point. Thus, a new sequence starts at ``mean``.
         """
-        free_mean = torch.zeros_like(mean)
-        if test_inputs is None:
-            return free_mean
-        inputs, ids = self._test_inputs(test_inputs, test_sequence_ids)
-        train_ids = self.sequence_ids
-        if ids is None or train_ids is None:
-            return free_mean
-        new = ~torch.isin(ids, train_ids)
-        if new.any():
-            with torch.no_grad():
-                k = self._covariance(inputs[new], ids[new])
-                eye = torch.eye(k.shape[0], dtype=k.dtype, device=k.device)
-                free_mean[new] = torch.linalg.solve(k + eye / INITIAL_LAMBDA, mean[new])
-        return free_mean
+        inputs, ids = self._test_inputs(test_inputs, test_sequence_ids, mean.shape[0])
+        predicted, _ = self.predict(free_mean, free_variance, inputs, ids)
+        if ids is None or self.sequence_ids is None:
+            return predicted
+        return torch.where(torch.isin(ids, self.sequence_ids).unsqueeze(-1), predicted, mean)
 
     @override
-    def mean(self, free_mean: torch.Tensor) -> torch.Tensor:
-        """Return the marginal means ``K_t μ̄`` of q(X)."""
-        return self._train_covariance() @ free_mean
-
-    @override
-    def variance(self, free_variance: torch.Tensor) -> torch.Tensor:
-        """Return the marginal variances of q(X): the diagonal of ``(K_t⁻¹ + Λ_q)⁻¹`` for each latent dimension."""
-        k = self._train_covariance()
-        return self._variance(k, *self._cholesky_b(k, free_variance))
-
-    @override
-    def kl(self, free_mean: torch.Tensor, free_variance: torch.Tensor) -> torch.Tensor:
-        """Return KL(q(X) || p(X | t)) (Damianou et al. 2016, section 3.3.2)."""
-        k = self._train_covariance()
-        _, l_b = self._cholesky_b(k, free_variance)
-        return self._kl(k, free_mean, l_b)
+    def posterior(self, free_mean: torch.Tensor, free_variance: torch.Tensor) -> Posterior:
+        """Return the marginals of q(X), and KL(q(X) || p(X | t)) (Damianou et al. 2016, section 3.3.2)."""
+        return self._posterior(self.inputs, self.sequence_ids, free_mean, free_variance)
 
     @override
     def joint(
@@ -650,22 +610,17 @@ class GPPrior(LatentPrior):
         The prior couples the training and the test points, so q(X, X*) does not factorise (Damianou et al. 2016,
         section 4.2). The free parameters of all points give one distribution with the prior of all inputs.
         """
-        inputs, ids = self._test_inputs(test_inputs, test_sequence_ids)
+        inputs, ids = self._test_inputs(test_inputs, test_sequence_ids, test_free_mean.shape[0])
         num_train = self.inputs.shape[0]
         all_ids = None if self.sequence_ids is None or ids is None else torch.cat([self.sequence_ids, ids])
-        k = self._covariance(torch.cat([self.inputs, inputs]), all_ids)
-        all_free_mean = torch.cat([free_mean, test_free_mean])
-        sqrt_lambda, l_b = self._cholesky_b(k, torch.cat([free_variance, test_free_variance]))
-        mean = k @ all_free_mean
-        variance = self._variance(k, sqrt_lambda, l_b)
-        return JointLatents(
-            mean[:num_train],
-            variance[:num_train],
-            mean[num_train:],
-            variance[num_train:],
-            self._kl(k, all_free_mean, l_b),
-            coupled=True,
+        mean, variance, kl = self._posterior(
+            torch.cat([self.inputs, inputs]),
+            all_ids,
+            torch.cat([free_mean, test_free_mean]),
+            torch.cat([free_variance, test_free_variance]),
         )
+        train, test = slice(None, num_train), slice(num_train, None)
+        return JointLatents(mean[train], variance[train], mean[test], variance[test], kl, coupled=True)
 
     @override
     def predict(
@@ -677,12 +632,10 @@ class GPPrior(LatentPrior):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Return the marginals of q(X*) at new inputs, without test data (Damianou et al. 2016, section 4.2).
 
-        The result is the GP prediction ``μ* = K_*n μ̄`` and ``var* = K_** - K_*n (K_t + Λ⁻¹)⁻¹ K_n*``.
+        The result is the GP prediction ``μ* = K_*n (K_t + R)⁻¹ x̃`` and ``var* = K_** - K_*n (K_t + R)⁻¹ K_n*``.
         """
         inputs, ids = self._test_inputs(test_inputs, test_sequence_ids)
-        k = self._train_covariance()
         k_test_train = self._covariance(inputs, ids, self.inputs, self.sequence_ids)
-        sqrt_lambda, l_b = self._cholesky_b(k, free_variance)
-        w = solve_lower(l_b, sqrt_lambda.unsqueeze(-1) * k_test_train.T)
-        variance = (self._covariance_diag(inputs) - (w**2).sum(dim=1)).T
-        return k_test_train @ free_mean, variance
+        factor, weights = self._regression(self._train_covariance(), free_mean, free_variance + JITTER)
+        variance = self._covariance_diag(inputs) - ((factor @ k_test_train.T) ** 2).sum(dim=1)
+        return k_test_train @ weights, variance.T

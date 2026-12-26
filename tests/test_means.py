@@ -6,18 +6,15 @@ import numpy as np
 import oracles
 import pytest
 import torch
-from torch.distributions import LogNormal
+from helpers import t
 
 from dp_gp_lvm import ARDRBFKernel, ConstantMean, LinearMean
-from dp_gp_lvm.means import MeanFunction, PsiMeanFunction, positive_mean_parameters, raw_mean_parameters, weight_moments
+from dp_gp_lvm._numerics import positive
+from dp_gp_lvm.means import MeanFunction, PsiMeanFunction, raw_mean_parameters, weight_moments
 
 N, M, Q, B = 4, 3, 2, 2
 
 FAMILIES: list[type[PsiMeanFunction]] = [ConstantMean, LinearMean]
-
-
-def t(x: np.ndarray) -> torch.Tensor:
-    return torch.as_tensor(x, dtype=torch.float64)
 
 
 def positive_values(rng: np.random.Generator, *shape: int) -> torch.Tensor:
@@ -68,8 +65,8 @@ class TestMeanFunctions:
         mean = random_mean(family, rng)
         assert isinstance(mean, PsiMeanFunction)
         var, x_u = positive_values(rng, N, Q), t(rng.standard_normal((M, Q)))
-        products = mean.expected_kernel_product(kernel, x_u, x, var)
-        assert products.shape == (B, M, mean.num_weights)
+        psi_1, covariance = kernel.psi_1(x_u, x, var), mean.kernel_covariance(kernel, x_u, x, var)
+        assert covariance.shape == (B, M, mean.num_weights)
         for b in range(B):
             basis, product, kernel_product = oracles.mean_statistics(
                 lambda z: oracle_basis(family, z),
@@ -80,29 +77,39 @@ class TestMeanFunctions:
                 float(kernel.signal_variance[b, 0]),
             )
             np.testing.assert_allclose(mean.expected_basis(x, var).numpy(), basis, rtol=1e-10, atol=1e-12)
-            np.testing.assert_allclose(mean.expected_basis_product(x, var).numpy(), product, rtol=1e-10, atol=1e-12)
-            np.testing.assert_allclose(products[b].numpy(), kernel_product, rtol=1e-7, atol=1e-9)
+            np.testing.assert_allclose(mean.basis_covariance(x, var).numpy(), product - basis.T @ basis, atol=1e-10)
+            np.testing.assert_allclose(covariance[b].numpy(), kernel_product - psi_1[b].numpy().T @ basis, atol=1e-8)
 
-    def test_select_and_prior(self, family: type[PsiMeanFunction], rng: np.random.Generator) -> None:
+    def test_covariance_with_the_kernel_is_accurate_for_small_latent_variances(
+        self, family: type[PsiMeanFunction], x: torch.Tensor, kernel: ARDRBFKernel, rng: np.random.Generator
+    ) -> None:
+        """For a small variance ``s``, ``Cov[k(z, x), x]`` is ``s`` times the derivative of the kernel at the mean."""
+        mean = random_mean(family, rng)
+        assert isinstance(mean, PsiMeanFunction)
+        x_u, var = t(rng.standard_normal((M, Q))), torch.full((N, Q), 1e-12, dtype=torch.float64)
+        slope = kernel.ard_weights[:, None, None] * (x_u.unsqueeze(1) - x)  # (B, M, N, Q)
+        expected = 1e-12 * (kernel.covariance_matrix(x_u, x).unsqueeze(-1) * slope).sum(dim=2)
+        covariance = mean.kernel_covariance(kernel, x_u, x, var)
+        assert torch.equal(covariance[..., 0], torch.zeros((B, M), dtype=torch.float64))
+        torch.testing.assert_close(covariance[..., 1:], expected[..., : covariance.shape[-1] - 1], rtol=1e-9, atol=0.0)
+
+    def test_select(self, family: type[PsiMeanFunction], rng: np.random.Generator) -> None:
         mean = random_mean(family, rng)
         selected = mean.select(slice(1, None))
         assert isinstance(selected, family)
         torch.testing.assert_close(selected.weight_variances, mean.weight_variances[1:])
-        expected = LogNormal(t(np.array(0.0)), t(np.array(1.0))).log_prob(mean.weight_variances).sum()
-        torch.testing.assert_close(mean.prior_log_likelihood, expected)
 
     def test_raw_parameters_start_at_the_inverse_number_of_dimensions(self, family: type[PsiMeanFunction]) -> None:
         raw = raw_mean_parameters(family, Q, 3, torch.float64, None)
-        values = positive_mean_parameters(raw)
-        assert {name: tuple(v.shape) for name, v in values.items()} == {
+        assert {name: tuple(value.shape) for name, value in raw.items()} == {
             name: (3, *shape) for name, shape in family.hyperparameter_shapes(Q).items()
         }
-        for value in values.values():
-            torch.testing.assert_close(value, torch.full_like(value, 1.0 / Q))
+        for value in raw.values():
+            torch.testing.assert_close(positive(value), torch.full_like(value, 1.0 / Q))
 
 
 def test_a_zero_mean_has_no_hyperparameters() -> None:
-    assert positive_mean_parameters(None) == {}
+    assert len(raw_mean_parameters(None, Q, 3, torch.float64, None)) == 0
 
 
 def test_ard_weights_show_the_input_dimensions_that_a_mean_function_uses(
@@ -117,17 +124,6 @@ def test_ard_weights_show_the_input_dimensions_that_a_mean_function_uses(
     constant = ConstantMean(positive_values(rng, B, 1))
     assert torch.equal(constant.ard_weights, torch.zeros((B, 1), dtype=torch.float64))
     torch.testing.assert_close(constant.covariance_matrix(x), constant.covariance_matrix(moved))
-
-
-def test_kernel_input_product_passes_gradcheck(x: torch.Tensor, rng: np.random.Generator) -> None:
-    def statistic(
-        gamma: torch.Tensor, alpha: torch.Tensor, x_u: torch.Tensor, mean: torch.Tensor, var: torch.Tensor
-    ) -> torch.Tensor:
-        return ARDRBFKernel(gamma, alpha).psi_1_times_input(x_u, mean, var)
-
-    values = (positive_values(rng, B, Q), positive_values(rng, B, 1), t(rng.standard_normal((M, Q))), x)
-    inputs = tuple(v.requires_grad_(True) for v in (*values, positive_values(rng, N, Q)))
-    assert torch.autograd.gradcheck(statistic, inputs)
 
 
 def test_weight_moments_undo_the_scale_of_the_basis(rng: np.random.Generator) -> None:

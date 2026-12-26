@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import math
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Sequence
+from numbers import Integral
 
 import numpy as np
 import torch
 from torch import nn
 
-from dp_gp_lvm._init import nearest_neighbour, pca_latent_init
-from dp_gp_lvm._numerics import DTYPE, ArrayInput, as_tensor, inverse_softplus, positive
-from dp_gp_lvm.latent_priors import JointLatents, LatentPrior, StandardNormalPrior
+from dp_gp_lvm._init import nearest_observed_neighbour, pca_latent_init
+from dp_gp_lvm._numerics import DTYPE, ArrayInput, as_tensor, check_dtype, inverse_softplus, positive
+from dp_gp_lvm.distributions import log_normal_prior
+from dp_gp_lvm.latent_priors import JointLatents, LatentPrior, Posterior, StandardNormalPrior
 from dp_gp_lvm.optim import OptimiserName
 from dp_gp_lvm.prediction import TestLatents, frozen, optimise_test_latents
 
@@ -20,139 +24,198 @@ DEFAULT_LATENT_DIMS = 10
 #: The default number of inducing points ``M``.
 DEFAULT_INDUCING_POINTS = 25
 
-#: The standard deviation of the noise that the initial inducing inputs and test means get.
+#: The standard deviation of the noise that the initial inducing inputs get.
 INIT_NOISE_SCALE = 0.01
 
 
 def check_positive_int(name: str, value: int) -> None:
-    """Raise an error if ``value`` is not a positive integer.
-
-    Parameters
-    ----------
-    name : str
-        The name of the value, for the error message.
-    value : int
-        The value to check.
-    """
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+    """Raise an error if ``value`` is not a positive integer. ``name`` is its name in the error message."""
+    if isinstance(value, bool) or not isinstance(value, Integral) or value <= 0:
         msg = f"{name} must be a positive integer. The value is {value!r}."
         raise ValueError(msg)
 
 
-class LatentVariableModel(nn.Module):
+def check_truncation_level(truncation_level: int, shape: tuple[int, ...]) -> None:
+    """Raise an error if the number of DP components ``T`` is not possible for data with the shape ``(N, D)``."""
+    check_positive_int("truncation_level", truncation_level)
+    if truncation_level > min(shape):
+        msg = "The truncation level must not be more than the number of observations or observed dimensions."
+        raise ValueError(msg)
+
+
+def expand_test_data(y: torch.Tensor, num_dims: int, *, partial: bool) -> tuple[torch.Tensor, slice]:
+    """Return test data with ``D`` columns, and the columns that a prediction returns.
+
+    Partial test data can have fewer columns. The function then adds columns of ``NaN``, and the prediction returns
+    these columns. With ``D`` columns, the prediction returns all columns.
+    """
+    width = y.shape[-1]
+    if y.ndim != 2 or width == 0 or width > num_dims or (not partial and width != num_dims):
+        limit = f"not more than {num_dims}" if partial else str(num_dims)
+        msg = f"The test data must have the shape (N*, K), with {limit} columns. The shape is {tuple(y.shape)}."
+        raise ValueError(msg)
+    if torch.isnan(y).all():
+        msg = "The test data must have at least one observed value."
+        raise ValueError(msg)
+    if torch.isinf(y).any():
+        msg = "The test data must have finite values, or NaN for a missing value."
+        raise ValueError(msg)
+    if width == num_dims:
+        return y, slice(None)
+    missing = torch.full((y.shape[0], num_dims - width), math.nan, dtype=y.dtype, device=y.device)
+    return torch.cat([y, missing], dim=1), slice(width, None)
+
+
+def expand_test_views(
+    views: Sequence[torch.Tensor], view_dims: Sequence[int], *, partial: bool
+) -> tuple[torch.Tensor, list[slice]]:
+    """Return the test views as one array with ``D`` columns, and the columns of each view that a prediction returns.
+
+    Partial test data can have only the first views. The function then adds columns of ``NaN``, and the prediction
+    returns the other views. With all views, the prediction returns all views.
+    """
+    count, stops = len(views), np.cumsum(view_dims).tolist()
+    if partial and not 0 < count <= len(view_dims):
+        msg = "For missing data, give one or more test views, and not more than the number of training views."
+        raise ValueError(msg)
+    if not partial and count != len(view_dims):
+        msg = "The number of test views must be the same as the number of training views."
+        raise ValueError(msg)
+    if len({v.shape[0] for v in views}) != 1:
+        msg = "Each test view must have the same number of test points."
+        raise ValueError(msg)
+    if [v.shape[1] for v in views] != list(view_dims[:count]):
+        msg = "Each test view must have the same number of dimensions as the training view."
+        raise ValueError(msg)
+    slices = [slice(stop - size, stop) for size, stop in zip(view_dims, stops, strict=True)]
+    data, _ = expand_test_data(torch.hstack(list(views)), stops[-1], partial=True)
+    return data, slices if count == len(view_dims) else slices[count:]
+
+
+class LatentVariableModel(nn.Module, ABC):
     """The base class for models with a Gaussian q(X) over ``N`` latent points.
 
-    The model keeps two free parameters for q(X), each with the shape ``(N, Q)``: ``x_mean`` and ``x_covar_raw``.
-    The prior maps them to the marginal means and variances of q(X). With the standard normal prior, they are the
-    means and the raw variances of a factorised q(X).
+    The model keeps two free parameters for q(X), each with the shape ``(N, Q)``: ``x_mean`` and ``x_covar_raw``. With
+    the standard normal prior, they are the means and the raw variances of q(X). With a
+    :class:`~dp_gp_lvm.GPPrior`, they are the pseudo-observations of the latent points and their raw noise variances.
 
     Parameters
     ----------
     y_train : numpy.ndarray
         The training data that sets the initial latent means, with the shape ``(N, D)``.
     num_latent_dims : int
-        The number of latent dimensions ``Q``.
-    initial_variance : float
-        The initial variance of each entry of q(X).
-    rng : numpy.random.Generator
-        The random generator for the initial values and for the test initialisation.
+        The number of latent dimensions ``Q``. It must be less than ``min(N, D)``.
+    num_inducing_points : int
+        The number of inducing points ``M``. It must not be more than ``N``.
     latent_prior : LatentPrior, optional
         The prior p(X). The default is the standard normal prior.
+    seed : int, optional
+        The seed of the random generator for the initial values.
     dtype : torch.dtype
-        The floating point type of the parameters.
+        The floating point type of the parameters. A type other than float64 gives a warning.
     device : torch.device or str, optional
         The device of the parameters.
     """
+
+    #: The initial value of each free variance of q(X).
+    initial_latent_variance = 1.0
 
     def __init__(
         self,
         y_train: np.ndarray,
         num_latent_dims: int,
-        initial_variance: float,
+        num_inducing_points: int,
         *,
-        rng: np.random.Generator,
         latent_prior: LatentPrior | None = None,
+        seed: int | None = None,
         dtype: torch.dtype = DTYPE,
         device: torch.device | str | None = None,
     ) -> None:
+        check_positive_int("num_latent_dims", num_latent_dims)
+        check_positive_int("num_inducing_points", num_inducing_points)
+        if num_inducing_points > y_train.shape[0]:
+            msg = "The number of inducing points must not be more than the number of observations."
+            raise ValueError(msg)
+        if not np.isfinite(y_train).all():
+            msg = (
+                "The training data must have finite values. Only the SVI models, for example SVIDPGPLVM, take NaN for "
+                "a missing value."
+            )
+            raise ValueError(msg)
+        check_dtype(dtype)
         super().__init__()
         self.num_latent_dims = num_latent_dims
-        self._rng = rng
-        self._dtype = dtype
-        self._device = device
+        self.num_inducing_points = num_inducing_points
+        self._rng = np.random.default_rng(seed)
         self.x_init = pca_latent_init(y_train, num_latent_dims, warn=True)
         num_samples = y_train.shape[0]
         self.latent_prior = StandardNormalPrior() if latent_prior is None else latent_prior
         self.latent_prior.check_num_points(num_samples)
         self.latent_prior.to(dtype=dtype, device=device)
-        self.x_mean = nn.Parameter(self.latent_prior.initial_free_mean(self._tensor(self.x_init)))
-        free_variance = self.latent_prior.initial_free_variance(initial_variance)
-        self.x_covar_raw = nn.Parameter(self._tensor(inverse_softplus(free_variance, (num_samples, num_latent_dims))))
+        self.x_mean = nn.Parameter(torch.tensor(self.x_init, dtype=dtype, device=device))
+        shape = (num_samples, num_latent_dims)
+        self.x_covar_raw = nn.Parameter(self._tensor(inverse_softplus(self.initial_latent_variance, shape)))
 
     def _tensor(self, value: ArrayInput) -> torch.Tensor:
-        """Convert a value to a tensor with the model type and device."""
-        return as_tensor(value, dtype=self._dtype, device=self._device)
+        """Convert a value to a tensor with the present type and device of the model."""
+        return as_tensor(value, dtype=self.x_mean.dtype, device=self.x_mean.device)
 
-    def _inducing_init(self, num_inducing_points: int) -> np.ndarray:
-        """Return initial inducing inputs: a random subset of the PCA means plus a little noise."""
-        subset = self._rng.permutation(self.x_init)[:num_inducing_points]
-        noise = self._rng.normal(loc=0.0, scale=INIT_NOISE_SCALE, size=(num_inducing_points, self.num_latent_dims))
-        return subset + noise
+    def _inducing_parameter(self) -> nn.Parameter:
+        """Return new inducing inputs: a random subset of the PCA means plus a little noise."""
+        subset = self._rng.permutation(self.x_init)[: self.num_inducing_points]
+        return nn.Parameter(self._tensor(subset + self._rng.normal(scale=INIT_NOISE_SCALE, size=subset.shape)))
+
+    def _posterior(self) -> Posterior:
+        """Return the marginal means and variances of q(X), and KL(q(X) || p(X))."""
+        return self.latent_prior.posterior(self.x_mean, positive(self.x_covar_raw))
 
     @property
     def latent_mean(self) -> torch.Tensor:
         """The marginal means of q(X), with the shape ``(N, Q)``."""
-        return self.latent_prior.mean(self.x_mean)
+        return self._posterior().mean
 
     @property
     def latent_variance(self) -> torch.Tensor:
         """The marginal variances of q(X), with the shape ``(N, Q)``."""
-        return self.latent_prior.variance(positive(self.x_covar_raw))
-
-    def _training_marginals(self, latents: JointLatents | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return the marginal means and variances of the training points, each with the shape ``(N, Q)``.
-
-        A coupled ``latents`` gives the marginals of q(X, X*). If not, the result has the marginals of q(X).
-        """
-        if latents is not None and latents.coupled:
-            return latents.train_mean, latents.train_variance
-        return self.latent_mean, self.latent_variance
+        return self._posterior().variance
 
     def kl_divergence(self) -> torch.Tensor:
         """Return KL(q(X) || p(X))."""
-        return self.latent_prior.kl(self.x_mean, positive(self.x_covar_raw))
+        return self._posterior().kl
+
+    def _check_latent_points(self, mean: torch.Tensor, variance: torch.Tensor) -> None:
+        """Raise an error if the means and the variances of some latent points do not have ``Q`` columns."""
+        if mean.ndim != 2 or mean.shape[1] != self.num_latent_dims or variance.shape != mean.shape:
+            msg = (
+                f"The means and the variances of the latent points must have the shape (N*, Q) with "
+                f"Q = {self.num_latent_dims}. The shapes are {tuple(mean.shape)} and {tuple(variance.shape)}."
+            )
+            raise ValueError(msg)
 
     def _joint_latents(
         self,
         test_mean: torch.Tensor,
         test_variance: torch.Tensor,
+        num_test: int,
         test_inputs: ArrayInput | None = None,
         test_sequence_ids: ArrayInput | None = None,
     ) -> JointLatents:
-        """Return q(X, X*) of the training points and some test points.
+        """Return q(X, X*) of the training points and ``N*`` (``num_test``) test points.
 
         ``test_mean`` and ``test_variance`` have the free parameters of the test points, with the shape ``(N*, Q)``.
-        With a :class:`~dp_gp_lvm.GPPrior`, they can have ``N + N*`` rows. The first ``N`` rows then replace the free
+        With a prior that couples the points, they can have ``N + N*`` rows. The first ``N`` rows then replace the free
         parameters of the training points in the model.
         """
+        self._check_latent_points(test_mean, test_variance)
         mean, variance = self.x_mean, positive(self.x_covar_raw)
         num_train = mean.shape[0]
-        if self.latent_prior.coupled and test_inputs is not None:
-            num_test = self._tensor(test_inputs).shape[0]
-            if test_mean.shape[0] == num_train + num_test:
-                mean, test_mean = test_mean.split([num_train, num_test])
-                variance, test_variance = test_variance.split([num_train, num_test])
+        if self.latent_prior.coupled and test_mean.shape[0] == num_train + num_test:
+            mean, test_mean = test_mean.split([num_train, num_test])
+            variance, test_variance = test_variance.split([num_train, num_test])
+        if test_mean.shape[0] != num_test:
+            msg = f"There are {num_test} test points, but {test_mean.shape[0]} latent points. Give one for each point."
+            raise ValueError(msg)
         return self.latent_prior.joint(mean, variance, test_mean, test_variance, test_inputs, test_sequence_ids)
-
-    def _initial_test_latents(self, test_mean: torch.Tensor) -> TestLatents:
-        """Return the free parameters that a fit of test data changes, at their initial values.
-
-        With a prior that couples the points, they include a copy of the free parameters of the training points
-        (Damianou et al. 2016, section 4.2 and appendix D.1).
-        """
-        if not self.latent_prior.coupled:
-            return TestLatents(test_mean)
-        return TestLatents(test_mean, self.x_mean, self.x_covar_raw)
 
     def _predict_latents_from_inputs(
         self, test_inputs: ArrayInput, test_sequence_ids: ArrayInput | None = None
@@ -160,142 +223,122 @@ class LatentVariableModel(nn.Module):
         """Return the marginals of q(X*) at new inputs of a GP prior, without test data."""
         return self.latent_prior.predict(self.x_mean, positive(self.x_covar_raw), test_inputs, test_sequence_ids)
 
-    def initial_test_mean(
+    def _initial_test_latents(
         self,
-        y_reference: torch.Tensor,
+        y_train: torch.Tensor,
         y_test: torch.Tensor,
-        *,
-        use_pca: bool,
         test_inputs: ArrayInput | None = None,
         test_sequence_ids: ArrayInput | None = None,
-    ) -> torch.Tensor:
-        """Return initial free means for q(X*).
-
-        By default, each test row starts at the latent mean of its nearest training row, plus a little noise. With
-        a GP prior, the free means of a test point in a training sequence start at zero. The latent means are then
-        the GP prediction at the test inputs. See :meth:`~dp_gp_lvm.GPPrior.initial_test_free_mean` for a sequence
-        that is not in the training data.
-
-        Parameters
-        ----------
-        y_reference : torch.Tensor
-            The training data in the same dimensions as ``y_test``, with the shape ``(N, K)``.
-        y_test : torch.Tensor
-            The test data, with the shape ``(N*, K)``.
-        use_pca : bool
-            If true, use PCA of the test data instead of the nearest neighbours.
-        test_inputs, test_sequence_ids : array_like, optional
-            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
-
-        Returns
-        -------
-        torch.Tensor
-            The initial means, with the shape ``(N*, Q)``.
-        """
-        y_test_np = y_test.detach().cpu().numpy()
-        if use_pca:
-            mean = self._tensor(pca_latent_init(y_test_np, self.num_latent_dims))
-        else:
-            indices = nearest_neighbour(y_reference.detach().cpu().numpy(), y_test_np)
-            noise = self._rng.normal(scale=INIT_NOISE_SCALE, size=(y_test_np.shape[0], self.num_latent_dims))
-            nearest = self.latent_mean.detach()[torch.as_tensor(indices, device=self.x_mean.device)]
-            mean = nearest + self._tensor(noise)
-        return self.latent_prior.initial_test_free_mean(mean, test_inputs, test_sequence_ids)
-
-    def fit_test_latents(
-        self,
-        lower_bound: Callable[[torch.Tensor, torch.Tensor], torch.Tensor],
-        y_reference: torch.Tensor,
-        y_test: torch.Tensor,
         *,
+        use_pca: bool = False,
+    ) -> list[TestLatents]:
+        """Return the starts of a fit of test data: the free parameters that the fit changes, at their initial values.
+
+        ``y_train`` has the shape ``(N, D)``, and ``y_test`` has the shape ``(N*, D)`` with ``NaN`` for a missing value.
+        By default, each test row starts at the mean of its nearest training row. The distance between two rows is the
+        weighted mean of the squared differences of the values that the two rows have. The weights are the ARD weights
+        of a latent dimension, so each latent dimension has its own nearest training row. If groups of observed
+        dimensions are independent of each other, no training row is near to all of them.
+
+        The prior gives the free variances of each start. Large variances let the means move far. If the data have
+        little noise, small variances are much better in most cases. With ``use_pca``, the only start is the PCA of the
+        observed dimensions without missing values, with the free variances 1.
+
+        A GP prior couples the points. Thus, the result also has a copy of the free parameters of the training points
+        (Damianou et al. 2016, section 4.2 and appendix D.1). A test point in a training sequence starts at the GP
+        prediction from the training points.
+        """
+        train, test = y_train.detach().cpu().numpy(), y_test.detach().cpu().numpy()
+        shape = (test.shape[0], self.num_latent_dims)
+        if use_pca:
+            variances: tuple[float, ...] = (1.0,)
+            mean = self._tensor(pca_latent_init(test[:, ~np.isnan(test).any(axis=0)], self.num_latent_dims))
+        else:
+            variances = self.latent_prior.initial_test_variances
+            weights = self._dimension_weights().detach().cpu().numpy()
+            index = torch.as_tensor(nearest_observed_neighbour(train, test, weights), device=self.x_mean.device)
+            mean = self.latent_mean.gather(0, index)
+        free_parameters = self.x_mean, positive(self.x_covar_raw)
+        mean = self.latent_prior.initial_test_free_mean(mean, *free_parameters, test_inputs, test_sequence_ids)
+        train_parameters = (self.x_mean, self.x_covar_raw) if self.latent_prior.coupled else ()
+        return [
+            TestLatents(mean, self._tensor(inverse_softplus(variance, shape)), *train_parameters)
+            for variance in variances
+        ]
+
+    def _fit_test_latents(
+        self,
+        lower_bound: Callable[[JointLatents], torch.Tensor],
+        y_train: torch.Tensor,
+        y_test: torch.Tensor,
+        inputs: tuple[ArrayInput | None, ArrayInput | None],
         iterations: int,
         learning_rate: float,
-        use_pca: bool,
-        optimiser: OptimiserName = "adam-lbfgs",
-        test_inputs: ArrayInput | None = None,
-        test_sequence_ids: ArrayInput | None = None,
-    ) -> tuple[TestLatents, list[float]]:
-        """Initialise q(X*) and maximise a lower bound with respect to it. The model parameters do not change.
+        optimiser: OptimiserName,
+        *,
+        use_pca: bool = False,
+    ) -> tuple[JointLatents, list[float]]:
+        """Maximise a lower bound with respect to q(X*). The parameters of the model do not change.
 
-        With a prior that couples the points, the fit maximises the lower bound with respect to q(X, X*). It changes
-        a copy of the free parameters of the training points.
-
-        Parameters
-        ----------
-        lower_bound : callable
-            A function of the free means and the free variances that returns the lower bound as a scalar.
-        y_reference : torch.Tensor
-            The training data in the same dimensions as ``y_test``, for the nearest-neighbour initialisation.
-        y_test : torch.Tensor
-            The observed test data.
-        iterations : int
-            The maximum number of optimiser steps.
-        learning_rate : float
-            The Adam learning rate.
-        use_pca : bool
-            If true, start q(X*) at the PCA of the test data. If false, start at the nearest training points.
-        optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
-            The optimiser. See :func:`~dp_gp_lvm.optim.minimise`.
-        test_inputs, test_sequence_ids : array_like, optional
-            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
-
-        Returns
-        -------
-        tuple of TestLatents and list of float
-            The optimised free parameters and the lower bound before each step.
+        ``inputs`` has the inputs and the sequences of the test points for a :class:`~dp_gp_lvm.GPPrior`. The result
+        has the best q(X, X*) of all starts, and the lower bound before each optimiser step of its fit. If the noise is
+        small, a Cholesky factorisation can fail in the fit from one start. This is an error only if each fit fails.
         """
-        initial = self.initial_test_mean(
-            y_reference, y_test, use_pca=use_pca, test_inputs=test_inputs, test_sequence_ids=test_sequence_ids
-        )
-        latents = self._initial_test_latents(initial)
-        with frozen(self):
-            history = optimise_test_latents(
-                lower_bound, latents, iterations=iterations, learning_rate=learning_rate, optimiser=optimiser
-            )
-        return latents, history
+        num_test = y_test.shape[0]
+        with torch.no_grad():
+            starts = self._initial_test_latents(y_train, y_test, *inputs, use_pca=use_pca)
+        fits, failures = [], []
+        for latents in starts:
+            try:
+                with torch.enable_grad(), frozen(self.parameters()):
+                    history = optimise_test_latents(
+                        lambda mean, variance: lower_bound(self._joint_latents(mean, variance, num_test, *inputs)),
+                        latents,
+                        iterations=iterations,
+                        learning_rate=learning_rate,
+                        optimiser=optimiser,
+                    )
+                with torch.no_grad():
+                    joint = self._joint_latents(latents.free_mean.detach(), latents.free_variance, num_test, *inputs)
+                    fits.append((float(lower_bound(joint)), joint, history))
+            except torch.linalg.LinAlgError as error:
+                failures.append(error)
+        if not fits:
+            raise failures[0]
+        _, joint, history = max(fits, key=lambda fit: fit[0])
+        return joint, history
 
-    def test_marginals(
-        self,
-        latents: TestLatents,
-        test_inputs: ArrayInput | None = None,
-        test_sequence_ids: ArrayInput | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return the marginal means and variances of q(X*) for the free parameters of the test points.
+    @abstractmethod
+    def _dimension_weights(self) -> torch.Tensor:
+        """Return the ARD weights of each observed dimension, with the shape ``(D, Q)``."""
 
-        Use it with the result of :meth:`fit_test_latents`. With a :class:`~dp_gp_lvm.GPPrior`, the free parameters
-        are not the marginals.
+    @abstractmethod
+    def _raw_hyperparameters(self) -> list[torch.Tensor]:
+        """Return the raw hyperparameters of the kernels, the noise or likelihood, and the mean functions, in order."""
 
-        Parameters
-        ----------
-        latents : TestLatents
-            The free parameters of q(X*), or of q(X, X*).
-        test_inputs, test_sequence_ids : array_like, optional
-            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
+    def _hyperparameters(self) -> list[torch.Tensor]:
+        """Return the positive value of each raw hyperparameter, in the same order."""
+        return [positive(raw) for raw in self._raw_hyperparameters()]
 
-        Returns
-        -------
-        tuple of torch.Tensor
-            The marginal means and variances, each with the shape ``(N*, Q)``.
+    def hyperprior_log_likelihood(self) -> torch.Tensor:
+        """Return the standard log-normal log density of all hyperparameters (paper eq. 9), as a scalar.
+
+        In a model with a Dirichlet process, the hyperparameters are the DP atoms.
         """
-        joint = self._joint_latents(latents.free_mean, latents.free_variance, test_inputs, test_sequence_ids)
-        return joint.test_mean.detach(), joint.test_variance.detach()
+        return log_normal_prior(self._hyperparameters())
 
+    def prior_terms(self) -> torch.Tensor:
+        """Return the terms of the objective that do not depend on the data, on q(X), or on q(U).
+
+        The result is the log density of the hyperparameters. In a model with a Dirichlet process, the lower bound of
+        its terms is added.
+        """
+        return self.hyperprior_log_likelihood()
+
+    @abstractmethod
     def objective(self) -> torch.Tensor:
-        """Return the training objective, which training minimises.
-
-        Returns
-        -------
-        torch.Tensor
-            The objective as a scalar.
-        """
-        raise NotImplementedError
+        """Return the objective as a scalar. Training minimises it."""
 
     def forward(self) -> torch.Tensor:
-        """Return the training objective. This is the same as :meth:`objective`.
-
-        Returns
-        -------
-        torch.Tensor
-            The objective as a scalar.
-        """
+        """Return :meth:`objective`."""
         return self.objective()

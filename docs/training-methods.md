@@ -9,16 +9,18 @@ a lower objective, and the tests that measured these methods.
 - [Which method to use](#which-method-to-use)
 - [The local optima](#the-local-optima)
 - [The causes](#the-causes)
+- [The warm-up](#the-warm-up)
+- [Data with less information](#data-with-less-information)
 - [The test at equal cost](#the-test-at-equal-cost)
-- [Results for the `DPGPLVM`](#results-for-the-dpgplvm)
-- [Results for the `SVIDPGPLVM`](#results-for-the-svidpgplvm)
-- [Results for the moves of the `SVIDPGPLVM`](#results-for-the-moves-of-the-svidpgplvm)
+- [Restarts and moves for the `DPGPLVM`](#restarts-and-moves-for-the-dpgplvm)
+- [The optimum of q(U)](#the-optimum-of-qu)
+- [Restarts and moves for the `SVIDPGPLVM`](#restarts-and-moves-for-the-svidpgplvm)
 - [References](#references)
 
 ## Which method to use
 
-Train more than one seed and compare the objectives (`fit_restarts`). In the tests of this document, these methods
-were better than plain restarts with the same CPU time:
+Train more than one seed and compare the objectives. `fit_restarts` does this, and `Estimator` also does `refine` for a
+`DPGPLVM`. In the tests of this document, these methods were better than plain restarts with the same CPU time:
 
 | Model | Method | Result on new data |
 |---|---|---|
@@ -30,7 +32,18 @@ were better than plain restarts with the same CPU time:
 | `SVIDPGPLVM` | For each restart: `fit` with `inducing="after-adam"`, then `refine`. | A lower objective on 13 of 15 data sets with the RBF kernel, and better groups on the synthetic data sets. No gain on the 3 real data sets with the full time. |
 
 `cluster_start` is for the `DPGPLVM` only. For an `SVIDPGPLVM`, `refine` needs the Gaussian likelihood and fixed
-samples. The section "Quick start" of the [README](../README.md#quick-start) shows the code.
+samples. This is the code of the method for the `SVIDPGPLVM`:
+
+```python
+from dp_gp_lvm import SVIDPGPLVM, fit, refine
+
+results = []
+for seed in range(4):
+    model = SVIDPGPLVM(y, num_latent_dims=10, num_inducing_points=25, truncation_level=8, seed=seed)
+    fit(model, iterations=1500)
+    results.append((refine(model, iterations=1500, seed=seed).objective, model))
+objective, model = min(results, key=lambda result: result[0])  # The model with the lowest objective.
+```
 
 ## The local optima
 
@@ -64,8 +77,41 @@ known objective (4 seeds for each value, 1500 steps):
   principal components, so restarts explore q(X) badly.
 - For the SVI model with gradient steps for q(U), 1500 steps are not sufficient: more steps make the gap much smaller.
   These diagnostic runs used gradient steps, which were the default then. The present default,
-  `inducing="after-adam"`, sets q(U) to its optimum in the L-BFGS steps.
+  `inducing="after-adam"`, uses the optimum of q(U) for each evaluation in the L-BFGS steps.
   [svi-bound.md](svi-bound.md#the-optimum-of-qu-during-training) gives the method.
+
+## The warm-up
+
+Some seeds put all observed dimensions into one group early in the training. With the argument `warm_up` of `fit`, the
+first steps do not change the group assignments. This table gives the results of 72 runs of 1500 steps for each length,
+with the collapsed and the SVI models (with `inducing="gradient"`), two or four true groups, and Gaussian data or
+counts. A run finds the true groups if its adjusted Rand index is more than 0.85:
+
+| `warm_up` | Runs that find the true groups | Runs with one group |
+|---|---:|---:|
+| 0 (default) | 32 | 5 |
+| 100 | 19 | 15 |
+| 200 | 21 | 7 |
+| 400 | 34 | 0 |
+
+A long warm-up prevents the one group, but the result continues to depend on the seed. A short warm-up makes the result
+worse. Thus, restarts are the first remedy, and the default has no warm-up.
+
+## Data with less information
+
+A count or a binary value has less information than a real value with small noise. Thus, the models need more rows or
+more observed dimensions to find the groups. These are the results of the `SVIDPGPLVM` on synthetic data with two
+groups:
+
+- **Counts with a mean of approximately 30** (20 observed dimensions in each group, 120 rows): the best of 3 restarts
+  has the true groups.
+- **Counts with a mean of approximately 5, or binary values** (the same size): the lower bounds of one group and of
+  the two true groups differ by less than the difference between two restarts. The best restart does not always have
+  the true groups.
+- **Binary values with 300 rows:** some restarts have the true groups, but the best of 6 restarts has one group. The
+  objectives are 6706 and 6678.
+- **6 observed dimensions in each group** (120 rows): a model without latent structure has a lower bound that is as
+  good. The model then does not learn the latent space.
 
 ## The test at equal cost
 
@@ -76,15 +122,15 @@ A study compared training methods with plain restarts (`fit_restarts`) at equal 
   All work of a method counts, also the selection of a model and moves that the method does not keep.
 - The baselines are plain restarts with a fixed number of steps. The comparison uses the better baseline of each
   problem.
-- The methods were selected on development problems. Then a rule was written, and the selected methods ran on new
-  problems with new seeds: 12 synthetic Gaussian data sets with 2 to 4 groups, 4 synthetic data sets of counts (SVI
-  only), and 2 real data sets (colposcopy images and a CMU walk).
-  The test of the moves for the `SVIDPGPLVM` came later and had 15 different data sets.
-- A method passes if its mean difference to the better baseline is below zero with a 95% bootstrap interval that does
-  not include zero, and if it is better on at least two thirds of the problems. The difference is in nats for each
+- We selected the methods on development problems, and then we wrote the rule. The selected methods ran on new problems
+  with new seeds: 12 synthetic Gaussian data sets with 2 to 4 groups, 4 synthetic data sets of counts (SVI only), and 2
+  real data sets (colposcopy images and a CMU walk). The test of the moves for the `SVIDPGPLVM` came later and had 15
+  different data sets.
+- A method passes if two conditions are true. The 95% bootstrap interval of its mean difference to the better baseline
+  is below zero, and the method is better on at least two thirds of the problems. The difference is in nats for each
   observed value.
 
-## Results for the `DPGPLVM`
+## Restarts and moves for the `DPGPLVM`
 
 The data sets were the 12 synthetic Gaussian data sets and the 2 real data sets, with 4 repetitions of each method.
 The baselines were plain restarts with 600 steps and with 1500 steps. The two methods of the test were:
@@ -108,9 +154,9 @@ The baselines were plain restarts with 600 steps and with 1500 steps. The two me
   Hughes and Sudderth (2013) for DP mixture models.
 - The moves give the gain. The test does not show clearly that `cluster_start` adds something: the interval of its
   difference includes zero. Its largest gains were on data sets with four groups, and one of these became worse.
-- The groups are also better. The adjusted Rand index of the selected model on the synthetic data sets is 0.99 and
-  0.98 for the two methods with moves, 0.86 for plain restarts with 600 steps, and 0.79 for plain restarts with 1500
-  steps. No result of a method with moves had one group (0 of 112). 4 of 112 results of plain restarts had one group.
+- The groups are also better. The adjusted Rand index of the selected model on the synthetic data sets is 0.99 and 0.98
+  for the two methods with moves. It is 0.86 for plain restarts with 600 steps and 0.79 for 1500 steps. No result of a
+  method with moves had one group (0 of 112). 4 of 112 results of plain restarts had one group.
 - With half of the time, the result is the same: -76 (11 of 14 data sets) and -65 (12 of 14) for the two methods with
   moves.
 - The two real data sets do not agree. On the colposcopy images, the two methods with moves are 49 and 104 lower than
@@ -118,79 +164,71 @@ The baselines were plain restarts with 600 steps and with 1500 steps. The two me
   about real data.
 - No number of steps is the best for plain restarts. With the time of 6 default runs, 1500 steps are better in the
   mean. With the time of 3 default runs, 600 steps are better on 11 of 14 data sets.
-- The accepted trials of the moves in the primary method: rotate 38%, reset 27%, reassign 12%, merge 5%, split 1%.
 
 The limits of the test: each model had 5 latent dimensions, 25 inducing points, and 8 DP components. The synthetic data
 sets came from one generator, with 80 to 113 rows and 22 to 38 observed dimensions.
 
-A second test had 40 new synthetic data sets with two groups (60 rows and 16 observed dimensions), each with a zero
-mean and with a linear mean in the mapping, and a model with 4 DP components
-([results](mean-functions.md#restarts-and-moves-for-the-dp-groups)). The restarts had 1500 steps, and the baselines
-were plain restarts with 1500 steps and with 3000 steps. Restarts of two kinds, then moves, passed the same rule with
-each mean: 52 lower than the better baseline with a linear mean (35 of 40 data sets), and 70 lower with a zero mean
-(29 of 40). There, `cluster_start` gave a gain in the mean: 25 lower than the same method without it with a linear mean
-(32 of 40 data sets), and 49 lower with a zero mean (23 of 40). With a linear mean, the adjusted Rand index increased
-from 0.21 for plain restarts with 1500 steps to 0.67.
+A second test had 40 new, smaller data sets with two groups, each with a zero mean and with a linear mean in the
+mapping. The primary method passed the same rule with each mean, and there `cluster_start` gave a gain in the mean
+([results](mean-functions.md#restarts-and-moves-for-the-dp-groups)).
 
-## Results for the `SVIDPGPLVM`
+## The optimum of q(U)
 
-Two tests compared the ways to train q(U). The second test had more data sets, kernels, likelihoods, and model sizes,
-and it decided the default of `fit`.
+Two tests compared the ways to train q(U) of an SVI model: the argument `inducing` of `fit`
+([method](svi-bound.md#the-optimum-of-qu-during-training)). The baselines were plain restarts with `"gradient"` and
+1500, 3000, or 4500 steps. The score is `evaluate()`.
 
-### The first test
+**The first test** had the rules of the section above and 18 data sets (12 Gaussian, 4 with counts, 2 real), the RBF
+kernel, and one model size. With `"after-adam"`, the objective was 69 lower than the better baseline, and lower on each
+data set. With `"optimal"`, it was 43 lower, and lower on 15 data sets. But on 4 data sets with the rational quadratic
+kernel and a larger model, `"after-adam"` was not better. Thus, the test did not change the default.
 
-The method of the test was `fit_restarts(..., iterations=1500, inducing="after-adam")`. The baselines were plain
-restarts with gradient steps for q(U) and 1500, 3000, or 4500 steps. The data sets were all 18, with 3 repetitions.
-The score is `evaluate()`.
-
-| Comparison | Mean difference for each observed value | 95% interval | Data sets with a lower objective | Mean difference of the objective |
-|---|---:|---|---:|---:|
-| `"after-adam"` against the better baseline (the primary test) | -0.0254 | -0.0334 to -0.0180 | 18 of 18 | -69 |
-| `"after-adam"` against gradient steps with 1500 steps | -0.0646 | -0.0842 to -0.0478 | 18 of 18 | -190 |
-| `"optimal"` against the better baseline | -0.0156 | -0.0274 to -0.0041 | 15 of 18 | -43 |
-
-- The method passes the rule: it is lower than the better baseline on each of the 18 data sets.
-- A second, small family of 4 data sets had the rational quadratic kernel and a larger model. There, `"after-adam"`
-  was 111 lower than gradient steps with 1500 steps, but 50 higher than the better baseline, which was gradient steps
-  with 4500 steps on 3 of the 4 data sets. The intervals include zero.
-- The rule for the default of `fit` was written before the test: `"after-adam"` becomes the default only if it is also
-  not worse in the second family. Thus, `"gradient"` stayed the default until the second test.
-
-[svi-bound.md](svi-bound.md#results-of-a-test-at-equal-cost) gives all results of this test.
-
-### The second test: the default of `fit`
-
-The test had 80 new data sets: 64 for the `SVIDPGPLVM`, 8 for the `SVIBayesianGPLVM`, and 8 for the `SVIMRD`. They had
-the RBF, rational quadratic, Matérn, and RBF + linear kernels, a small and a large model, real values, counts, binary
-values, missing values, and 8 real data sets. The data sets and the rule were written before the test. On 6 data sets,
-all methods found the same optimum. The table has the other 74. The method and the score are those of the first test,
-but each value is the expected result of a sequence of restarts from a pool of single restarts (2525 restarts).
+**The second test** decided the default. It had 80 new data sets: 72 synthetic data sets (80 to 120 rows, 2 to 4
+groups) and 8 real data sets. They cover 5 kernel families, 3 types of data, missing values, two model sizes, and the
+three SVI models. We made the data sets and wrote the rule before the test. The value of a method is the expected lowest
+`evaluate()` value of a sequence of restarts, from 2525 single restarts. On 6 data sets, all methods found the same
+optimum. The results are for the other 74:
 
 | Comparison | Mean difference for each observed value | 95% interval | Data sets with a lower objective | Mean difference of the objective |
 |---|---:|---|---:|---:|
 | `"after-adam"` against the better baseline, equal CPU time | -0.0216 | -0.0290 to -0.0145 | 57 of 74 | -76 |
 | `"optimal"` against the better baseline, equal CPU time | -0.0209 | -0.0294 to -0.0128 | 55 of 74 | -71 |
-| `"after-adam"` against gradient steps, one run with the same seed and 1500 steps | -0.0435 | -0.0532 to -0.0349 | 72 of 74 | -157 |
-| `"optimal"` against gradient steps, one run with the same seed and 1500 steps | -0.0403 | -0.0522 to -0.0297 | 59 of 74 | -141 |
+| `"after-adam"` against `"gradient"`, one run with the same seed and 1500 steps | -0.0435 | -0.0532 to -0.0349 | 72 of 74 | -157 |
+| `"optimal"` against `"gradient"`, one run with the same seed and 1500 steps | -0.0403 | -0.0522 to -0.0297 | 59 of 74 | -141 |
 | `"after-adam"` against `"optimal"`, equal CPU time | -0.0007 | -0.0098 to 0.0088 | 40 of 74 | -4 |
 
+The next table gives the families. The differences are for each observed value, and the intervals are 95% t intervals.
+The ratio is the CPU time of one run with `"after-adam"` divided by that of `"gradient"` (median).
+
+| Family (`SVIDPGPLVM` if not stated) | Data sets | `"after-adam"` against the better baseline, equal CPU time | Ratio |
+|---|---:|---|---:|
+| RBF, large model | 8 | -0.049 (-0.081 to -0.017) | 1.04 |
+| Rational quadratic, small model | 6 | -0.042 (-0.088 to 0.003) | 1.19 |
+| Rational quadratic, large model | 10 | -0.016 (-0.042 to 0.010) | 1.14 |
+| Matérn 5/2, Matérn 3/2, RBF + linear | 8 | -0.024 (-0.060 to 0.012) | 1.12 |
+| Counts (Poisson likelihood) | 8 | -0.020 (-0.042 to 0.001) | 1.48 |
+| Binary values (Bernoulli likelihood) | 4 | 0.002 (-0.003 to 0.006) | 1.41 |
+| 20% missing values | 6 | -0.026 (-0.049 to -0.003) | 1.14 |
+| `SVIBayesianGPLVM` | 8 | -0.008 (-0.021 to 0.005) | 0.40 |
+| `SVIMRD` | 8 | -0.016 (-0.043 to 0.012) | 0.92 |
+| Real data | 8 | -0.014 (-0.026 to -0.001) | 1.14 |
+
 - The two options pass the rule, and the test does not show which one is better. For this case, the rule selected
-  `"after-adam"` as the default. No kernel, likelihood, model size, or model class was worse by the rule, so the
-  default has no exception for them. For mini-batches, new samples in each step, an Adam optimiser, or a frozen q(U),
-  the default stays `"gradient"`.
-- One run with `"after-adam"` needs 1.12 times the CPU time of a run with gradient steps (median). For counts and
-  binary values, it needs 1.4 to 1.5 times the time, and for the `SVIBayesianGPLVM`, 0.4 times.
-- For binary values, there was no gain. There, `inducing="gradient"` gives the same objective in less time.
-- The two options gave better groups on the 50 synthetic data sets of the `SVIDPGPLVM`: the adjusted Rand index is
-  0.40 with gradient steps, 0.48 with `"after-adam"`, and 0.55 with `"optimal"`. The rule did not use the groups.
+  `"after-adam"`, the better one in the first test. No family was worse by the rule, so the default has no exception.
+- For binary values, there was no gain. There, `"gradient"` gives the same objective in less time.
+- The two options gave better groups on the 50 synthetic data sets of the `SVIDPGPLVM`. The adjusted Rand index is
+  0.40 with `"gradient"`, 0.48 with `"after-adam"`, and 0.55 with `"optimal"`. Thus, try the two options if the groups
+  are the result that you need.
 
-[svi-bound.md](svi-bound.md#results-of-a-larger-test-and-the-default) gives the results of each family.
+The limits of the test: a family has 4 to 10 data sets with a result, so "not worse" is not a proof of "equal". The
+synthetic data sets came from one generator. The Student-t, Laplace, beta, and mixed likelihoods had no part in the
+test. In a small check of these, one run with `"after-adam"` was lower than with `"gradient"` in 23 of 24 runs.
 
-## Results for the moves of the `SVIDPGPLVM`
+## Restarts and moves for the `SVIDPGPLVM`
 
 A later test used the same rules for `refine` on the `SVIDPGPLVM`. The method of the test was, for each restart:
 `fit(model, 1500, inducing="after-adam")`, then `refine(model, 1500)` with the default moves. The result is the model
-with the lowest `evaluate()` value. The method, its settings, and the rule were written before the test. The baselines
+with the lowest `evaluate()` value. We fixed the method, its settings, and the rule before the test. The baselines
 were plain restarts with `"after-adam"` and 1500 steps, and with gradient steps for q(U) and 1500 or 4500 steps. The
 data sets were new: 12 synthetic Gaussian data sets with 2, 3, or 4 groups, and 3 real data sets (the Hinselmann
 images of the colposcopy data, a walk of CMU subject 35, and 101 skin images of 8 x 8 pixels). Each method ran 3
@@ -213,16 +251,14 @@ times on each data set, with new seeds.
   142, and 5). Thus, on these real data sets, the moves gave a good result earlier, but not a better result with the
   full time.
 - The groups are also better. The adjusted Rand index of the selected model on the synthetic data sets is 0.88 for
-  the method, 0.82 for plain restarts with `"after-adam"`, and 0.69 and 0.65 for gradient steps with 1500 and 4500
+  the method and 0.82 for plain restarts with `"after-adam"`. It is 0.69 and 0.65 for gradient steps with 1500 and 4500
   steps. The method found the true groups exactly in 23 of 36 results, and plain restarts with `"after-adam"` in 13
   of 36. No result had one group (0 of 45 for each method).
 - The moves do not fit the samples of `evaluate()`. A second estimate with different samples, which no method uses
   for a selection, gives the same result: -0.0209 for each observed value, and lower on 13 of 15 data sets.
 - The method did 4.1 restarts in the mean, and plain restarts with `"after-adam"` did 8.1. The moves used 48% of the
   time of the method.
-- The accepted trials of the moves: reassign 97% (of only 34 trials), train 80%, rotate 57%, reset 46%, merge 22%,
-  split 16%. The mean gain of an accepted trial was 123 for split, 109 for reassign, 51 for merge, 43 for reset, 22
-  for rotate, and 17 for train.
+- The largest mean gains of an accepted trial came from `split` (123) and `reassign` (109).
 - For this model, the moves are for each restart, not only for the best one. On the 5 development data sets, a pool
   of 6 restarts with moves gave the expected result of different plans at equal time. Moves on the best restart only
   were 64 higher than plain restarts in the mean, and moves after each restart were 45 lower. The gain of the moves
@@ -233,13 +269,8 @@ The limits of the test:
 - The model had the RBF kernel, the Gaussian likelihood, 5 latent dimensions, 25 inducing points, 8 DP components,
   and 8 fixed samples. The synthetic data sets came from one generator, with 85 to 120 rows and 14 to 35 observed
   dimensions.
-- The time unit was the CPU time of one default run, measured while 12 processes ran on the machine. In most of the
-  test, 6 processes ran, and a default run then used about two thirds of the unit. Thus, the time of each method was
-  that of about 9 default runs for 34 of the 45 pairs of a data set and a repetition, and less for the others (about
-  6 default runs with 12 processes). Each method had the same CPU time. The 4 methods ran with the same number of
-  processes for 39 of the 45 pairs.
-- One run had 13 processes on 12 fast cores. Without its data set, the result is the same: -0.0208, and lower on
-  12 of 14 data sets.
+- Each method had the same CPU time, that of 6 to 9 default runs. The number of processes on the computer was not
+  constant.
 
 ## References
 

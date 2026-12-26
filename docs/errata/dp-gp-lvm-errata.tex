@@ -1,0 +1,520 @@
+% The errata of the DP-GP-LVM paper and of its supplemental material.
+% To make the PDF, run in this directory: latexmk -pdf dp-gp-lvm-errata.tex
+\documentclass[11pt,a4paper]{article}
+
+% The same source always gives the same PDF file.
+\pdfinfoomitdate=1
+\pdftrailerid{}
+\pdfsuppressptexinfo=-1
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=22mm]{geometry}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{xltabular}
+\usepackage{microtype}
+\usepackage{needspace}
+\usepackage{xcolor}
+\usepackage[colorlinks,allcolors=blue!50!black]{hyperref}
+
+\hypersetup{
+  pdftitle={Errata for the DP-GP-LVM paper and its supplemental material},
+  pdfauthor={Andrew R. Lawrence},
+}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.55em plus 0.15em}
+
+\newcommand{\repofile}[1]{\href{https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/#1}{\nolinkurl{#1}}}
+
+% The notation of the paper.
+\newcommand{\X}{\mathbf{X}}
+\newcommand{\Xu}{\mathbf{X}_{\mathrm{u}}}
+\newcommand{\Y}{\mathbf{Y}}
+\newcommand{\F}{\mathbf{F}}
+\newcommand{\U}{\mathbf{U}}
+\newcommand{\V}{\mathbf{V}}
+\newcommand{\Z}{\mathbf{Z}}
+\newcommand{\bTheta}{\bm{\Theta}}
+\newcommand{\btheta}{\bm{\theta}}
+\newcommand{\bbeta}{\bm{\beta}}
+\newcommand{\bgamma}{\bm{\gamma}}
+\newcommand{\bPsi}{\bm{\Psi}}
+\newcommand{\free}{\mathcal{F}}
+\newcommand{\bound}{\mathcal{L}}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\N}{\mathcal{N}}
+\newcommand{\T}{^{\mathsf{T}}}
+\newcommand{\iT}{^{-\mathsf{T}}}
+\let\plainmid\mid
+\renewcommand{\mid}{\plainmid\nobreak} % No line break after the bar of a density.
+\DeclareMathOperator{\KL}{KL}
+\DeclareMathOperator{\Tr}{Tr}
+\newcommand{\GP}{\mathcal{GP}}
+
+% Keep a heading and the lines after it on one page.
+\let\plainsection\section
+\renewcommand{\section}{\Needspace{12\baselineskip}\plainsection}
+\makeatletter
+\newcommand{\keeplines}[1]{\if@nobreak\else\Needspace{#1\baselineskip}\fi}
+\makeatother
+
+% One erratum: the place, the printed text, the correct text, and the reason.
+\newcounter{erratum}
+\newenvironment{erratum}[1]
+  {\refstepcounter{erratum}\par\keeplines{8}\addvspace{0.9em}\textbf{\theerratum. #1}\par\nopagebreak
+   \begin{description}[leftmargin=4.2em,labelwidth=3.6em,labelsep=0.6em,align=left,font=\normalfont\itshape,
+     topsep=0.1em,itemsep=0.1em,parsep=0.4em,beginpenalty=10000]}
+  {\end{description}}
+\newcommand{\printed}{\item[Printed]}
+\newcommand{\correct}{\item[Correct]}
+\newcommand{\reason}{\item[Reason]}
+\newcommand{\effect}{\item[Effect]}
+
+\title{Errata for ``DP-GP-LVM: A Bayesian Non-Parametric Model for Learning Multivariate Dependency Structures''\\
+  [0.4em] \large The paper and its supplemental material}
+\author{Andrew R. Lawrence}
+\date{Version 1, December 2026}
+
+\begin{document}
+\maketitle
+
+This document gives the known errors in this paper and in its supplemental material:
+
+\begin{quote}
+  A. R. Lawrence, C. H. Ek, and N. D. F. Campbell.
+  DP-GP-LVM: A Bayesian Non-Parametric Model for Learning Multivariate Dependency Structures.
+  In \emph{Proceedings of the 36th International Conference on Machine Learning}, PMLR 97, pages 3682--3691, 2019.
+  \url{https://proceedings.mlr.press/v97/lawrence19a.html}
+\end{quote}
+
+A number such as (17) refers to an equation of the paper. (S13) refers to equation (13) of the supplemental material,
+which prints its numbers without the~S. The sections, the figures, the symbols, and the citations are also those of the
+paper, if the text does not say ``of this document''.
+
+Erratum~\ref{e:expected} is about a formula that the experiments used. Errata~\ref{e:psi2} to~\ref{e:free} correct
+formulas of the supplemental material that are correct in the original code. Errata~\ref{e:joints} to~\ref{e:superior}
+and erratum~\ref{e:suppfig2} change what the text says about an experiment or a result. The other errata correct the
+text, the notation, a figure, or a caption. Section~\ref{s:notes} of this document describes errors in the original
+code. Some of them have an effect on Table~1.
+
+\section{Equations}
+
+\begin{erratum}{Equation (17) with (22) and (23), equation (S13), and supplemental Section~C}\label{e:expected}
+  \printed
+  Equation (17) with the expected values (22) and (23) uses the free energy at the expected hyperparameters:
+  \[
+    \E_{q(\Z)}[\bound_{\GP}]
+    = \sum_{d=1}^{D} \free_d\Big(\sum_{t=1}^{T} \phi_{d,t}\,\btheta_t,\ \sum_{t=1}^{T} \phi_{d,t}\,\beta_t\Big)
+    - \KL\big(q(\X)\,\|\,p(\X)\big).
+  \]
+  Here, $\free_d(\btheta,\beta)$ is the free energy (18) with the hyperparameters $\btheta$ and the noise
+  precision~$\beta$.
+  \correct
+  The expected GP bound is the expected value of the free energy:
+  \[
+    \E_{q(\Z)}[\bound_{\GP}]
+    = \sum_{d=1}^{D} \sum_{t=1}^{T} \phi_{d,t}\, \free_d(\btheta_t, \beta_t)
+    - \KL\big(q(\X)\,\|\,p(\X)\big).
+  \]
+  \reason
+  The assignment $\mathbf{z}_d$ selects the hyperparameters of the observed dimension~$d$, and
+  ${q(\mathbf{z}_d = t)} = \phi_{d,t}$. The free energy (18) is not linear in the hyperparameters. Thus, its expected
+  value is not its value at the expected hyperparameters. The two formulas are equal if each observed dimension has all
+  its probability on one component. The paper uses the symbols $\btheta_d$ and $\beta_d$ for the values that
+  $\mathbf{z}_d$ selects (before Section 3.1). It also uses them for the expected values (22) and (23). This hides the
+  difference. Supplemental Section~C assumes that the expected values over $\Z$ have ``already been taken for $\beta$
+  and the covariance kernels'', which is the same step.
+
+  The correct formula needs one distribution $q(\mathbf{u}_d \mid \mathbf{z}_d = t)$ for each component~$t$. But (S7),
+  (S8), and (S12) have only one distribution $q(\mathbf{u}_d)$ for all components. The best bound with one distribution
+  $q(\mathbf{u}_d)$ is a third formula, and it is never higher than the correct formula. Let $\ell_{d,t}(\mathbf{u}) =
+  \E_{q(\X)\,p(\mathbf{f}_d \mid \mathbf{u}, \X, \btheta_t)} [\log \N(\mathbf{y}_d \mid \mathbf{f}_d,
+  \beta_t^{-1}\mathbf{I}_N)] + \log p(\mathbf{u} \mid \Xu, \btheta_t)$. The third formula for the observed dimension~$d$
+  is the left side of H\"older's inequality:
+  \[
+    \log \int \exp\Big(\sum_{t} \phi_{d,t}\,\ell_{d,t}(\mathbf{u})\Big)\,\mathrm{d}\mathbf{u}
+    \ \le\ \sum_{t} \phi_{d,t} \log \int \exp\big(\ell_{d,t}(\mathbf{u})\big)\,\mathrm{d}\mathbf{u}
+    = \sum_{t} \phi_{d,t}\,\free_d(\btheta_t, \beta_t).
+  \]
+  \effect
+  The scripts of the experiments use the printed formula. If an observed dimension has its probability on more than one
+  component, the printed formula is an approximation. Then (14) can be higher than $\log p(\Y, \bTheta, \bbeta)$, the
+  left side of (13). With the correct formula, (14) is always a lower bound for the model with $T$ components.
+
+  In tests with two observations and trained hyperparameters, numerical integration gave the exact value. For 60
+  observed dimensions, the printed formula was 50 to 57~nats too high. For 30, it was 4 to 24~nats too high. For~4, it
+  was below the exact value.
+
+  Some results of the paper have observed dimensions with probability on more than one component. For example, the 60
+  columns of supplemental Fig.~6(b) have 56 different sets of ARD weights, but the original script has only $T = 20$
+  components. The paper gives no values of the bound.
+
+  In tests with eight synthetic data sets, the training with the printed formula found the groups better. The mean
+  adjusted Rand index was 0.30 with the printed formula and 0.08 with the correct formula. The original code also has
+  the correct formula, but no script of the experiments uses it. In the present code, you can select the formula, and
+  the printed formula is the default. For the details, see \repofile{docs/legacy-quirks.md} in the repository.
+\end{erratum}
+
+\begin{erratum}{Equations (S40) and (S41)}\label{e:psi2}
+  \printed $\log\,[\bPsi_2]_{j,j'} = \sum_{i=1}^{N} 2\log(\sigma^2) - \cdots$
+  \correct
+  The terms of each observation have an exponential, and the sum over the observations is outside of it:
+  \begin{align*}
+    [\bPsi_2]_{j,j'} = \sum_{i=1}^{N} \exp\Big\{ & 2\log(\sigma^2)
+      - \tfrac{1}{2} \sum_{q=1}^{Q} \log\big(2\gamma_q \Sigma_{i,q} + 1\big)
+      - \tfrac{1}{4} \sum_{q=1}^{Q} \gamma_q \big(x^{\mathrm{u}}_{j,q} - x^{\mathrm{u}}_{j',q}\big)^2 \\
+      & - \sum_{q=1}^{Q} \tfrac{\gamma_q}{2\gamma_q \Sigma_{i,q} + 1}
+        \big(\mu_{i,q} - \tfrac{1}{2}(x^{\mathrm{u}}_{j,q} + x^{\mathrm{u}}_{j',q})\big)^2 \Big\}.
+  \end{align*}
+  \reason The printed terms are the logarithm of the integral in (S39) for one observation. $\bPsi_2$ is the sum of
+  these integrals, and the logarithm of a sum is not the sum of the logarithms.
+\end{erratum}
+
+\begin{erratum}{Equation (S45)}
+  \printed $\mathbb{H}[q(\V)] = \sum_{t=1}^{T} \log B(a_t, b_t) - \cdots$
+  \correct $\mathbb{H}[q(\V)] = \sum_{t=1}^{T-1} \{\log B(a_t, b_t) - \cdots\}$, with the same terms in the braces
+  \reason By (20), $q(\V)$ has $T-1$ beta distributions. The last variable has the fixed value $v_T = 1$, so it has no
+  parameters $a_T$ and $b_T$. Equations (S42) and (S43) have the correct limits.
+\end{erratum}
+
+\begin{erratum}{Equations (S30) and (S31)}\label{e:free}
+  \printed The sum $\free = \sum_{d} \free_d$ has one noise precision $\beta$, one matrix $\mathbf{L}_A$, and one matrix
+  $\mathbf{C}$ for all observed dimensions.
+  \correct
+  For the DP-GP-LVM, each observed dimension has its own values, so the sum of the $\free_d$ in (S28)--(S29) is
+  \begin{align*}
+    \free = \sum_{d=1}^{D} \Big\{ & -\tfrac{N}{2}\log(2\pi) + \tfrac{N}{2}\log(\beta_d) - \log|\mathbf{L}_{A,d}|
+      - \tfrac{1}{2}\beta_d\,\psi_0^{(d)}
+      + \tfrac{1}{2}\beta_d \Tr\big(\mathbf{L}_{u,d}^{-1}\,\bPsi_2^{(d)}\,\mathbf{L}_{u,d}\iT\big) \\
+      & - \tfrac{1}{2}\beta_d\,\mathbf{y}_d\T\mathbf{y}_d
+      + \tfrac{1}{2}\beta_d^2\,\mathbf{y}_d\T\mathbf{C}_d\T\mathbf{C}_d\,\mathbf{y}_d \Big\}.
+  \end{align*}
+  Here, $\beta_d$, $\psi_0^{(d)}$, and the matrices with the index~$d$ use the hyperparameters that $\mathbf{z}_d$
+  selects. The expected value over $q(\Z)$ is then the double sum in the correct formula of erratum~\ref{e:expected}.
+  \reason Equations (S30) and (S31) are correct only if all observed dimensions have the same kernel and the same noise
+  precision, as in the Bayesian GP-LVM.
+\end{erratum}
+
+\begin{erratum}{Equations (S2) to (S4)}
+  \printed $p(\Y, \F, \X, \U, \Xu, \Z, \V, \alpha, \bTheta, \bbeta) = \cdots$
+  \correct $p(\Y, \F, \X, \U, \Z, \V, \alpha, \bTheta, \bbeta \mid \Xu) = \cdots$
+  \reason The right side has no prior $p(\Xu)$. The pseudo inputs are variational parameters, not random variables.
+\end{erratum}
+
+\begin{erratum}{Text after equation (3), equation (5), and text before equation (16)}
+  \printed $\mathbf{K}_{\btheta_d} = k(\X, \X'; \btheta_d)$, $\ \mathbf{f}_{d'} \sim \GP(\mathbf{0}, k(\X, \X';
+  \btheta_t))$, and $\mathbf{u}_d \sim \GP(0, k(\Xu, \Xu'; \btheta_d)$
+  \correct $\mathbf{K}_{\btheta_d} = k(\X, \X; \btheta_d)$, $\ \mathbf{f}_{d'} \sim \N(\mathbf{0}, k(\X, \X;
+  \btheta_t))$, and $\mathbf{u}_d \sim \N(\mathbf{0}, k(\Xu, \Xu; \btheta_d))$
+  \reason In (2), $\X'$ is the usual second argument of the covariance function of a GP. But the vectors
+  $\mathbf{f}_{d'}$ and $\mathbf{u}_d$ are the function values at the points $\X$ and $\Xu$, so they have a normal
+  distribution. Step 5(b) of supplemental Section~A has the correct matrix $k(\X, \X; \cdot)$, but it also has $\GP$ for
+  a vector.
+\end{erratum}
+
+\section{Definitions and statements}
+
+\begin{erratum}{Section 1, last paragraph, and Section 3, ``Sharing Functional Priors''}
+  \printed ``all possible groupings of the observations'', ``our multivariate observations are not all independent'',
+  and ``encourage the observations to be grouped together''
+  \correct ``all possible groupings of the observed \emph{dimensions}'', ``our observed \emph{dimensions} are not all
+  independent'', and ``encourage the observed \emph{dimensions} to be grouped together''
+  \reason By the definition in Section 2, an observation is a row $\mathbf{y}_n$ of the data. The model groups the
+  columns $\mathbf{y}_d$. The mixtures of GP experts in Section 2 group the observations.
+\end{erratum}
+
+\begin{erratum}{Section 2, first paragraph}
+  \printed ``additional assumptions need to be incorporated, for example, the Gaussian assumption which leads to PCA''
+  \correct ``\dots for example, \emph{isotropic} Gaussian noise and orthogonal directions, which lead to PCA''
+  \reason Factor analysis is also a Gaussian model. It becomes PCA only if the noise variance is the same for all
+  observed dimensions. Orthogonal directions remove the rotation that the model cannot identify.
+\end{erratum}
+
+\begin{erratum}{Section 2, third paragraph}
+  \printed ``The linear formulation of IBFA allows the groupings of the data to be inferred while, in the MRD model, the
+  \emph{views} needs to be set a priori.''
+  \correct IBFA and MRD need the groups of the observed dimensions a priori. They learn which latent dimensions the
+  groups share.
+  \reason Section 1 is correct: IBFA and the approaches that build on it ``assume that the grouping of the observed
+  dimensions is known a priori''. The model of Klami et al.\ (2013) also starts from two given data sets.
+  \effect The next paragraph says that the DP-GP-LVM ``combines the benefits of both''. But only the DP-GP-LVM learns
+  the groups. IBFA and MRD do not.
+\end{erratum}
+
+\begin{erratum}{Section 2, ``Model Evolution''}
+  \printed ``In a stationary kernel, the covariance between two latent variables is a function of the distance between
+  the points.''
+  \correct In a stationary kernel, the covariance between the \emph{function values} at two latent points is a function
+  of the \emph{difference} between the points.
+  \reason By (1), two latent points are independent. A kernel that is a function of the Euclidean distance only is
+  isotropic. The ARD kernel (6) is stationary, but it is not isotropic.
+\end{erratum}
+
+\begin{erratum}{Section 2, ``Model Evolution'', the sentence that continues below Fig.~1}
+  \printed ``the ARD parameters can also be interpreted as an inverse length scale''
+  \correct The ARD weights are inverse \emph{squared} length scales.
+  \reason In (6), $\gamma_{t,q}$ multiplies the squared distance, so $\gamma_{t,q} = 1 / \ell_{t,q}^2$.
+\end{erratum}
+
+\begin{erratum}{Section 2, ``Related Models using Stochastic Processes''}
+  \printed ``Wood et al.\ (2006) defined a prior over a number of hidden causes and used reversible jump MCMC to
+  approximate a distribution over causal structures in data.''
+  \correct Wood et al.\ (2006) used the Indian buffet process, which is a prior with an \emph{unbounded} number of
+  hidden causes. They used a \emph{Gibbs sampler} to approximate the distribution over causal structures.
+  \reason Wood et al.\ describe a prior over the number of causes, with reversible jump MCMC, as the previous approach.
+\end{erratum}
+
+\begin{erratum}{Section 3.2, before equation (12)}
+  \printed ``This corresponds to optimizing the marginal log-likelihood of the observed data''
+  \correct This corresponds to optimizing the log joint density of the observed data and the hyperparameters.
+  \reason The density $p(\Y, \bTheta, \bbeta)$ includes the prior $p(\bTheta, \bbeta)$. MAP estimates need this prior.
+\end{erratum}
+
+\begin{erratum}{Section 3.2, before equation (16)}
+  \printed ``If we assume that the $\U$ form a sufficient statistic for the outputs $\F$, then we have
+  $p(\F, \U \mid \X, \Xu) = p(\F \mid \U, \X)\, p(\U \mid \Xu)$.''
+  \correct
+  This equation is correct without an assumption. It follows from the product rule and from the GP prior, which gives
+  $p(\U \mid \X, \Xu) = p(\U \mid \Xu)$. The assumption is the reason for the factor $p(\F \mid \U, \X)$ in the
+  approximating distribution $q(\F, \U, \X) = p(\F \mid \U, \X)\, q(\U)\, q(\X)$.
+  \reason The exact posterior has the factor $p(\F \mid \U, \X, \Y)$. It is equal to $p(\F \mid \U, \X)$ only if $\U$ is
+  a sufficient statistic. If it is not, the lower bound is still correct, but it is less tight.
+\end{erratum}
+
+\begin{erratum}{Section 3.2, ``Optimization''}
+  \printed ``the variational parameters $\{\F, \X, \Z, \V, \alpha\}$''
+  \correct
+  The variational parameters are $\{\bm{\mu}_q, \bm{\Sigma}_q\}$, $\{\bm{\phi}_d\}$, $\mathbf{a}$, $\mathbf{b}$, $w_1$,
+  $w_2$, and the pseudo inputs $\Xu$.
+  \reason $\F$, $\X$, $\Z$, $\V$, and $\alpha$ are the latent variables. The training changes the parameters of their
+  distributions.
+\end{erratum}
+
+\begin{erratum}{Section 3.2, ``Optimization''}
+  \printed ``the shape and scale for the gamma distribution over $\alpha$ are initialized to their prior
+  $w_1 = s_1 = w_2 = s_2 = 1$''
+  \correct ``the shape and \emph{rate} for the gamma distribution\dots''
+  \reason Equations (S43) and (S44) use $\E[\alpha] = w_1 / w_2$, and (S47) is the entropy for the rate $w_2$. With the
+  value~1, the rate and the scale are equal.
+\end{erratum}
+
+\begin{erratum}{Section 3.2, ``Prediction and Missing Data''}
+  \printed ``The ratio of the lower bounds of the joint model to the original approximates the probability of the new
+  data''
+  \correct
+  The \emph{difference} of the lower bounds approximates the \emph{log} probability of the new data:
+  $\log p(\Y^* \mid \Y) \approx \bound(\Y, \Y^*) - \bound(\Y)$.
+  \reason The bound $\bound$ in (13) is a bound on a log density. Damianou et al.\ (2016b) also write ``ratio of lower
+  bounds'', but these are the bounds $e^{\bound}$ on the densities. The formula above is the logarithm of their
+  equation~(36).
+\end{erratum}
+
+\section{Figures and experiments}
+
+\begin{erratum}{Fig.~1(e), (f), and (h)}
+  \printed In the caption of Fig.~1, about (e): ``The addition of new observations leads to a combinatorial explosion''.
+  Panels (f) and (h): one function value $f_{n,t}$ for each group~$t$.
+  \correct In the caption, about (e): ``The addition of new \emph{views}\dots''. Panels (f) and (h): one function value
+  $f_{n,d}$ for each observed dimension~$d$, in the plate of $y_{n,d}$. Its parents are $\mathbf{x}_n$, $\mathbf{z}_d$,
+  and the hyperparameters~$\btheta_t$.
+  \reason By (3) and (5), the observed dimensions of a group share a prior, not a function. Fig.~2 is correct.
+\end{erratum}
+
+\begin{erratum}{Captions of Fig.~3 and supplemental Fig.~6}
+  \printed In the two captions: ``actual indices of the latent variables are not important due to the interchangeable
+  characteristic of the DP''. In supplemental Fig.~6 also: ``a row indicates the latent dimensions in $\X$ allocated to
+  represent the corresponding observed dimension $\Y$''.
+  \correct The indices of the \emph{groups} are not important because of the DP. The indices of the latent dimensions
+  are not important for a different reason: the prior $p(\X)$, the prior of the ARD weights, and the kernel are the same
+  for each latent dimension. In supplemental Fig.~6, a \emph{column} indicates the latent dimensions.
+  \reason The Dirichlet process is a prior over the groups of the observed dimensions, not over the latent dimensions.
+  The horizontal axis of the figures has the observed dimensions.
+\end{erratum}
+
+\begin{erratum}{Section 4, ``Motion Capture Datasets'', Figs.~4 and~5, and supplemental Figs.~3 to~5}\label{e:joints}
+  \printed ``each dimension is in its own group (fully independent MRD: fi-MRD)'', and ``the fi-MRD model, where each
+  dimension is a group''. In the caption of Fig.~4: ``Observed dimensions on the horizontal axis''. The labels of this
+  axis are ``Observed Dimensions (Y)'' in Figs.~4 and~5, and ``Y-Dimension'' in supplemental Figs.~3 to~5.
+  \correct In fi-MRD, each \emph{joint} is in its own group. The horizontal axis has one column for each joint.
+  \reason In these experiments, all coordinates of a joint have the same ARD weights: $(x, y)$ for PoseTrack and
+  $(x, y, z)$ for the horse. For example, the plots of the horse data have 46 columns, but the data have 138 observed
+  dimensions. The DP-GP-LVM also has one assignment for each joint.
+\end{erratum}
+
+\begin{erratum}{Fig.~4(b), supplemental Figs.~3 to~5, and supplemental Section~F, last sentence}\label{e:fimrd}
+  \printed ``MRD'', in the names of the panels~(b), in the plot titles of the supplemental panels~(b), in the captions
+  of supplemental Figs.~3 and~5, and in ``it was always observed that DP-GP-LVM trained faster than MRD''
+  \correct ``fi-MRD''
+  \reason Each column of these plots has its own weights, as in fi-MRD. The title of the plot in Fig.~4(b) has the
+  correct name. No experiment of the paper uses MRD with known groups.
+\end{erratum}
+
+\begin{erratum}{Fig.~6 and its description in Section 4}\label{e:fig6}
+  \printed ``The three joints with the most importance for each latent dimension. The left-most column corresponds to
+  the top latent dimension in the factorization plot.''
+  \correct The table does not agree with the plot. The result files of this experiment are not in the repository, so
+  this document cannot give a correct table.
+  \reason For example, the first column of the table has \texttt{rhand}, but not \texttt{rfoot}. In the first row of the
+  plot, the two weights of \texttt{rfoot} are much larger than the two weights of \texttt{rhand}. The plot also has six
+  rows with visible weights, but the table has five columns.
+  \effect The sentence ``the first dimension corresponds to the left and right hands, the second to the arms and the
+  third to the upper body'' describes the table, not the plot.
+\end{erratum}
+
+\begin{erratum}{Abstract, last sentence, and Section 4, ``Quantitative Missing Data Evaluations''}\label{e:superior}
+  \printed ``superior quantitative performance on missing data imputation'', and ``The DP-GP-LVM provides superior
+  estimates for the missing data''
+  \correct The DP-GP-LVM has the highest mean log-likelihood in 11 of the 12 scenarios of Table~1. In two of these 11
+  scenarios, Table~1 also shows the value of fi-MRD in bold.
+  \reason For four individuals with 20\,\% missing samples and 30\,\% missing dimensions, fi-MRD has the higher mean:
+  $-270.04 \pm 45.07$ against $-311.39 \pm 1.31$.
+\end{erratum}
+
+\begin{erratum}{Supplemental Section F, third paragraph, and caption of supplemental Fig.~6}
+  \printed ``all the observed dimensions share the same mapping function'', ``four unique mapping function'', and ``4
+  distinct functions''
+  \correct ``all the observed dimensions share the same functional \emph{prior}'', ``four unique functional
+  \emph{priors}'', and ``4 distinct functional \emph{priors}''
+  \reason By (3), each observed dimension has its own function, also in the Bayesian GP-LVM.
+\end{erratum}
+
+\begin{erratum}{Supplemental Fig.~2 and the last sentence of ``Resolving Ambiguities on CMU MoCap''}\label{e:suppfig2}
+  \printed In the caption: ``the black encodes a signal which disambiguates the two configurations of the lower body for
+  each upper body configuration. An example of this is frame, $t_1$ and $t_2$ \dots''. In the text: ``a
+  three-dimensional latent representation'' with ``a third dimensions which effectively parametrises the ambiguity''.
+  \correct In the plotted result, the black dimension changes slowly from stride to stride, in the same way in the two
+  walks. It does not show the difference between the two configurations of the lower body. The frames $t_1$ and $t_2$
+  are not an example of this difference.
+  \reason Frames 0 to 119 are the normal walk. Frames 120 to 238 are the same walk with swapped legs. Thus, each pose of
+  the upper body is in the two parts of the figure. For the same pose, each of the three dimensions has almost the same
+  value in the two parts: the mean absolute difference is less than 3\,\% of its range. The frames $t_1$ and $t_2$ are
+  in different parts, but they are also in different strides.
+  \effect
+  The original analysis script plots the three latent dimensions with the largest mean ARD weights. In two new runs with
+  the data and the settings of the original training script, the model uses six latent dimensions. One of the six
+  separates the two configurations: its values in the two parts do not overlap. It has the second largest effect on the
+  predictions. But its mean ARD weight is only the fourth or the fifth largest, because its effect is almost linear (see
+  Section~\ref{s:small} of this document). Thus, the DP-GP-LVM can represent this difference, but the figure shows a
+  different dimension.
+\end{erratum}
+
+\begin{erratum}{Caption of supplemental Fig.~4}
+  \printed ``(d) and (e) show the smooth, interpretable manifolds from DP-GP-LVM''
+  \correct ``(d) shows the manifold from BGP-LVM, and (e) shows the smooth, interpretable manifold from DP-GP-LVM''
+  \reason Panel (d) has the name BGP-LVM.
+\end{erratum}
+
+\section{Clarification: the two meanings of a small ARD weight}\label{s:small}
+
+Section 2 of the paper says that a small ARD weight has two possible causes. The data are linear in the latent
+dimension, or they do not depend on it. The same section also says that the model covers the two cases. Section 3 of the
+paper says that the function does not depend on a latent dimension if $\gamma_{t,q} \to 0$. The two statements agree,
+because the product $\sigma_t^2 \gamma_{t,q}$ decides between the two cases. For one latent dimension, the kernel (6) is
+\[
+  k(x, x') = \sigma^2 e^{-\gamma (x - x')^2 / 2}
+  = \sigma^2\, e^{-\gamma x^2 / 2}\, e^{-\gamma x'^2 / 2} \sum_{m=0}^{\infty} \frac{(\gamma x x')^m}{m!}.
+\]
+Thus, with independent weights $c_m \sim \N(0, 1)$, a sample of the GP prior is
+\[
+  f(x) = \sigma\, e^{-\gamma x^2 / 2} \sum_{m=0}^{\infty} \frac{c_m}{\sqrt{m!}}\, \big(\sqrt{\gamma}\,x\big)^m
+  = \sigma c_0 + \sigma\sqrt{\gamma}\; c_1 x + O(\sigma \gamma).
+\]
+The prior variance of the slope is $\sigma^2 \gamma$. If the ARD weight $\gamma$ is small, there are two cases:
+
+\begin{itemize}[topsep=0pt,itemsep=0.15em,beginpenalty=10000]
+  \item \textbf{No dependence.} The product $\sigma^2 \gamma$ is also small. The function is almost constant in this
+    latent dimension. This is the limit in Section 3 of the paper, with a fixed $\sigma^2$.
+  \item \textbf{A linear dependence.} The signal variance $\sigma^2$ is so large that the product $\sigma^2 \gamma$ is
+  not small. If $\gamma \to 0$ with a fixed $\sigma^2 \gamma$, all terms after the linear term go to zero.
+\end{itemize}
+
+The model learns $\sigma_t^2$ and $\bgamma_t$ of each group, so it covers the two cases without a linear kernel. But the
+ARD weight alone does not show which case is true. To find the latent dimensions that a model uses, measure their effect
+on the predictions.
+
+\section{Notes on the experiments}\label{s:notes}
+
+\begin{itemize}[topsep=0pt,itemsep=0.15em]
+  \item The values in Table~1 come from the original code. That code had errors in the predictive variance and in the
+    lower bound for the test data. The errors are not in the equations of the paper, and they have no effect on the
+    learned groups. The PoseTrack data of the experiments are not in the repository, so the size of the effect on
+    Table~1 is not known. On other data sets, the errors made the DP-GP-LVM look worse, not better, in comparison with
+    the other models.
+  \item In the experiments with one assignment for each joint (erratum~\ref{e:joints}), the original code also had an
+    error in the training. It counted the terms of each assignment in (24) once for each coordinate of the joint. The
+    effect on the groups of these experiments is not known.
+  \item For two individuals with 10\,\% and 30\,\% missing dimensions, the original code scores fi-MRD on 4 and 14
+    missing coordinates, but the other models on 5 and 15, because it does not divide the $(x, y)$ pair of a joint for
+    fi-MRD. Thus, these four values of fi-MRD in Table~1 are not for the same missing data. In these four scenarios, the
+    DP-GP-LVM also has the highest log-likelihood per missing coordinate.
+  \item Section 4 of the paper describes a third group in Fig.~4(d) ``which is only present in one of the individuals''.
+    The colours of the figure show only two groups and mixtures of these two groups. Thus, the figure does not show the
+    third group.
+  \item The paragraph ``Optimization'' does not agree with the original code. For example, the code started the
+    variances of $q(\X)$, the kernel hyperparameters, and the noise precisions at~1. It used the Adam optimiser.
+\end{itemize}
+
+For the details of the first, the second, and the last note, see \repofile{docs/legacy-quirks.md} in the repository of
+the code, \url{https://github.com/AndrewRLawrence/dp-gp-lvm}.
+
+\section{Language, references, and typography}
+
+{\small
+\begin{xltabular}{\textwidth}{@{}l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+  \toprule
+  Place & Printed & Correct \\
+  \midrule
+  \endhead
+  \bottomrule
+  \endfoot
+  Section 1 & In specific, there are & Specifically, there are \\
+  Section 1 & An example of such approach & An example of such an approach \\
+  Section 2 & in concrete, a set of & concretely, a view is a set of \\
+  Section 2 & enclose the factorization into & encode the factorization in \\
+  Section 2 & either that the dimension varies \dots\ or because & either because the dimension varies
+    \dots\ or because \\
+  Section 2 & Hensman et al.\ (2015) combines & Hensman et al.\ (2015) combine \\
+  Section 3 & independently drawing from $G_0$ & independently drawn from $G_0$ \\
+  Section 3.1 & groups $\{\mathcal{D}_t\}$, $t = [1, T]$ & groups $\{\mathcal{D}_t\}$, $t \in [1, T]$ \\
+  Section 3.2 & Blei \& Jordan (2005) & Blei \& Jordan (2006) \\
+  Section 3.2 & are their expected value & are their expected values \\
+  Section 3.2 & The covariance matrices notation & The covariance matrix notation \\
+  Section 3.2 & straight forwardly & straightforwardly \\
+  Fig.~3(b) & DP Assigment & DP Assignment \\
+  Fig.~3, caption & allocations show \dots\ and provides & allocations show \dots\ and provide \\
+  Section 4 & contains both these two cases & contains both of these cases \\
+  Section 4 & variations \dots\ as it is not present & variations \dots\ as they are not present \\
+  Section 4 & separately from the lower-body, which & separately from those on the lower body, which \\
+  Section 4 & (Abson, 2014) & (Abson \& Palmer, 2015) \\
+  Section 4 & over simplifies \dots\ over complicates & oversimplifies \dots\ overcomplicates \\
+  Section 4 & in a interpretable manner & in an interpretable manner \\
+  Section 4 & parameters indicates & parameters indicate \\
+  Section 4 & The over simplification & The oversimplification \\
+  Section 5 & disentangling the factorization \dots\ with the characteristics & disentangling the factorization \dots\
+    from the characteristics \\
+  (Supp.) Fig.~4 & the first frame of the image & the first frame of the video \\
+  Fig.~6, caption & for each joint in walking sequence & for each joint angle in the walking sequences \\
+  References & Abadi, M., \dots, and et al. & Abadi, M., \dots, et al. \\
+  References & Abson, K. \dots\ 31, 03 2014 & Abson, K. and Palmer, I. J. \dots\ The Visual Computer, 31(3), 2015 \\
+  References & Ensafutdinov, E., \dots, and B., S. & Insafutdinov, E., \dots, and Schiele, B. \\
+  References & Blei, D. M. \dots\ 1(1), 2005 & Blei, D. M. \dots\ 1(1), 2006 \\
+  References & gaussian, dirichlet, bayesian & Gaussian, Dirichlet, Bayesian \\
+  Supp.\ Section~D & the DP lower bound of (24) & the DP lower bound of (24) in \S\,3.2 of the paper \\
+  Supp.\ Section~E & the KL term in (17) & the KL term in (17) in \S\,3.2 of the paper \\
+  Supp.\ Section~E & an fully factorized prior & a fully factorized prior \\
+  Supp.\ Section~E & it is straight forward & it is straightforward \\
+  Supp.\ Section~E & $\mathbf{x}_q$ and $\bm{\mu}_q$ and $N$-length vectors & $\mathbf{x}_q$ and $\bm{\mu}_q$ are
+    $N$-length vectors \\
+  Supp.\ Section~F & requires less & requires fewer \\
+  Supp.\ Section~F & not as expressive of a model as all & not as expressive a model, because all \\
+  Supp.\ Section~G & were inferred $(\X^*)$, given the \dots\ locations, the missing data & were inferred $(\X^*)$.
+    Given the \dots\ locations, the missing data \\
+  Supp.\ Section~G & found by our model is shown & found by our model \\
+  Supp.\ Fig.~3 & BGP-LVM result shares & The BGP-LVM result shares \\
+  Supp.\ Fig.~3 & DP-GP-LVM capture both & DP-GP-LVM captures both \\
+\end{xltabular}}
+
+\end{document}

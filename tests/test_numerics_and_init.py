@@ -8,17 +8,23 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
-from helpers import heap_changes
 
 from dp_gp_lvm import DPGPLVM, MRD, SVIDPGPLVM, SVIMRD, BayesianGPLVM, SVIBayesianGPLVM
 from dp_gp_lvm._init import (
     eigenvectors_and_rank,
     leading_eigenvectors,
-    nearest_neighbour,
     nearest_observed_neighbour,
     pca_latent_init,
 )
-from dp_gp_lvm._numerics import as_numpy, as_tensor, column_scale, inverse_softplus, positive
+from dp_gp_lvm._numerics import (
+    as_numpy,
+    as_tensor,
+    column_scale,
+    inverse_softplus,
+    positive,
+    positive_values,
+    raw_parameters,
+)
 
 
 def test_inverse_softplus_inverts_softplus() -> None:
@@ -28,9 +34,33 @@ def test_inverse_softplus_inverts_softplus() -> None:
     assert inverse_softplus(2.0).shape == ()
 
 
-def test_inverse_softplus_rejects_non_positive_values() -> None:
+def test_inverse_softplus_is_exact_for_small_and_large_values() -> None:
+    """``log(exp(x) - 1)`` overflows for ``x > 709`` and loses all digits for ``x < 1e-16``."""
+    values = np.array([1e-300, 1e-20, 1e-8, 1.0, 40.0, 710.0, 1e6])
+    np.testing.assert_allclose(positive(torch.as_tensor(inverse_softplus(values))).numpy(), values, rtol=1e-12)
+
+
+@pytest.mark.parametrize("dtype", [torch.float64, torch.float32])
+def test_positive_is_never_zero(dtype: torch.dtype) -> None:
+    raw = torch.tensor([-1e4, 0.0], dtype=dtype, requires_grad=True)
+    value = positive(raw)
+    assert (value > 0.0).all()
+    torch.log(value).sum().backward()
+    assert raw.grad is not None
+    assert torch.isfinite(raw.grad).all()
+
+
+@pytest.mark.parametrize("value", [0.0, -1.0, np.nan, [1.0, 0.0]])
+def test_inverse_softplus_rejects_non_positive_values(value: float | list[float]) -> None:
     with pytest.raises(ValueError, match="positive"):
-        inverse_softplus(0.0)
+        inverse_softplus(value)
+
+
+def test_raw_parameters_have_the_given_value_and_one_row_for_each_batch_entry() -> None:
+    values = positive_values(raw_parameters({"ard_weights": (2,), "signal_variance": (1,)}, 3, 0.25))
+    assert [tuple(values[name].shape) for name in ("ard_weights", "signal_variance")] == [(3, 2), (3, 1)]
+    for value in values.values():
+        torch.testing.assert_close(value, torch.full_like(value, 0.25))
 
 
 def test_array_conversions() -> None:
@@ -74,14 +104,6 @@ def test_pca_works_for_few_observations(rng: np.random.Generator) -> None:
     x = pca_latent_init(y, 3)
     assert x.shape == (4, 3)
     assert np.all(np.isfinite(x))
-
-
-@pytest.mark.parametrize("shape", [(80, 40), (40, 80)])
-def test_pca_gives_the_same_bits_in_each_call(shape: tuple[int, int], rng: np.random.Generator) -> None:
-    y = rng.standard_normal(shape)
-    first = pca_latent_init(y, 3)
-    for _ in heap_changes(rng, 100):
-        np.testing.assert_array_equal(pca_latent_init(y, 3), first)
 
 
 @pytest.mark.parametrize("shape", [(10, 5), (5, 10), (6, 6)])
@@ -163,27 +185,44 @@ def test_pca_rejects_invalid_inputs(shape: tuple[int, ...], q: int) -> None:
 
 def test_nearest_neighbour_returns_the_first_of_ties() -> None:
     train = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 0.0]])
-    np.testing.assert_array_equal(nearest_neighbour(train, np.array([[0.9, 0.0], [0.1, 0.0]])), [1, 0])
+    test = np.array([[0.9, 0.0], [0.1, 0.0]])
+    np.testing.assert_array_equal(nearest_observed_neighbour(train, test, np.ones((2, 1))), [[1], [0]])
 
 
 def test_nearest_observed_neighbour_agrees_with_explicit_distances(rng: np.random.Generator) -> None:
-    """The matrix products give the mean squared difference over the values that the two rows have."""
+    """The distance is the weighted mean of the squared differences of the values that the two rows have."""
     train, test = rng.standard_normal((30, 6)), rng.standard_normal((9, 6))
     train[rng.random(train.shape) < 0.3] = np.nan
     test[rng.random(test.shape) < 0.3] = np.nan
     test[4] = np.nan
-    expected = []
-    for row in test:
-        distances = []
-        for other in train:
-            both = ~np.isnan(row) & ~np.isnan(other)
-            distances.append(np.mean((row[both] - other[both]) ** 2) if both.any() else np.inf)
-        expected.append(int(np.argmin(distances)))
-    assert expected[4] == 0
-    np.testing.assert_array_equal(nearest_observed_neighbour(train, test), expected)
+    weights = np.column_stack([np.ones(6), rng.gamma(1.0, size=(6, 2)), np.eye(6)[2]])
+    expected = np.zeros((9, 4), dtype=np.int64)
+    for i, row in enumerate(test):
+        for q, weight in enumerate(weights.T):
+            distances = []
+            for other in train:
+                both = ~np.isnan(row) & ~np.isnan(other) & (weight > 0.0)
+                distance = np.average((row[both] - other[both]) ** 2, weights=weight[both]) if both.any() else np.inf
+                distances.append(distance)
+            expected[i, q] = np.argmin(distances)
+    assert (expected[4] == 0).all()
+    np.testing.assert_array_equal(nearest_observed_neighbour(train, test, weights), expected)
 
 
 def test_nearest_observed_neighbour_without_missing_values_is_the_nearest_neighbour(rng: np.random.Generator) -> None:
-    train, test = rng.standard_normal((40, 5)), rng.standard_normal((12, 5))
-    np.testing.assert_array_equal(nearest_observed_neighbour(train, test), nearest_neighbour(train, test))
-    np.testing.assert_array_equal(nearest_observed_neighbour(train, train[[5, 17]]), [5, 17])
+    train, test, ones = rng.standard_normal((40, 5)), rng.standard_normal((12, 5)), np.ones((5, 1))
+    distances = ((test[:, None] - train) ** 2).sum(axis=-1)
+    np.testing.assert_array_equal(nearest_observed_neighbour(train, test, ones)[:, 0], distances.argmin(axis=1))
+    np.testing.assert_array_equal(nearest_observed_neighbour(train, train[[5, 17]], ones), [[5], [17]])
+
+
+@pytest.mark.parametrize(("dtype", "offset"), [(np.float32, 1e3), (np.float64, 1e8)])
+def test_nearest_observed_neighbour_is_correct_for_a_large_offset(
+    dtype: type[np.floating], offset: float, rng: np.random.Generator
+) -> None:
+    """Matrix products ``x² - 2 x x' + x'²`` lose the small distances. The differences of the rows are exact."""
+    train = (offset + rng.standard_normal((50, 5))).astype(dtype)
+    test = (offset + rng.standard_normal((20, 5))).astype(dtype)
+    exact = ((test[:, None].astype(np.longdouble) - train) ** 2).sum(axis=-1)
+    nearest = nearest_observed_neighbour(train, test, np.ones((5, 1), dtype=dtype))
+    np.testing.assert_array_equal(nearest[:, 0], exact.argmin(axis=1))

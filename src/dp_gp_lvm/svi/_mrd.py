@@ -2,30 +2,29 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Sequence
+from itertools import accumulate
 from typing import override
 
 import numpy as np
 import torch
 from torch import nn
 
-from dp_gp_lvm._base import DEFAULT_INDUCING_POINTS, DEFAULT_LATENT_DIMS
-from dp_gp_lvm._numerics import DTYPE, ArrayInput, as_numpy
+from dp_gp_lvm._base import DEFAULT_INDUCING_POINTS, DEFAULT_LATENT_DIMS, expand_test_views
+from dp_gp_lvm._numerics import DTYPE, ArrayInput, as_numpy, positive_values
 from dp_gp_lvm.kernels import ARDRBFKernel, Kernel, KernelFamily
 from dp_gp_lvm.latent_priors import LatentPrior
 from dp_gp_lvm.likelihoods import Likelihood
-from dp_gp_lvm.means import MeanFunction, positive_mean_parameters, raw_mean_parameters, total_ard_weights
+from dp_gp_lvm.means import MeanFunction, raw_mean_parameters, total_ard_weights
 from dp_gp_lvm.optim import OptimiserName
 from dp_gp_lvm.prediction import (
     LatentPrediction,
     MissingDataPrediction,
-    NewDataBound,
     ViewsInputPrediction,
     ViewsMissingDataBound,
 )
-from dp_gp_lvm.svi._base import DEFAULT_SAMPLES, Sampling, SVIModel, log_normal_prior, positive_values, raw_parameters
-from dp_gp_lvm.svi._bound import function_moments, inducing_features
+from dp_gp_lvm.svi._base import DEFAULT_SAMPLES, Sampling, SVIModel
+from dp_gp_lvm.svi._bound import View
 
 
 class SVIMRD(SVIModel):
@@ -67,7 +66,7 @@ class SVIMRD(SVIModel):
     seed : int, optional
         The seed of the random generators for the initial values and for the samples.
     dtype : torch.dtype, default torch.float64
-        The floating point type of the parameters.
+        The floating point type of the parameters. A type other than float64 gives a warning.
     device : torch.device or str, optional
         The device of the parameters.
     """
@@ -114,13 +113,12 @@ class SVIMRD(SVIModel):
         self.kernel_family = kernel
         kernel_shapes = kernel.hyperparameter_shapes(num_latent_dims)
         likelihood_shapes = self.likelihood.hyperparameter_shapes()
-        self.kernels_raw = nn.ModuleList([raw_parameters(kernel_shapes, 1, dtype, device) for _ in views])
-        self.likelihoods_raw = nn.ModuleList([raw_parameters(likelihood_shapes, 1, dtype, device) for _ in views])
-        means_raw = [raw_mean_parameters(mean_function, num_latent_dims, 1, dtype, device) for _ in views]
-        self.means_raw = nn.ModuleList([raw for raw in means_raw if raw is not None])
-        self.x_us = nn.ParameterList(
-            [nn.Parameter(self._tensor(self._inducing_init(num_inducing_points))) for _ in views]
+        self.kernels_raw = nn.ModuleList([self._initial_parameters(kernel_shapes) for _ in views])
+        self.likelihoods_raw = nn.ModuleList([self._initial_parameters(likelihood_shapes) for _ in views])
+        self.means_raw = nn.ModuleList(
+            [raw_mean_parameters(mean_function, num_latent_dims, 1, dtype, device) for _ in views]
         )
+        self.x_us = nn.ParameterList([self._inducing_parameter() for _ in views])
 
     @property
     def number_of_views(self) -> int:
@@ -130,8 +128,8 @@ class SVIMRD(SVIModel):
     @property
     def view_slices(self) -> list[slice]:
         """The observed dimensions of each view, as slices of all observed dimensions."""
-        stops = np.cumsum(self.view_dims)
-        return [slice(int(stop - size), int(stop)) for stop, size in zip(stops, self.view_dims, strict=True)]
+        stops = accumulate(self.view_dims)
+        return [slice(stop - size, stop) for stop, size in zip(stops, self.view_dims, strict=True)]
 
     @property
     def views_train(self) -> list[torch.Tensor]:
@@ -159,12 +157,17 @@ class SVIMRD(SVIModel):
         if self.mean_function_family is None:
             return [None] * self.number_of_views
         parameters = [raw for raw in self.means_raw if isinstance(raw, nn.ParameterDict)]
-        return [self.mean_function_family.build(positive_mean_parameters(raw)) for raw in parameters]
+        return [self.mean_function_family.build(positive_values(raw)) for raw in parameters]
 
     @property
     def ard_weights(self) -> list[torch.Tensor]:
         """The ARD weights of each view, each with the shape ``(1, Q)``. They include those of the mean function."""
         return [total_ard_weights(k, m) for k, m in zip(self.kernels, self.mean_functions, strict=True)]
+
+    @override
+    def _dimension_weights(self) -> torch.Tensor:
+        pairs = zip(self.ard_weights, self.view_dims, strict=True)
+        return torch.cat([weights.expand(size, -1) for weights, size in pairs])
 
     @property
     def inducing_input(self) -> list[torch.Tensor]:
@@ -182,26 +185,9 @@ class SVIMRD(SVIModel):
         return {name: torch.cat(parts) for name, parts in values.items()}
 
     @override
-    def function_moments(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        u_tril = self.u_tril
-        moments = [
-            function_moments(kernel, x_u, x, self.u_mean[dims], u_tril[dims], mean_function)
-            for kernel, x_u, dims, mean_function in zip(
-                self.kernels, self.x_us, self.view_slices, self.mean_functions, strict=True
-            )
-        ]
-        return torch.cat([mean for mean, _ in moments]), torch.cat([variance for _, variance in moments])
-
-    @override
-    def inducing_features(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        parts = [
-            inducing_features(kernel, x_u, x, mean_function)
-            for kernel, x_u, mean_function in zip(self.kernels, self.x_us, self.mean_functions, strict=True)
-        ]
-        sizes = self.view_dims
-        a = torch.cat([a.expand(size, -1, -1) for (a, _), size in zip(parts, sizes, strict=True)])
-        c = torch.cat([c.expand(size, -1) for (_, c), size in zip(parts, sizes, strict=True)])
-        return a, c
+    def _views(self) -> list[View]:
+        parts = zip(self.view_slices, self.kernels, self.x_us, self.mean_functions, strict=True)
+        return [View(dims, kernel, x_u, mean_function) for dims, kernel, x_u, mean_function in parts]
 
     def mean_weights(self) -> list[tuple[torch.Tensor, torch.Tensor]]:
         """Return the posterior means and variances of the weights of the mean function of each view.
@@ -209,40 +195,15 @@ class SVIMRD(SVIModel):
         Each has the shape ``(Dv, K)``. The order of the weights is the order of the basis functions. The offset does
         not include the bias.
         """
-        return [self._weight_moments(m, dims) for m, dims in zip(self.mean_functions, self.view_slices, strict=True)]
-
-    def hyperprior_log_likelihood(self) -> torch.Tensor:
-        """Return the standard log-normal log density of the hyperparameters of all views."""
-        kernels = [kernel.prior_log_likelihood for kernel in self.kernels]
-        likelihoods = [log_normal_prior(positive_values(raw)) for raw in self.likelihood_parameters]
-        means = [mean.prior_log_likelihood for mean in self.mean_functions if mean is not None]
-        return torch.stack(kernels + likelihoods + means).sum()
+        return self._mean_weights()
 
     @override
-    def prior_terms(self) -> torch.Tensor:
-        """Return the log density of the hyperparameters. This model has no other prior terms."""
-        return self.hyperprior_log_likelihood()
+    def _raw_hyperparameters(self) -> list[torch.Tensor]:
+        return [*self.kernels_raw.parameters(), *self.likelihoods_raw.parameters(), *self.means_raw.parameters()]
 
-    def _test_data(self, views_test: Sequence[ArrayInput], *, partial: bool) -> torch.Tensor:
-        """Return the test views as one array with ``D`` columns. The views without test data have ``NaN``."""
-        views = [self._tensor(v) for v in views_test]
-        count = len(views)
-        if partial and not 0 < count < self.number_of_views:
-            msg = "For missing data, give fewer test views than training views."
-            raise ValueError(msg)
-        if not partial and count != self.number_of_views:
-            msg = "The number of test views must be the same as the number of training views."
-            raise ValueError(msg)
-        if len({v.shape[0] for v in views}) != 1:
-            msg = "Each test view must have the same number of test points."
-            raise ValueError(msg)
-        if [v.shape[1] for v in views] != self.view_dims[:count]:
-            msg = "Each test view must have the same number of dimensions as the training view."
-            raise ValueError(msg)
-        data = torch.hstack(views)
-        width = self.num_dims - data.shape[1]
-        missing = torch.full((data.shape[0], width), math.nan, dtype=data.dtype, device=data.device)
-        return torch.cat([data, missing], dim=1)
+    def _test_data(self, views: Sequence[ArrayInput], *, partial: bool) -> tuple[torch.Tensor, list[slice]]:
+        """Return the test views as one array with ``D`` columns, and the columns of each view to predict."""
+        return expand_test_views([self._tensor(view) for view in views], self.view_dims, partial=partial)
 
     def predict_new_latent_variables(
         self,
@@ -257,38 +218,14 @@ class SVIMRD(SVIModel):
     ) -> LatentPrediction:
         """Fit q(X*) for test views. The model parameters do not change.
 
-        Parameters
-        ----------
-        views_test : sequence of array_like
-            One test array for each view, each with the shape ``(N*, Dv)``. ``NaN`` marks a missing value.
-        iterations : int, default 1000
-            The maximum number of optimiser steps.
-        learning_rate : float, default 0.05
-            The Adam learning rate.
-        optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
-            The optimiser. See :func:`~dp_gp_lvm.optim.minimise`.
-        num_samples : int, optional
-            The number of fixed samples of each latent point in the fit. The default is the larger of the number of
-            the model and 32. With fewer samples, the fit can stop far from the best q(X*).
-        test_inputs, test_sequence_ids : array_like, optional
-            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
-
-        Returns
-        -------
-        LatentPrediction
-            The optimised q(X*) and the lower bound terms.
+        ``views_test`` has one test array for each view, each with the shape ``(N*, Dv)``. ``NaN`` marks a missing
+        value. The other parameters and the result are those of
+        :meth:`SVIBayesianGPLVM.predict_new_latent_variables
+        <dp_gp_lvm.SVIBayesianGPLVM.predict_new_latent_variables>`.
         """
-        fit = self._fit_test_data(
-            self._test_data(views_test, partial=False),
-            iterations=iterations,
-            learning_rate=learning_rate,
-            optimiser=optimiser,
-            num_samples=num_samples,
-            test_inputs=test_inputs,
-            test_sequence_ids=test_sequence_ids,
-        )
-        bound = NewDataBound(fit.lower_bound, fit.test_log_likelihood)
-        return LatentPrediction(fit.latent_mean, fit.latent_variance, bound, fit.history)
+        data, _ = self._test_data(views_test, partial=False)
+        inputs = (test_inputs, test_sequence_ids)
+        return self._fit_test_data(data, inputs, iterations, learning_rate, optimiser, num_samples)
 
     def predict_missing_data(
         self,
@@ -303,44 +240,18 @@ class SVIMRD(SVIModel):
     ) -> MissingDataPrediction[ViewsMissingDataBound]:
         """Fit q(X*) for the observed test views, and predict the other views.
 
-        Parameters
-        ----------
-        views_observed : sequence of array_like
-            The test arrays of the first ``Vo`` views, each with the shape ``(N*, Dv)``.
-        iterations : int, default 1000
-            The maximum number of optimiser steps.
-        learning_rate : float, default 0.05
-            The Adam learning rate.
-        optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
-            The optimiser. See :func:`~dp_gp_lvm.optim.minimise`.
-        num_samples : int, optional
-            The number of fixed samples of each latent point in the fit. The default is the larger of the number of
-            the model and 32. With fewer samples, the fit can stop far from the best q(X*).
-        test_inputs, test_sequence_ids : array_like, optional
-            The inputs and the sequences of the test points, only for a :class:`~dp_gp_lvm.GPPrior`. See that class.
-
-        Returns
-        -------
-        MissingDataPrediction
-            The optimised q(X*) and the predictive distribution of each unobserved view. Each covariance matrix is
-            diagonal. The diagonal holds the predictive variance of each test point.
+        Give the first ``Vo`` views in ``views_observed``, each with the shape ``(N*, Dv)``: the model predicts the
+        other views. Or give all views with ``NaN`` for each missing value: the model predicts all views. The other
+        parameters are those of
+        :meth:`SVIBayesianGPLVM.predict_missing_data <dp_gp_lvm.SVIBayesianGPLVM.predict_missing_data>`.
         """
-        fit = self._fit_test_data(
-            self._test_data(views_observed, partial=True),
-            iterations=iterations,
-            learning_rate=learning_rate,
-            optimiser=optimiser,
-            num_samples=num_samples,
-            test_inputs=test_inputs,
-            test_sequence_ids=test_sequence_ids,
-        )
+        data, predicted = self._test_data(views_observed, partial=True)
+        inputs = (test_inputs, test_sequence_ids)
+        fit = self._fit_test_data(data, inputs, iterations, learning_rate, optimiser, num_samples)
         with torch.no_grad():
             mean, variance = self.predict_observations(fit.latent_mean, fit.latent_variance)
-        unobserved = self.view_slices[len(views_observed) :]
         bound = ViewsMissingDataBound(
-            fit.lower_bound,
-            [mean[:, dims] for dims in unobserved],
-            [torch.diag_embed(variance[:, dims].T) for dims in unobserved],
+            fit.bound.lower_bound, [mean[:, dims] for dims in predicted], [variance[:, dims] for dims in predicted]
         )
         return MissingDataPrediction(fit.latent_mean, fit.latent_variance, bound, fit.history)
 
@@ -349,17 +260,8 @@ class SVIMRD(SVIModel):
     ) -> ViewsInputPrediction:
         """Predict each view at new inputs of the GP prior, without test data.
 
-        Parameters
-        ----------
-        test_inputs : array_like
-            The inputs of the test points, with the shape ``(N*,)`` or ``(N*, P)``.
-        test_sequence_ids : array_like, optional
-            The sequence of each test point. Give it only if the prior has more than one sequence.
-
-        Returns
-        -------
-        ViewsInputPrediction
-            The marginals of q(X*) and the predictive mean and variance of each view.
+        The parameters are those of
+        :meth:`SVIBayesianGPLVM.predict_from_inputs <dp_gp_lvm.SVIBayesianGPLVM.predict_from_inputs>`.
         """
         with torch.no_grad():
             latent_mean, latent_variance = self._predict_latents_from_inputs(test_inputs, test_sequence_ids)

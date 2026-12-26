@@ -2,23 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 import torch
 from torch import nn
 
-from dp_gp_lvm._numerics import inverse_softplus, positive
+from dp_gp_lvm._numerics import positive
 from dp_gp_lvm.optim import OptimiserName, minimise
-
-#: The initial variance of q(X*). The legacy code uses this value for all models.
-TEST_INITIAL_VARIANCE = 1.0
 
 
 @dataclass(frozen=True)
 class NewDataBound:
-    """The lower bound terms for new, fully observed test data.
+    """The lower bound terms for new test data. The data can have missing values.
 
     Attributes
     ----------
@@ -42,15 +39,19 @@ class MissingDataBound:
     lower_bound : torch.Tensor
         The lower bound of the training data and the observed test data together.
     mean : torch.Tensor
-        The predictive mean of the unobserved dimensions, with the shape ``(N*, Du)``.
-    covariance : torch.Tensor
-        The predictive covariance of each unobserved dimension, with the shape ``(Du, N*, N*)``. Each matrix is
-        diagonal. The diagonal holds the predictive variance of each test point.
+        The predictive mean of each predicted dimension, with the shape ``(N*, Du)``.
+    variance : torch.Tensor
+        The predictive variance of each predicted dimension, with the shape ``(N*, Du)``.
     """
 
     lower_bound: torch.Tensor
     mean: torch.Tensor
-    covariance: torch.Tensor
+    variance: torch.Tensor
+
+    @property
+    def covariance(self) -> torch.Tensor:
+        """The diagonal covariance matrix of each predicted dimension, with the shape ``(Du, N*, N*)``."""
+        return torch.diag_embed(self.variance.T)
 
 
 @dataclass(frozen=True)
@@ -62,15 +63,19 @@ class ViewsMissingDataBound:
     lower_bound : torch.Tensor
         The lower bound of the training data and the observed test views together.
     means : list of torch.Tensor
-        The predictive mean of each unobserved view, each with the shape ``(N*, Dv)``.
-    covariances : list of torch.Tensor
-        The predictive covariances of each unobserved view, each with the shape ``(Dv, N*, N*)``. Each matrix is
-        diagonal. The diagonal holds the predictive variance of each test point.
+        The predictive mean of each predicted view, each with the shape ``(N*, Dv)``.
+    variances : list of torch.Tensor
+        The predictive variance of each predicted view, each with the shape ``(N*, Dv)``.
     """
 
     lower_bound: torch.Tensor
     means: list[torch.Tensor]
-    covariances: list[torch.Tensor]
+    variances: list[torch.Tensor]
+
+    @property
+    def covariances(self) -> list[torch.Tensor]:
+        """The diagonal covariance matrices of each predicted view, each with the shape ``(Dv, N*, N*)``."""
+        return [torch.diag_embed(variance.T) for variance in self.variances]
 
 
 @dataclass(frozen=True)
@@ -166,19 +171,10 @@ class ViewsInputPrediction:
 class TestLatents(nn.Module):
     """The free parameters that a fit of test data changes.
 
-    With the standard normal prior, they are the means and the variances of q(X*). A GP prior couples the training
-    and the test points, so the fit also changes a copy of the free parameters of the training points. The prior maps
-    the free parameters to the marginals of q(X, X*).
-
-    Parameters
-    ----------
-    initial_mean : torch.Tensor
-        The initial free means of the test points, with the shape ``(N*, Q)``.
-    train_mean : torch.Tensor, optional
-        The free means of the training points, with the shape ``(N, Q)``. Give them only for a prior that couples the
-        points.
-    train_variance_raw : torch.Tensor, optional
-        The raw free variances of the training points, with the shape ``(N, Q)``. Give them with ``train_mean``.
+    With the standard normal prior, they are the means and the variances of q(X*). A GP prior couples the training and
+    the test points, so the fit also changes a copy of the free parameters of the training points. The prior maps the
+    free parameters to the marginals of q(X, X*). The arguments are the initial means and raw variances of the test
+    points, each with the shape ``(N*, Q)``, and of the training points, each with the shape ``(N, Q)``.
     """
 
     __test__ = False  # This is not a pytest test class.
@@ -188,14 +184,14 @@ class TestLatents(nn.Module):
 
     def __init__(
         self,
-        initial_mean: torch.Tensor,
+        mean: torch.Tensor,
+        variance_raw: torch.Tensor,
         train_mean: torch.Tensor | None = None,
         train_variance_raw: torch.Tensor | None = None,
     ) -> None:
         super().__init__()
-        self.mean = nn.Parameter(initial_mean.detach().clone())
-        raw = inverse_softplus(TEST_INITIAL_VARIANCE, tuple(initial_mean.shape))
-        self.variance_raw = nn.Parameter(torch.as_tensor(raw, dtype=initial_mean.dtype, device=initial_mean.device))
+        self.mean = nn.Parameter(mean.detach().clone())
+        self.variance_raw = nn.Parameter(variance_raw.detach().clone())
         for name, value in (("train_mean", train_mean), ("train_variance_raw", train_variance_raw)):
             self.register_parameter(name, None if value is None else nn.Parameter(value.detach().clone()))
 
@@ -218,20 +214,9 @@ class TestLatents(nn.Module):
 
 
 @contextmanager
-def frozen(module: nn.Module) -> Generator[None]:
-    """Stop gradient tracking for all parameters of a module, and then restore it.
-
-    Parameters
-    ----------
-    module : torch.nn.Module
-        The module to freeze.
-
-    Yields
-    ------
-    None
-        The context in which the parameters do not track gradients.
-    """
-    flags = [(parameter, parameter.requires_grad) for parameter in module.parameters()]
+def frozen(parameters: Iterable[nn.Parameter]) -> Generator[None]:
+    """Stop gradient tracking for some parameters in the context, and then restore it."""
+    flags = [(parameter, parameter.requires_grad) for parameter in parameters]
     for parameter, _ in flags:
         parameter.requires_grad_(False)
     try:
@@ -249,32 +234,14 @@ def optimise_test_latents(
     learning_rate: float,
     optimiser: OptimiserName = "adam-lbfgs",
 ) -> list[float]:
-    """Maximise a lower bound with respect to the free parameters of q(X*), or of q(X, X*).
+    """Maximise a lower bound with respect to the free parameters of q(X*), or of q(X, X*), in place.
 
-    The loop minimises the negative lower bound with :func:`~dp_gp_lvm.optim.minimise`. If ``latents`` has free
-    parameters of the training points, they start at the optimum of the training. Adam steps can move them away from
-    it. Thus, with ``"adam-lbfgs"``, the Adam steps change only the test points, and the L-BFGS steps change all points.
+    ``lower_bound`` is a function of the free means and the free variances. The caller must freeze the model parameters.
+    If ``latents`` has free parameters of the training points, they start at the optimum of the training. Adam steps can
+    move them away from it. Thus, with ``"adam-lbfgs"``, the Adam steps change only the test points, and the L-BFGS
+    steps change all points.
 
-    The caller must freeze the model parameters. Only the parameters in ``latents`` change.
-
-    Parameters
-    ----------
-    lower_bound : callable
-        A function of the free means and the free variances that returns the lower bound as a scalar.
-    latents : TestLatents
-        The free parameters to optimise. The function changes them in place.
-    iterations : int
-        The maximum number of optimiser steps.
-    learning_rate : float
-        The Adam learning rate.
-    optimiser : {"adam-lbfgs", "adam", "legacy"}, default "adam-lbfgs"
-        ``"adam-lbfgs"`` does Adam steps first, then L-BFGS steps. ``"adam"`` does Adam steps only. ``"legacy"`` does
-        Adam steps with the numerics of TensorFlow 1.15.
-
-    Returns
-    -------
-    list of float
-        The lower bound before each step. If L-BFGS stops early, the list is shorter than ``iterations``.
+    The result is the lower bound before each step of :func:`~dp_gp_lvm.optim.minimise`.
     """
 
     def objective() -> torch.Tensor:

@@ -71,14 +71,15 @@ def dp_gp_lvm_builder(y: np.ndarray, run: Settings) -> Callable[[int], SingleVie
 def run_comparison(run: Settings, store: ResultStore, num_frames: int) -> None:
     """Train on random frames of sequences 1-10 and print the joints of each latent dimension."""
     result = "dp_gp_lvm_cmu_subject7_joint_angles"
-    if not store.skip(result):
+    config = {"num_frames": num_frames, **vars(run)}
+    if not store.skip(result, config):
         frames = np.vstack([cmu_subject7(s) for s in range(1, 11)])
         rng = np.random.RandomState(1)  # The legacy random stream.
         indices = rng.choice(frames.shape[0], size=num_frames, replace=False)
         (y,) = standardise(frames[indices, ROOT_DIMS:])
         print(f"CMU subject 7, sequences 1-10: N={y.shape[0]}, D={y.shape[1]}.")
         trained = train(dp_gp_lvm_builder(y, run), run, "dp_gp_lvm")
-        store.save(result, vars(run) | trained.config(), original_data=frames, y_train=y, **trained.arrays())
+        store.save(result, config | trained.config(), original_data=frames, y_train=y, **trained.arrays())
     arrays = store.load(result)
     print("\nThe three most relevant joints of each latent dimension:")
     for q, joints in enumerate(joint_relevance(arrays["ard_weights"], cmu_subject7_joint_dims(), skip=ROOT_DIMS)):
@@ -91,7 +92,8 @@ def run_test_loglikelihood(run: Settings, store: ResultStore, frame_step: int, s
     scores: dict[int, list[float]] = {s: [] for s in TEST_SEQUENCES}
     for sequence in sequences:
         result = f"dp_gp_lvm_cmu_subject7_training_seq_{sequence}_test_seqs_11_12"
-        if not store.skip(result):
+        config = {"sequence": sequence, "frame_step": frame_step, **vars(run)}
+        if not store.skip(result, config):
             train_frames = cmu_subject7(sequence)[::frame_step]
             test_frames = [cmu_subject7(s)[::frame_step] for s in TEST_SEQUENCES]
             y_train, *y_tests = standardise(train_frames, *test_frames)
@@ -107,7 +109,7 @@ def run_test_loglikelihood(run: Settings, store: ResultStore, frame_step: int, s
                 )
                 arrays[f"test_log_likelihood_{test_sequence}"] = prediction.bound.test_log_likelihood.item()
                 arrays[f"x_test_mean_{test_sequence}"] = prediction.latent_mean.numpy()
-            store.save(result, {"sequence": sequence, **vars(run), **trained.config()}, y_train=y_train, **arrays)
+            store.save(result, config | trained.config(), y_train=y_train, **arrays)
         saved = store.load(result)
         for test_sequence in TEST_SEQUENCES:
             scores[test_sequence].append(float(saved[f"test_log_likelihood_{test_sequence}"]))

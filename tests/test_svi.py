@@ -2,20 +2,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
 import pytest
 import torch
-from helpers import (
-    copy_,
-    gaussian_rbf_expected_log_likelihood,
-    matching_svi_bgplvm,
-    optimal_inducing_distribution,
-    randomise,
-)
+from helpers import copy_, gaussian_rbf_expected_log_likelihood, gradcheck_module, matching_svi_bgplvm, randomise, t
 from synthetic import smooth_data
 from torch.distributions import MultivariateNormal, kl_divergence
 
 from dp_gp_lvm import (
+    SVIDPGPLVM,
+    SVIMRD,
     ARDLinearKernel,
     ARDMatern52Kernel,
     ARDRBFKernel,
@@ -29,10 +27,8 @@ from dp_gp_lvm import (
     fit,
     fit_restarts,
 )
-from dp_gp_lvm.svi import EVALUATION_SAMPLES
-from dp_gp_lvm.svi._base import log_normal_prior, raw_parameters
+from dp_gp_lvm.svi import EVALUATION_SAMPLES, SVIModel
 from dp_gp_lvm.svi._bound import (
-    function_moments,
     initial_tril_raw,
     lower_triangular,
     raw_from_lower_triangular,
@@ -41,10 +37,6 @@ from dp_gp_lvm.svi._bound import (
 )
 
 N, D, M, Q = 14, 4, 5, 2
-
-
-def t(x: np.ndarray) -> torch.Tensor:
-    return torch.as_tensor(x, dtype=torch.float64)
 
 
 @pytest.fixture
@@ -79,10 +71,10 @@ class TestBoundFunctions:
         mean = t(rng.standard_normal((3, M)))
         tril = lower_triangular(t(rng.standard_normal((3, M, M))))
         prior = MultivariateNormal(torch.zeros(M, dtype=torch.float64), torch.eye(M, dtype=torch.float64))
-        expected = kl_divergence(MultivariateNormal(mean, scale_tril=tril), prior).sum()
+        expected = kl_divergence(MultivariateNormal(mean, scale_tril=tril), prior)
         torch.testing.assert_close(whitened_kl(mean, tril), expected)
         zero = whitened_kl(torch.zeros(3, M, dtype=torch.float64), t(np.eye(M)).expand(3, M, M))
-        torch.testing.assert_close(zero, torch.zeros((), dtype=torch.float64), atol=1e-12, rtol=0.0)
+        torch.testing.assert_close(zero, torch.zeros(3, dtype=torch.float64), atol=1e-12, rtol=0.0)
 
     def test_sample_points(self, rng: np.random.Generator) -> None:
         mean, variance = t(rng.standard_normal((N, Q))), t(np.exp(rng.standard_normal((N, Q))))
@@ -91,57 +83,15 @@ class TestBoundFunctions:
         assert points.shape == (3 * N, Q)
         torch.testing.assert_close(points[N : 2 * N], mean + torch.sqrt(variance) * base[1])
 
-    @pytest.mark.parametrize("batch", [1, D])
-    def test_function_moments_match_dense_formulas(self, rng: np.random.Generator, batch: int) -> None:
-        """The whitened moments must be the moments of p(f | u) q(u) with u = L v."""
-        kernel = ARDMatern52Kernel(
-            t(np.exp(0.3 * rng.standard_normal((batch, Q)))), t(np.exp(rng.standard_normal((batch, 1))))
-        )
-        x_u, x = t(rng.standard_normal((M, Q))), t(rng.standard_normal((6, Q)))
-        u_mean = t(rng.standard_normal((D, M)))
-        u_tril = lower_triangular(t(rng.standard_normal((D, M, M))))
-        mean, variance = function_moments(kernel, x_u, x, u_mean, u_tril)
-        assert mean.shape == variance.shape == (D, 6)
-        for d in range(D):
-            one = kernel.select(slice(0, 1) if batch == 1 else slice(d, d + 1))
-            k_uu = one.covariance_matrix(x_u, include_jitter=True)[0]
-            k_fu = one.covariance_matrix(x, x_u)[0]
-            l_uu = torch.linalg.cholesky(k_uu)
-            projection = k_fu @ torch.linalg.inv(k_uu)
-            u_covariance = l_uu @ u_tril[d] @ u_tril[d].T @ l_uu.T
-            expected_mean = projection @ (l_uu @ u_mean[d])
-            expected_variance = (
-                one.covariance_diag(x)[0]
-                - torch.diagonal(projection @ k_fu.T)
-                + torch.diagonal(projection @ u_covariance @ projection.T)
-            )
-            torch.testing.assert_close(mean[d], expected_mean, rtol=1e-8, atol=1e-10)
-            torch.testing.assert_close(variance[d], expected_variance, rtol=1e-8, atol=1e-10)
-
-    def test_parameter_helpers(self) -> None:
-        raw = raw_parameters({"ard_weights": (Q,), "signal_variance": (1,)}, 3, torch.float64, None)
-        assert raw["ard_weights"].shape == (3, Q)
-        assert raw["signal_variance"].shape == (3, 1)
-        assert float(log_normal_prior({})) == 0.0
+    def test_sample_points_with_zero_variance_have_finite_gradients(self) -> None:
+        mean, variance = torch.ones((N, Q), dtype=torch.float64), torch.zeros((N, Q), dtype=torch.float64)
+        points = sample_points(mean, variance.requires_grad_(), torch.ones((3, N, Q), dtype=torch.float64))
+        torch.testing.assert_close(points, torch.ones_like(points))
+        assert torch.isfinite(torch.autograd.grad(points.sum(), variance)[0]).all()
 
 
 class TestCollapsedOracle:
     """For an RBF kernel and Gaussian noise, the collapsed bound is the SVI bound with the best q(U)."""
-
-    def test_closed_form_with_the_optimal_q_u_is_the_collapsed_free_energy(self, collapsed: BayesianGPLVM) -> None:
-        state = collapsed._state()
-        arguments = (
-            collapsed.kernel,
-            collapsed.noise_precision,
-            collapsed.x_u,
-            collapsed.latent_mean,
-            collapsed.latent_variance,
-            collapsed.y_train,
-        )
-        u_mean, u_covariance = optimal_inducing_distribution(*arguments)
-        u_tril = torch.linalg.cholesky(u_covariance)
-        bound = gaussian_rbf_expected_log_likelihood(*arguments, u_mean, u_tril) - whitened_kl(u_mean, u_tril)
-        torch.testing.assert_close(bound, state.f_hat, rtol=1e-10, atol=1e-8)
 
     def test_monte_carlo_expected_log_likelihood_matches_the_closed_form(
         self, y: np.ndarray, collapsed: BayesianGPLVM, rng: np.random.Generator
@@ -161,28 +111,8 @@ class TestCollapsedOracle:
         generator = torch.Generator().manual_seed(3)
         samples = torch.randn((4000, N, Q), generator=generator, dtype=torch.float64)
         with torch.no_grad():
-            estimate = model._expected_log_likelihood(None, samples)
+            estimate = model._expected_log_likelihood(model.latent_mean, model.latent_variance, None, samples)
         torch.testing.assert_close(estimate, expected.detach(), rtol=5e-3, atol=0.0)
-
-    def test_evaluate_with_the_optimal_q_u_is_the_collapsed_objective(
-        self, y: np.ndarray, collapsed: BayesianGPLVM
-    ) -> None:
-        model = matching_svi_bgplvm(collapsed, y, num_samples=256)
-        model.set_inducing_distribution(
-            *optimal_inducing_distribution(
-                collapsed.kernel,
-                collapsed.noise_precision,
-                collapsed.x_u,
-                collapsed.latent_mean,
-                collapsed.latent_variance,
-                collapsed.y_train,
-            )
-        )
-        with torch.no_grad():
-            objective = float(model.evaluate(4096))
-            expected = float(collapsed.objective())
-        torch.testing.assert_close(model.hyperprior_log_likelihood(), collapsed.hyperprior_log_likelihood())
-        np.testing.assert_allclose(objective, expected, rtol=5e-3)
 
     def test_bound_with_another_q_u_is_below_the_collapsed_bound(
         self, y: np.ndarray, collapsed: BayesianGPLVM, rng: np.random.Generator
@@ -221,22 +151,30 @@ class TestSampling:
         with torch.no_grad():
             assert float(other.objective()) != float(model.objective())
 
-    def test_default_sampling(self, y: np.ndarray) -> None:
+    @pytest.mark.parametrize(
+        "build",
+        [
+            SVIBayesianGPLVM,
+            lambda y, *args, **kwargs: SVIMRD([y, y], *args, **kwargs),
+            lambda y, *args, **kwargs: SVIDPGPLVM(y, *args, truncation_level=3, **kwargs),
+        ],
+        ids=["bgplvm", "mrd", "dp_gp_lvm"],
+    )
+    def test_default_sampling(self, build: Callable[..., SVIModel], y: np.ndarray) -> None:
         """The default is fixed samples. A mini-batch needs new samples for each evaluation."""
-        model = SVIBayesianGPLVM(y, Q, M, seed=0)
-        assert model.sampling == "fixed"
-        assert not model.stochastic
-        batches = SVIBayesianGPLVM(y, Q, M, batch_size=5, seed=0)
-        assert batches.sampling == "fresh"
-        assert batches.stochastic
-        assert SVIBayesianGPLVM(y, Q, M, batch_size=N, seed=0).sampling == "fixed"
+        model = build(y, Q, M, seed=0)
+        assert (model.batch_size, model.sampling, model.stochastic) == (None, "fixed", False)
+        batches = build(y, Q, M, batch_size=5, seed=0)
+        assert (batches.batch_size, batches.sampling, batches.stochastic) == (5, "fresh", True)
+        assert build(y, Q, M, sampling="fresh", seed=0).stochastic
+        assert build(y, Q, M, batch_size=N, seed=0).sampling == "fixed"
 
     def test_initial_objective_does_not_use_the_samples(self, y: np.ndarray) -> None:
         """The initial q(U) is the prior. The function values then do not depend on the latent points."""
         model = SVIBayesianGPLVM(y, Q, M, sampling="fresh", seed=0)
         with torch.no_grad():
             torch.testing.assert_close(model.objective(), model.objective())
-            torch.testing.assert_close(whitened_kl(model.u_mean, model.u_tril), torch.zeros((), dtype=torch.float64))
+            torch.testing.assert_close(whitened_kl(model.u_mean, model.u_tril), torch.zeros(D, dtype=torch.float64))
 
     def test_fixed_samples_are_in_the_state(self, y: np.ndarray, rng: np.random.Generator) -> None:
         model = SVIBayesianGPLVM(y, Q, M, sampling="fixed", seed=0)
@@ -271,12 +209,12 @@ class TestSampling:
         model = SVIBayesianGPLVM(y, Q, M, num_samples=6, seed=0)
         with torch.no_grad():
             first, second = model.evaluate(), model.evaluate()
-            other = SVIBayesianGPLVM(y, Q, M, num_samples=6, seed=3)
+            other = SVIBayesianGPLVM(y, Q, M, num_samples=5, seed=3)
             copy_(other.x_u, model.x_u)
             assert EVALUATION_SAMPLES % 6 != 0  # The last chunk of samples is smaller than the other chunks.
             torch.testing.assert_close(first, second, rtol=0.0, atol=0.0)
-            # The seed of a model does not change the samples of the evaluation.
-            torch.testing.assert_close(other.evaluate(), first, rtol=0.0, atol=0.0)
+            # The seed and the number of samples of a model do not change the samples of the evaluation.
+            torch.testing.assert_close(other.evaluate(), first, rtol=1e-12, atol=0.0)
 
     def test_mini_batch_estimate_is_unbiased(self, y: np.ndarray, rng: np.random.Generator) -> None:
         """The scaled terms of the single points have the mean of the term of all points."""
@@ -288,8 +226,9 @@ class TestSampling:
         assert samples.shape == (model.num_samples, 3, Q)
         zeros = torch.zeros((1, N, Q), dtype=torch.float64)
         with torch.no_grad():
-            full = model._expected_log_likelihood(None, zeros)
-            single = [model._expected_log_likelihood(torch.tensor([i]), zeros[:, :1]) for i in range(N)]
+            moments = (model.latent_mean, model.latent_variance)
+            full = model._expected_log_likelihood(*moments, None, zeros)
+            single = [model._expected_log_likelihood(*moments, torch.tensor([i]), zeros[:, :1]) for i in range(N)]
         torch.testing.assert_close(torch.stack(single).mean(), full)
         assert torch.isfinite(model.objective())
 
@@ -342,13 +281,7 @@ class TestGradients:
     @pytest.mark.parametrize("kernel", [ARDRBFKernel, ARDMatern52Kernel, SumKernel.of(ARDRBFKernel, ARDLinearKernel)])
     def test_gradients_match_finite_differences(self, y: np.ndarray, kernel: type[ARDRBFKernel]) -> None:
         model = SVIBayesianGPLVM(y[:6, :3], 2, 3, kernel=kernel, num_samples=4, sampling="fixed", seed=0)
-        names = [name for name, _ in model.named_parameters()]
-        values = tuple(p.detach().clone().requires_grad_(True) for p in model.parameters())
-
-        def objective(*params: torch.Tensor) -> torch.Tensor:
-            return torch.func.functional_call(model, dict(zip(names, params, strict=True)), ())
-
-        assert torch.autograd.gradcheck(objective, values)
+        gradcheck_module(model)
 
     def test_gradients_with_a_gp_prior_and_student_t_noise(self, y: np.ndarray) -> None:
         prior = GPPrior(np.linspace(0.0, 1.0, 6))
@@ -363,14 +296,8 @@ class TestGradients:
             seed=0,
         )
         assert sorted(model.likelihood_hyperparameters) == ["scale"]
-        names = [name for name, _ in model.named_parameters()]
-        assert "latent_prior.kernel_raw.ard_weights" in names
-        values = tuple(p.detach().clone().requires_grad_(True) for p in model.parameters())
-
-        def objective(*params: torch.Tensor) -> torch.Tensor:
-            return torch.func.functional_call(model, dict(zip(names, params, strict=True)), ())
-
-        assert torch.autograd.gradcheck(objective, values)
+        assert "latent_prior.kernel_raw.ard_weights" in dict(model.named_parameters())
+        gradcheck_module(model)
 
 
 class TestTraining:

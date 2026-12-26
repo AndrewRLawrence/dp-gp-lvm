@@ -51,6 +51,7 @@ test = [
     "hypothesis>=6.130,<7",
     "pytest>=9,<10",
     "pytest-cov>=7,<8",
+    "scikit-learn>=1.6,<2",
     "scipy>=1.15,<2",
 ]
 lint = [
@@ -126,6 +127,7 @@ select = [
     "S",    # flake8-bandit (security)
     "SIM",  # flake8-simplify
     "T20",  # flake8-print
+    "TID251", # flake8-tidy-imports (banned functions)
     "UP",   # pyupgrade
     "W",    # pycodestyle warnings
 ]
@@ -136,8 +138,14 @@ allowed-confusables = ["α", "γ", "ν", "ρ"]
 [tool.ruff.lint.pydocstyle]
 convention = "numpy"
 
+# With MKL, the last bits of the results of these functions can change from call to call. See dp_gp_lvm._init.
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"numpy.linalg.eigh".msg = "Use torch.linalg.eigh."
+"numpy.linalg.svd".msg = "Use torch.linalg.eigh."
+"torch.linalg.svd".msg = "Use torch.linalg.eigh."
+
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["ANN", "D", "S101"]
+"tests/**" = ["ANN", "D", "S101", "TID251"]
 "experiments/**" = ["T20"]
 "scripts/**" = ["T20"]
 

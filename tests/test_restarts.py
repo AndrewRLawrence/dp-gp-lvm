@@ -12,7 +12,7 @@ import torch
 from synthetic import smooth_data
 from torch import nn
 
-from dp_gp_lvm import BayesianGPLVM, Restarts, fit, fit_restarts
+from dp_gp_lvm import DPGPLVM, BayesianGPLVM, Restarts, fit, fit_restarts
 
 
 class Quadratic(nn.Module):
@@ -68,6 +68,13 @@ def test_fit_restarts_matches_fit_for_one_seed(rng: np.random.Generator) -> None
     assert restarts.seeds == (7,)
     assert restarts.history == history
     assert restarts.objective == reference.objective().item()
+
+
+def test_fit_restarts_holds_the_dirichlet_process_in_the_warm_up(rng: np.random.Generator) -> None:
+    y = smooth_data(rng)
+    restarts = fit_restarts(lambda seed: DPGPLVM(y, 2, 5, 3, seed=seed), [0], 12, 0.05, warm_up=5)
+    assert restarts.history == fit(DPGPLVM(y, 2, 5, 3, seed=0), 12, 0.05, warm_up=5)
+    assert restarts.history != fit(DPGPLVM(y, 2, 5, 3, seed=0), 12, 0.05)
 
 
 def test_fit_restarts_prefers_the_first_seed_of_a_tie() -> None:

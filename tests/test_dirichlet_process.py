@@ -6,6 +6,7 @@ import numpy as np
 import oracles
 import pytest
 import torch
+from helpers import gradcheck_module
 
 from dp_gp_lvm import DirichletProcess
 
@@ -20,10 +21,12 @@ def test_elbo_matches_oracle(rng: np.random.Generator) -> None:
     np.testing.assert_allclose((dp()).detach().item(), -expected, rtol=1e-12)
 
 
-def test_q_alpha_starts_at_the_prior(rng: np.random.Generator) -> None:
-    dp = DirichletProcess(4, 3, (2.5, 0.5), rng=rng)
-    w_1, w_2 = dp.q_alpha
-    np.testing.assert_allclose([w_1.detach().item(), w_2.detach().item()], [2.5, 0.5])
+@pytest.mark.parametrize("prior", [(2.5, 0.5), (1000.0, 1e-3)])
+def test_q_alpha_starts_at_the_prior(prior: tuple[float, float], rng: np.random.Generator) -> None:
+    """Also a large shape must give finite values: ``exp(1000)`` overflows."""
+    dp = DirichletProcess(4, 3, prior, rng=rng)
+    np.testing.assert_allclose([value.detach().item() for value in dp.q_alpha], prior)
+    assert torch.isfinite(dp.objective())
 
 
 def test_assignments_are_probabilities(rng: np.random.Generator) -> None:
@@ -51,13 +54,7 @@ def test_truncation_level_one_has_a_single_component(rng: np.random.Generator) -
 
 def test_gradients_match_finite_differences(rng: np.random.Generator) -> None:
     dp = DirichletProcess(4, 3, (2.0, 3.0), mask_size=2, rng=rng)
-    names = [name for name, _ in dp.named_parameters()]
-    values = tuple(p.detach().clone().requires_grad_(True) for p in dp.parameters())
-
-    def objective(*params: torch.Tensor) -> torch.Tensor:
-        return torch.func.functional_call(dp, dict(zip(names, params, strict=True)), ())
-
-    assert torch.autograd.gradcheck(objective, values)
+    gradcheck_module(dp)
 
 
 @pytest.mark.parametrize(

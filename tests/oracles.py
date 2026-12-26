@@ -6,6 +6,8 @@ supplemental material, not the stable formulation of the package. Most of them a
 
 from __future__ import annotations
 
+from decimal import Decimal, localcontext
+
 import numpy as np
 from scipy.integrate import quad
 from scipy.special import digamma, gammaln
@@ -116,6 +118,41 @@ def free_energy_of_statistics(y, beta, k_uu, p0, p1, p2):
     )
 
 
+def _solve(a, b):
+    """Return a⁻¹ b and log|a| for a positive definite matrix of decimal numbers, by Gaussian elimination."""
+    a, b, log_det = a.copy(), b.copy(), Decimal(0)
+    for i in range(len(a)):
+        log_det += a[i, i].ln()
+        a[i], b[i] = a[i] / a[i, i], b[i] / a[i, i]
+        for j in range(len(a)):
+            if j != i:
+                a[j], b[j] = a[j] - a[j, i] * a[i], b[j] - a[j, i] * b[i]
+    return b, log_det
+
+
+def exact_free_energy(y, x_mean, x_var, x_u, gamma, alpha, beta):
+    """The free energy F of one RBF kernel (supplemental eq. 14), calculated with 50 digits."""
+    exp, ln, number = (np.vectorize(f, otypes=[object]) for f in (Decimal.exp, Decimal.ln, Decimal))
+    with localcontext(prec=50):
+        y, x_mean, x_var, x_u, gamma = (number(value) for value in (y, x_mean, x_var, x_u, gamma))
+        alpha, beta, (n, d) = Decimal(alpha), Decimal(beta), y.shape
+        difference, middle = x_u[:, None] - x_u, (x_u[:, None] + x_u) / 2
+        k_uu = alpha * exp(-(difference**2 @ gamma) / 2) + Decimal(JITTER) * np.eye(len(x_u), dtype=int)
+        s = 1 + gamma * x_var
+        exponent = ((x_mean[:, None] - x_u) ** 2 * (gamma / s)[:, None]).sum(axis=2)
+        projected = (alpha * exp(-(exponent + ln(s).sum(axis=1, keepdims=True)) / 2)).T @ y
+        s = 1 + 2 * gamma * x_var
+        p2 = sum(
+            alpha**2 * exp(-(difference**2 @ gamma) / 4 - (mean - middle) ** 2 @ (gamma / si) - ln(si).sum() / 2)
+            for mean, si in zip(x_mean, s, strict=True)
+        )
+        ratio, log_det_k = _solve(k_uu, p2)
+        posterior, log_det = _solve(k_uu + beta * p2, projected)
+        total = n * d * (beta.ln() - Decimal(np.log(2.0 * np.pi))) + d * (log_det_k - log_det)
+        total += d * beta * (np.trace(ratio) - n * alpha) - beta * (y**2).sum()
+        return float(total + beta**2 * (projected * posterior).sum()) / 2
+
+
 def kl_standard_normal(x_mean, x_var):
     n, q = x_mean.shape
     return 0.5 * (np.sum(x_mean**2) + np.sum(x_var) - np.sum(np.log(x_var)) - n * q)
@@ -203,20 +240,15 @@ def training_bound(y_train, x_mean, x_var, kernels):
 def augmented_bound(y_train, x_mean, x_var, y_test, test_mean, test_var, kernels):
     """The lower bound F(q(X, X*)) of the training data augmented with the test data.
 
-    This is Damianou et al. (2016), eq. (52). The observed columns are the first columns of y_test. They use one bound
-    on the augmented data (Y, Y*). The other columns use the training term only. If y_test has all columns, this is
-    the bound of section 4.1 for fully observed test data. kernels has one (x_u, gamma, alpha, beta, v) for each
-    column.
+    This is Damianou et al. (2016), section 4.1 and eq. (52). Each column uses the training points and the test points
+    at which it has a value. NaN marks a missing value. If y_test has fewer columns than y_train, the other columns
+    have no test values. kernels has one (x_u, gamma, alpha, beta, v) for each column.
     """
-    num_observed = y_test.shape[1]
-    y_aug = np.vstack([y_train[:, :num_observed], y_test])
-    mean_aug, var_aug = np.vstack([x_mean, test_mean]), np.vstack([x_var, test_var])
     total = -kl_standard_normal(x_mean, x_var) - kl_standard_normal(test_mean, test_var)
     for d, kernel in enumerate(kernels):
-        if d < num_observed:
-            total += free_energy(y_aug[:, d : d + 1], mean_aug, var_aug, *kernel)
-        else:
-            total += free_energy(y_train[:, d : d + 1], x_mean, x_var, *kernel)
+        rows = ~np.isnan(y_test[:, d]) if d < y_test.shape[1] else np.zeros(y_test.shape[0], dtype=bool)
+        y = np.concatenate([y_train[:, d], y_test[rows, min(d, y_test.shape[1] - 1)]])[:, None]
+        total += free_energy(y, np.vstack([x_mean, test_mean[rows]]), np.vstack([x_var, test_var[rows]]), *kernel)
     return total
 
 

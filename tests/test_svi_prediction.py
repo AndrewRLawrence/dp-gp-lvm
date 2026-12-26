@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import copy
+import functools
+
 import numpy as np
 import pytest
 import torch
-from helpers import matching_svi_bgplvm, optimal_inducing_distribution, randomise
-from synthetic import smooth_data
+from helpers import matching_svi_bgplvm, optimal_inducing_distribution, randomise, t
+from synthetic import smooth_data, time_data
 
 from dp_gp_lvm import (
     SVIDPGPLVM,
@@ -19,7 +22,6 @@ from dp_gp_lvm import (
     fit,
 )
 from dp_gp_lvm.distributions import kl_standard_normal
-from dp_gp_lvm.gplvm import _view_moments
 from dp_gp_lvm.prediction import InputPrediction, MissingDataBound, ViewsInputPrediction, ViewsMissingDataBound
 from dp_gp_lvm.svi import TEST_FIT_SAMPLES, SVIModel
 
@@ -28,20 +30,21 @@ from dp_gp_lvm.svi import TEST_FIT_SAMPLES, SVIModel
 N, N_TEST, D, M, Q = 40, 4, 8, 10, 2
 
 
-def t(x: np.ndarray) -> torch.Tensor:
-    return torch.as_tensor(x, dtype=torch.float64)
-
-
 @pytest.fixture
 def y(rng: np.random.Generator) -> np.ndarray:
     return smooth_data(rng, N, D)
 
 
-@pytest.fixture
-def trained(y: np.ndarray) -> SVIBayesianGPLVM:
-    model = SVIBayesianGPLVM(y, Q, M, sampling="fixed", num_samples=8, seed=0)
+@functools.cache
+def trained_model() -> SVIBayesianGPLVM:
+    model = SVIBayesianGPLVM(smooth_data(np.random.default_rng(1234), N, D), Q, M, num_samples=8, seed=0)
     fit(model, 250, 0.05)
     return model
+
+
+@pytest.fixture
+def trained() -> SVIBayesianGPLVM:
+    return copy.deepcopy(trained_model())
 
 
 class TestPredictObservations:
@@ -65,9 +68,7 @@ class TestPredictObservations:
         test_mean = t(rng.standard_normal((N_TEST, Q)))
         test_variance = t(np.exp(rng.standard_normal((N_TEST, Q)) - 1.0))
         with torch.no_grad():
-            expected_mean, expected_variance = _view_moments(
-                collapsed._state(), collapsed.x_u, test_mean, test_variance, collapsed.y_train
-            )
+            expected_mean, expected_variance = collapsed.predict_observations(test_mean, test_variance)
             mean, variance = model.predict_observations(test_mean, test_variance, num_samples=8192)
         assert mean.shape == variance.shape == (N_TEST, D)
         torch.testing.assert_close(mean, expected_mean, rtol=0.0, atol=0.03)
@@ -95,10 +96,14 @@ class TestPredictObservations:
             density = trained.predictive_log_density(values, points, zero, num_samples=3)
             mean, variance = trained.predict_observations(points, zero, num_samples=3)
         assert density.shape == (N_TEST, D)
-        assert float(density[1, 2]) == 0.0
+        assert float(density[1, 2]) == pytest.approx(0.0, abs=1e-12)
         expected = -0.5 * (torch.log(2.0 * torch.pi * variance) + (values - mean) ** 2 / variance)
         observed = ~torch.isnan(values)
         torch.testing.assert_close(density[observed], expected[observed], rtol=1e-6, atol=1e-8)
+        with pytest.raises(ValueError, match=rf"shape \({N_TEST}, {D}\)"):
+            trained.predictive_log_density(values[:, :1], points, zero)
+        with pytest.raises(ValueError, match="num_samples must be a positive integer"):
+            trained.predictive_log_density(values, points, zero, num_samples=0)
 
 
 class TestMissingData:
@@ -162,12 +167,12 @@ class TestMissingData:
     def test_initial_test_means_use_the_observed_values(self, y: np.ndarray, trained: SVIBayesianGPLVM) -> None:
         data = t(y[[3, 7]].copy())
         data[0, 0] = np.nan
-        initial = trained._initial_test_free_mean(data)
-        expected = trained.latent_mean.detach()[[3, 7]]
-        assert float((initial - expected).abs().max()) < 0.1
+        initial = trained._initial_test_latents(trained.y_train, data)[0]
+        assert torch.equal(initial.mean, trained.latent_mean[[3, 7]])
         # A row without a value in common with the training data starts at the first training point.
         empty = torch.full((1, D), np.nan, dtype=torch.float64)
-        assert float((trained._initial_test_free_mean(empty) - trained.latent_mean.detach()[:1]).abs().max()) < 0.1
+        initial = trained._initial_test_latents(trained.y_train, empty)[0]
+        assert torch.equal(initial.mean, trained.latent_mean[:1])
 
 
 NEW_SAMPLES = 1024
@@ -223,7 +228,9 @@ class TestReportedBounds:
             result.bound.lower_bound - result.bound.test_log_likelihood, training_bound, rtol=1e-10, atol=1e-10
         )
 
-    def test_gp_prior_uses_the_same_training_samples_for_the_two_bounds(self, rng: np.random.Generator) -> None:
+    def test_gp_prior_uses_the_same_training_samples_for_the_two_bounds(
+        self, rng: np.random.Generator, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """A GP prior couples the points. The test points then change the term of the training data.
 
         The test log-likelihood has the difference of two estimates of this term. With the same samples for the two
@@ -232,14 +239,16 @@ class TestReportedBounds:
         times = np.linspace(0.0, 3.0, N)
         sequence = smooth_data(rng, N, D)
         model = SVIBayesianGPLVM(sequence, Q, M, latent_prior=GPPrior(times), seed=0)
-        # With gradient steps for q(U), the term of the training data has a large error. The test needs this.
+        # The test needs a large error of the term of the training data, and a small change of this term. Gradient steps
+        # for q(U) make the error large. Large free variances of the test points make the change small.
         fit(model, 40, 0.05, inducing="gradient")
+        monkeypatch.setattr(GPPrior, "initial_test_variances", (1.0,))
         y_train, y_test, test_times = t(sequence), t(sequence[:N_TEST]), times[:N_TEST] + 0.03
         result = model.predict_new_latent_variables(y_test, iterations=0, test_inputs=test_times)
         assert result.history == []
         with torch.no_grad():
-            latents = model._initial_test_latents(model._initial_test_free_mean(y_test))
-            joint = model._joint_latents(latents.free_mean, latents.free_variance, test_inputs=test_times)
+            (start,) = model._initial_test_latents(y_train, y_test, test_times)
+            joint = model._joint_latents(start.free_mean, start.free_variance, N_TEST, test_times)
             assert float((joint.train_variance - model.latent_variance).abs().max()) > 1e-4
             train_samples, test_samples = new_samples(model, N, 4321), new_samples(model, N_TEST, 8765)
             training = sample_terms(model, y_train, model.latent_mean, model.latent_variance, train_samples)
@@ -313,8 +322,12 @@ class TestOtherModels:
         new = model.predict_new_latent_variables([y[:N_TEST, :2], y[:N_TEST, 2:]], iterations=30)
         assert new.latent_mean.shape == (N_TEST, Q)
         assert torch.isfinite(new.bound.test_log_likelihood)
-        with pytest.raises(ValueError, match="fewer test views"):
-            model.predict_missing_data([y[:N_TEST, :2], y[:N_TEST, 2:]], iterations=2)
+        # With all views, the model predicts all views. Here, the first view has the values of ``result``.
+        both = model.predict_missing_data([y[:N_TEST, :2], np.full((N_TEST, D - 2), np.nan)], iterations=30)
+        assert [mean.shape for mean in both.bound.means] == [(N_TEST, 2), (N_TEST, D - 2)]
+        torch.testing.assert_close(both.bound.means[1], result.bound.means[0], rtol=0.0, atol=0.0)
+        with pytest.raises(ValueError, match="one or more test views"):
+            model.predict_missing_data([], iterations=2)
         with pytest.raises(ValueError, match="number of test views"):
             model.predict_new_latent_variables([y[:N_TEST, :2]], iterations=2)
         with pytest.raises(ValueError, match="same number of dimensions"):
@@ -330,9 +343,7 @@ class TestGPPrior:
 
     @pytest.fixture
     def sequence(self, times: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-        latent = np.stack([np.sin(2.0 * times), np.cos(2.0 * times)], axis=1)
-        data = np.tanh(latent @ rng.standard_normal((2, D))) + 0.05 * rng.standard_normal((N, D))
-        return (data - data.mean(axis=0)) / data.std(axis=0)
+        return time_data(rng, times, D)
 
     def test_prediction_from_inputs(self, times: np.ndarray, sequence: np.ndarray) -> None:
         model = SVIBayesianGPLVM(sequence, Q, M, latent_prior=GPPrior(times), sampling="fixed", seed=0)

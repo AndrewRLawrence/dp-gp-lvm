@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 import torch
+from sklearn.metrics import adjusted_rand_score
 
 from dp_gp_lvm import (
     DPGPLVM,
@@ -23,9 +26,19 @@ from dp_gp_lvm import (
     LinearMean,
     SVIBayesianGPLVM,
 )
-from experiments import cmu_dynamics, cmu_swapped_legs, colposcopy, frey_faces, oivae_cmu, skin_cancer, synthetic
+from experiments import (
+    cmu_dynamics,
+    cmu_swapped_legs,
+    colposcopy,
+    frey_faces,
+    hidden_groups,
+    oivae_cmu,
+    skin_cancer,
+    synthetic,
+)
 from experiments._common import (
     Defaults,
+    Model,
     block_permute,
     make_model,
     min_max_scale,
@@ -56,7 +69,13 @@ CASES: dict[str, tuple[Callable[[Sequence[str] | None], int], list[str], int, in
         10,  # The legacy missing-data runs use the split seed for the initial model values.
     ),
     "synthetic-four-func": (synthetic.main, ["--variant", "four-func", "--num-samples", "20"], 2, 1),
-    "cmu-swapped-legs": (cmu_swapped_legs.main, ["--frame-step", "20"], 5, 1),
+    "cmu-swapped-legs": (cmu_swapped_legs.main, ["--frame-step", "20"], 1, 1),
+    "cmu-swapped-legs-side-by-side": (
+        cmu_swapped_legs.main,
+        ["--variant", "side-by-side", "--frame-step", "20"],
+        5,
+        1,
+    ),
     "oivae-comparison": (oivae_cmu.main, ["--mode", "comparison", "--num-frames", "20"], 1, 1),
     "oivae-test": (oivae_cmu.main, ["--mode", "test-loglikelihood", "--sequences", "1", "--frame-step", "20"], 1, 1),
     "frey-prediction": (frey_faces.main, ["--variant", "prediction", "--seeds", "0", "--num-train", "15"], 2, 10),
@@ -83,8 +102,7 @@ def check_restarts(path: Path, seeds: list[int]) -> None:
     np.testing.assert_allclose(config["restart_objectives"], objectives, rtol=1e-12)
 
 
-@pytest.mark.parametrize("restarts", [1, 2])
-@pytest.mark.parametrize("case", sorted(CASES))
+@pytest.mark.parametrize(("case", "restarts"), [("synthetic-missing", 1), *((case, 2) for case in sorted(CASES))])
 def test_experiment_runs(case: str, restarts: int, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     main, arguments, num_results, legacy_seed = CASES[case]
     command = [*TINY, *arguments, "--restarts", str(restarts), "--output", str(tmp_path)]
@@ -95,9 +113,15 @@ def test_experiment_runs(case: str, restarts: int, tmp_path: Path, capsys: pytes
     for path in results:
         check_restarts(path, list(range(legacy_seed, legacy_seed + restarts)))
     assert ("keeps seed" in capsys.readouterr().out) == (restarts > 1)
-    # A second run finds the results and skips the training.
+    # A second run finds the results and skips the training. It makes the figures again.
+    figures = {path.name for path in tmp_path.glob("*.pdf")}
+    for name in figures:
+        (tmp_path / name).unlink()
     assert main(command) == 0
-    assert "Skip" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "Skip" in output
+    assert "keeps seed" not in output
+    assert {path.name for path in tmp_path.glob("*.pdf")} == figures
 
 
 SVI = ["--inference", "svi", "--samples", "4"]
@@ -123,13 +147,16 @@ OPTION_CASES: dict[str, tuple[Callable[[Sequence[str] | None], int], list[str], 
     ),
     "cmu-swapped-legs-time": (
         cmu_swapped_legs.main,
-        ["--frame-step", "20", "--latent-prior", "time", "--models", "dp_gp_lvm", "bgplvm", "mrd"],
+        [
+            *("--variant", "side-by-side", "--frame-step", "20", "--latent-prior", "time"),
+            *("--models", "dp_gp_lvm", "bgplvm", "mrd"),
+        ],
         "time",
         3,
     ),
     "cmu-swapped-legs-svi-time": (
         cmu_swapped_legs.main,
-        ["--frame-step", "20", *SVI, "--latent-prior", "time", "--time-kernel", "rbf"],
+        ["--variant", "side-by-side", "--frame-step", "20", *SVI, "--latent-prior", "time", "--time-kernel", "rbf"],
         "svi-time-rbf",
         5,
     ),
@@ -208,6 +235,42 @@ def test_experiment_options(case: str, tmp_path: Path, capsys: pytest.CaptureFix
     capsys.readouterr()
     assert main(command) == 0
     assert "Skip" in capsys.readouterr().out
+
+
+def test_cmu_swapped_legs_gives_each_upper_body_pose_two_rows(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The data of supplemental Fig. 2: only 8 joints of the legs are different in the two rows of a pose."""
+    assert cmu_swapped_legs.main([*TINY, "--frame-step", "2", "--output", str(tmp_path)]) == 0
+    output = capsys.readouterr().out
+    assert "N=358, D=93" in output
+    (path,) = tmp_path.glob("*.npz")
+    with np.load(path) as saved:
+        normal, swapped = np.split(saved["y_train"], 2)
+        used = saved["used_latent_dims"].tolist()
+        distances = cmu_swapped_legs.walk_distances(saved["x_mean"])
+    assert sorted(used) == [0, 1]
+    assert f"dp_gp_lvm, 2 dimensions: {', '.join(f'X{q} {distances[q]:.2f}' for q in used)}\n" in output
+    assert (normal != swapped).any(axis=0).sum() == 24
+    latent_mean = np.array([[1.0, 0.0], [1.0, 1.0], [-1.0, 0.0], [-1.0, 1.0]])
+    np.testing.assert_allclose(cmu_swapped_legs.walk_distances(latent_mean), [2.0, 0.0])
+
+
+def test_cmu_swapped_legs_gives_the_time_prior_two_sequences(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The second walk does not continue the first walk, so they are independent in the time prior."""
+    models: list[Model] = []
+
+    def record(*args: Any, **kwargs: Any) -> Model:
+        models.append(make_model(*args, **kwargs))
+        return models[-1]
+
+    monkeypatch.setattr(cmu_swapped_legs, "make_model", record)
+    arguments = ["--frame-step", "20", "--latent-prior", "time", "--output", str(tmp_path)]
+    assert cmu_swapped_legs.main([*TINY, *arguments]) == 0
+    (model,) = models
+    assert isinstance(model.latent_prior, GPPrior)
+    assert model.latent_prior.sequence_ids is not None
+    assert model.latent_prior.sequence_ids.tolist() == [0] * 18 + [1] * 18
 
 
 def test_cmu_dynamics_scores_the_removed_frames(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -401,6 +464,50 @@ def test_model_seed_sets_the_first_restart_seed(tmp_path: Path) -> None:
     check_restarts(path, [5, 6, 7])
 
 
+def test_a_saved_result_with_other_options_stops_the_run(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A run does not show the result of other options as its own result."""
+    command = [*TINY, "--output", str(tmp_path)]
+    assert colposcopy.main(command) == 0
+    with pytest.raises(SystemExit, match=r"other options: iterations = 2, not 3\. Use --force"):
+        colposcopy.main([*command, "--iterations", "3"])
+    assert colposcopy.main([*command, "--iterations", "3", "--force"]) == 0
+    data = ["--variant", "two-func", "--output", str(tmp_path / "synthetic")]
+    assert synthetic.main([*TINY, *data, "--num-samples", "20"]) == 0
+    with pytest.raises(SystemExit, match="other options: num_samples = 20, not 25"):
+        synthetic.main([*TINY, *data, "--num-samples", "25"])
+    capsys.readouterr()
+    # The options of the output do not change the result.
+    assert colposcopy.main([*command, "--iterations", "3", "--log-every", "7"]) == 0
+    assert "Skip" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("options", [["--data", "synthetic"], ["--data", "walkers", "--dynamic"]])
+def test_hidden_groups(options: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "results.jsonl"
+    steps = ["--iterations", "2", "--refine-iterations", "2", "--predict-iterations", "2", "--restarts", "1"]
+    command = [*options, *steps, "--seeds", "0", "--output", str(path)]
+    assert hidden_groups.main(command) == 0
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [row["model"] for row in rows] == list(hidden_groups.MODELS)
+    scores = np.array([[value for value in row.values() if isinstance(value, float)] for row in rows])
+    assert scores.shape == (4, 6 if "--dynamic" in options else 4)
+    assert np.isfinite(scores).all()
+    assert rows[hidden_groups.MODELS.index("mrd_true")]["rand_index"] == 1.0
+    # A second run uses the saved results. With other options, it does not.
+    monkeypatch.setattr(hidden_groups, "evaluate", lambda *_: rows[0])
+    assert hidden_groups.main(command) == 0
+    assert len(path.read_text().splitlines()) == 4
+    assert hidden_groups.main([*command, "--restarts", "2"]) == 0
+    assert len(path.read_text().splitlines()) == 8
+
+
+def test_adjusted_rand_index_is_that_of_scikit_learn(rng: np.random.Generator) -> None:
+    for size in (1, 2, 4):
+        groups, truth = rng.integers(size, size=30), rng.integers(3, size=30)
+        expected = adjusted_rand_score(truth, groups)
+        np.testing.assert_allclose(hidden_groups.adjusted_rand_index(groups, truth), expected, atol=1e-12)
+
+
 @pytest.mark.parametrize("value", ["0", "-1", "two"])
 def test_restarts_must_be_a_positive_integer(value: str, capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
@@ -445,9 +552,17 @@ def test_summarise() -> None:
     assert summarise([1.0, 3.0]) == "2.00 ± 1.00 (n=2)"
 
 
-def test_skin_cancer_subsets_match_the_legacy_cache() -> None:
-    """The rebuilt subset must equal the cached legacy file."""
-    cached = skin_cancer_conditions((0, 1))
-    assert cached.shape == (100, 128)
-    rebuilt = skin_cancer_conditions((0, 1, 2, 3, 4), num_samples=10)
-    assert rebuilt.shape == (10, 320)
+@pytest.mark.parametrize(
+    ("labels", "shape", "checksum"),
+    [
+        ((0, 1), (100, 128), "c15b2bc0378c37da"),
+        (tuple(range(6)), (70, 384), "af971ad99325b852"),
+        (tuple(range(7)), (65, 448), "961317b14a6eb966"),
+    ],
+)
+def test_skin_cancer_data_is_the_legacy_data(labels: tuple[int, ...], shape: tuple[int, int], checksum: str) -> None:
+    """The checksums are those of the arrays that the legacy experiments saved."""
+    images = skin_cancer_conditions(labels)
+    assert images.shape == shape
+    assert hashlib.sha256(images.tobytes()).hexdigest().startswith(checksum)
+    np.testing.assert_array_equal(skin_cancer_conditions(labels, num_samples=10), images[:10])

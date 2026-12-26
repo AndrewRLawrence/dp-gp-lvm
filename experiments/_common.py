@@ -5,10 +5,11 @@ from __future__ import annotations
 import argparse
 import json
 import time
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, fields
+from functools import partial
 from pathlib import Path
-from typing import Literal, overload
+from typing import Any, Literal, overload
 
 import numpy as np
 import torch
@@ -39,13 +40,14 @@ from dp_gp_lvm import (
     SumKernel,
     SVIBayesianGPLVM,
     fit_restarts,
+    used_latent_dims,
 )
 from dp_gp_lvm._numerics import column_scale
-from dp_gp_lvm.distributions import mvn_log_pdf
 from dp_gp_lvm.kernels import KernelFamily
 from dp_gp_lvm.likelihoods import Likelihood
 from dp_gp_lvm.means import PsiMeanFunction
 from dp_gp_lvm.optim import OptimiserName
+from dp_gp_lvm.plotting import plot_ard_weights, plot_assignments
 from dp_gp_lvm.svi import SVIModel
 from dp_gp_lvm.training import InducingName
 
@@ -92,6 +94,9 @@ MEAN_FUNCTIONS: dict[str, type[PsiMeanFunction] | None] = {
     "constant": ConstantMean,
     "linear": LinearMean,
 }
+
+#: The settings that do not change the result of a run.
+OUTPUT_OPTIONS = frozenset({"output", "force", "log_every"})
 
 #: The likelihoods for data that the experiments must not scale to zero mean and unit variance.
 RAW_DATA_LIKELIHOODS = frozenset({"bernoulli", "poisson", "beta"})
@@ -264,10 +269,9 @@ def parser(description: str, defaults: Defaults, name: str) -> argparse.Argument
         choices=["optimal", "after-adam", "gradient"],
         default=None,
         help=(
-            "For SVI: 'gradient' lets the optimiser change q(U). 'after-adam' does the same in the Adam steps, and "
-            "sets q(U) to its optimum before each evaluation of the objective in the L-BFGS steps. 'optimal' sets "
-            "q(U) to its optimum from the first step. If not set: 'after-adam' for fixed samples and the optimiser "
-            "'adam-lbfgs', and 'gradient' in all other cases."
+            "For SVI: 'gradient' lets the optimiser change q(U). 'after-adam' does the same in the Adam steps, but the "
+            "L-BFGS steps minimise the objective at the optimum of q(U). With 'optimal', all steps do that. If not "
+            "set: 'after-adam' for fixed samples and the optimiser 'adam-lbfgs', and 'gradient' in all other cases."
         ),
     )
     p.add_argument("--output", type=Path, default=RESULTS_DIR / name, help="Directory for the results.")
@@ -290,32 +294,7 @@ def parser(description: str, defaults: Defaults, name: str) -> argparse.Argument
 
 def settings(args: argparse.Namespace) -> Settings:
     """Return the shared settings from parsed arguments."""
-    return Settings(
-        iterations=args.iterations,
-        predict_iterations=args.predict_iterations,
-        learning_rate=args.learning_rate,
-        latent_dims=args.latent_dims,
-        inducing_points=args.inducing_points,
-        truncation_level=args.truncation_level,
-        optimiser=args.optimiser,
-        output=args.output,
-        force=args.force,
-        log_every=args.log_every,
-        restarts=args.restarts,
-        model_seed=args.model_seed,
-        inference=args.inference,
-        kernel=args.kernel,
-        likelihood=args.likelihood,
-        latent_prior=args.latent_prior,
-        time_kernel=args.time_kernel,
-        mean_function=args.mean_function,
-        time_mean=args.time_mean,
-        sampling=args.sampling,
-        samples=args.samples,
-        batch_size=args.batch_size,
-        warm_up=args.warm_up,
-        inducing=args.inducing,
-    )
+    return Settings(**{field.name: getattr(args, field.name) for field in fields(Settings)})
 
 
 def scale_data(run: Settings, train: np.ndarray, *others: np.ndarray) -> tuple[np.ndarray, ...]:
@@ -335,6 +314,7 @@ def make_model(
     *,
     mask_size: int = 1,
     times: np.ndarray | None = None,
+    sequence_ids: np.ndarray | None = None,
 ) -> SingleViewModel: ...
 
 
@@ -347,6 +327,7 @@ def make_model(
     *,
     mask_size: int = 1,
     times: np.ndarray | None = None,
+    sequence_ids: np.ndarray | None = None,
 ) -> MRD | SVIMRD: ...
 
 
@@ -358,6 +339,7 @@ def make_model(
     *,
     mask_size: int = 1,
     times: np.ndarray | None = None,
+    sequence_ids: np.ndarray | None = None,
 ) -> Model:
     """Return a new model of one kind, with the inference, kernel, mean function, likelihood, and prior of the run.
 
@@ -375,73 +357,43 @@ def make_model(
         For ``"dp_gp_lvm"``: the number of adjacent observed dimensions that share one group assignment.
     times : numpy.ndarray, optional
         The time of each row, for ``--latent-prior time``. The default is the row number.
+    sequence_ids : numpy.ndarray, optional
+        The sequence of each row, for ``--latent-prior time``. The default is one sequence.
 
     Returns
     -------
     Model
         The collapsed model or the SVI model of this kind.
     """
-    views = [np.asarray(v) for v in data] if kind == "mrd" else [np.asarray(data)]
-    num_points = views[0].shape[0]
     prior = None
     if run.latent_prior == "time":
-        inputs = np.arange(num_points) if times is None else times
-        prior = GPPrior(inputs, KERNELS[run.time_kernel], mean_function=MEAN_FUNCTIONS[run.time_mean])
-    mean = MEAN_FUNCTIONS[run.mean_function]
-    q, m, t = run.latent_dims, run.inducing_points, run.truncation_level
-    if run.inference == "collapsed":
-        if run.kernel != "rbf" or run.likelihood != "gaussian":
-            msg = "The collapsed models need the RBF kernel and the Gaussian likelihood. Use --inference svi."
-            raise ValueError(msg)
-        if kind == "bgplvm":
-            return BayesianGPLVM(views[0], q, m, latent_prior=prior, mean_function=mean, seed=seed)
-        if kind == "mrd":
-            return MRD(views, q, m, latent_prior=prior, mean_function=mean, seed=seed)
-        return DPGPLVM(views[0], q, m, t, mask_size=mask_size, latent_prior=prior, mean_function=mean, seed=seed)
-    kernel, likelihood = KERNELS[run.kernel], LIKELIHOODS[run.likelihood]()
-    if kind == "bgplvm":
-        return SVIBayesianGPLVM(
-            views[0],
-            q,
-            m,
-            kernel=kernel,
-            likelihood=likelihood,
-            latent_prior=prior,
-            mean_function=mean,
-            num_samples=run.samples,
-            batch_size=run.batch_size,
-            sampling=run.sampling,
-            seed=seed,
-        )
+        inputs = np.arange(len(data[0] if kind == "mrd" else data)) if times is None else times
+        time_mean = MEAN_FUNCTIONS[run.time_mean]
+        prior = GPPrior(inputs, KERNELS[run.time_kernel], mean_function=time_mean, sequence_ids=sequence_ids)
+    size = (run.latent_dims, run.inducing_points)
+    options: dict[str, Any] = {
+        "latent_prior": prior,
+        "mean_function": MEAN_FUNCTIONS[run.mean_function],
+        "seed": seed,
+    }
+    svi = run.inference == "svi"
+    if svi:
+        options |= {
+            "kernel": KERNELS[run.kernel],
+            "likelihood": LIKELIHOODS[run.likelihood](),
+            "num_samples": run.samples,
+            "batch_size": run.batch_size,
+            "sampling": run.sampling,
+        }
+    elif run.kernel != "rbf" or run.likelihood != "gaussian":
+        msg = "The collapsed models need the RBF kernel and the Gaussian likelihood. Use --inference svi."
+        raise ValueError(msg)
     if kind == "mrd":
-        return SVIMRD(
-            views,
-            q,
-            m,
-            kernel=kernel,
-            likelihood=likelihood,
-            latent_prior=prior,
-            mean_function=mean,
-            num_samples=run.samples,
-            batch_size=run.batch_size,
-            sampling=run.sampling,
-            seed=seed,
-        )
-    return SVIDPGPLVM(
-        views[0],
-        q,
-        m,
-        t,
-        mask_size=mask_size,
-        kernel=kernel,
-        likelihood=likelihood,
-        latent_prior=prior,
-        mean_function=mean,
-        num_samples=run.samples,
-        batch_size=run.batch_size,
-        sampling=run.sampling,
-        seed=seed,
-    )
+        return (SVIMRD if svi else MRD)([np.asarray(view) for view in data], *size, **options)
+    if kind == "bgplvm":
+        return (SVIBayesianGPLVM if svi else BayesianGPLVM)(np.asarray(data), *size, **options)
+    model = SVIDPGPLVM if svi else DPGPLVM
+    return model(np.asarray(data), *size, run.truncation_level, mask_size=mask_size, **options)
 
 
 def standardise(train: np.ndarray, *others: np.ndarray) -> tuple[np.ndarray, ...]:
@@ -490,28 +442,6 @@ def split_missing(
     num_observed = int(np.ceil(percent_dims_observed * num_dims))
     test = data[num_train:]
     return data[:num_train], test[:, :num_observed], test[:, num_observed:]
-
-
-def gaussian_log_likelihood(ground_truth: np.ndarray, mean: torch.Tensor, covariance: torch.Tensor) -> float:
-    """Return the log-likelihood of the ground truth under the predictive distribution of each dimension.
-
-    Parameters
-    ----------
-    ground_truth : numpy.ndarray
-        The true values of the unobserved dimensions, with the shape ``(N*, Du)``.
-    mean : torch.Tensor
-        The predictive means, with the shape ``(N*, Du)``.
-    covariance : torch.Tensor
-        The predictive covariance of each dimension, with the shape ``(Du, N*, N*)``.
-
-    Returns
-    -------
-    float
-        The sum over the dimensions of the multivariate normal log densities.
-    """
-    truth = torch.as_tensor(ground_truth, dtype=mean.dtype, device=mean.device)
-    terms = [mvn_log_pdf(truth[:, d][None], mean[:, d][None], covariance[d]) for d in range(truth.shape[1])]
-    return float(torch.stack(terms).sum())
 
 
 @dataclass(frozen=True)
@@ -601,6 +531,9 @@ def train[M: Model](
 def model_arrays(model: Model) -> dict[str, np.ndarray]:
     """Return the learned parameters of a model as numpy arrays, with the legacy result names.
 
+    ``used_latent_dims`` gives the latent dimensions that the model uses, the most relevant first. The ARD weights do
+    not give this order. See :func:`~dp_gp_lvm.used_latent_dims`.
+
     For an SVI model, ``final_cost`` is the result of ``evaluate()``, and the hyperparameters of the likelihood have
     names that start with ``likelihood_``.
     """
@@ -615,6 +548,7 @@ def model_arrays(model: Model) -> dict[str, np.ndarray]:
         "x_u": array(model.inducing_input),
         "x_mean": array(model.latent_mean),
         "x_covar": array(model.latent_variance),
+        "used_latent_dims": used_latent_dims(model),
     }
     if isinstance(model, SVIModel):
         with torch.no_grad():
@@ -645,6 +579,11 @@ def model_arrays(model: Model) -> dict[str, np.ndarray]:
     return arrays
 
 
+def to_json(config: Mapping[str, object]) -> str:
+    """Return the text of the configuration file of a result."""
+    return json.dumps(config, indent=2, sort_keys=True, default=str)
+
+
 class ResultStore:
     """Save and find the result files of one experiment."""
 
@@ -657,19 +596,42 @@ class ResultStore:
         """Return the path of a result file."""
         return self.directory / f"{name}.npz"
 
-    def skip(self, name: str) -> bool:
-        """Return true if the result exists and the run must not repeat it."""
-        exists = self.path(name).exists()
-        if exists and not self.force:
-            print(f"Skip {name}: the result exists. Use --force to run it again.")
-        return exists and not self.force
+    def skip(self, name: str, config: Mapping[str, object]) -> bool:
+        """Return true if a result with the same options exists, and the run must not repeat it.
 
-    def save(self, name: str, config: dict[str, object], **arrays: np.ndarray | float) -> Path:
+        Parameters
+        ----------
+        name : str
+            The name of the result.
+        config : mapping of str to object
+            The options of the run that change the result, as :meth:`save` gets them.
+
+        Raises
+        ------
+        SystemExit
+            If a result with different options exists. It must not appear as the result of these options.
+        """
+        path = self.path(name)
+        if self.force or not path.exists():
+            return False
+        saved = json.loads(path.with_suffix(".json").read_text())
+        different = [
+            f"{key} = {saved.get(key, 'unknown')!r}, not {value!r}"
+            for key, value in json.loads(to_json(config)).items()
+            if key not in OUTPUT_OPTIONS and saved.get(key) != value
+        ]
+        if different:
+            msg = f"{path} has other options: {'; '.join(different)}. Use --force to replace it, or --output."
+            raise SystemExit(msg)
+        print(f"Skip {name}: the result exists. Use --force to run it again.")
+        return True
+
+    def save(self, name: str, config: Mapping[str, object], **arrays: np.ndarray | float) -> Path:
         """Save arrays to ``<name>.npz`` and the configuration to ``<name>.json``."""
         path = self.path(name)
         contents = {key: np.asarray(value) for key, value in arrays.items()}
         np.savez(path, **contents)  # ty: ignore[invalid-argument-type] - numpy types **kwds loosely.
-        path.with_suffix(".json").write_text(json.dumps(config, indent=2, sort_keys=True, default=str) + "\n")
+        path.with_suffix(".json").write_text(to_json(config) + "\n")
         print(f"Saved {path}.")
         return path
 
@@ -704,55 +666,106 @@ def save_figure(path: Path, draw: Callable[[], object]) -> Path:
     return path
 
 
-def train_and_predict(
-    build: Callable[[int], Model],
-    label: str,
+def learn_structure(
+    builders: Mapping[str, Callable[[int], Model]],
     run: Settings,
+    store: ResultStore,
+    name: str,
+    config: Mapping[str, object],
+    **data: np.ndarray,
+) -> None:
+    """Train each model on all data, save the results, and plot the ARD weights and the group assignments.
+
+    Parameters
+    ----------
+    builders : mapping of str to callable
+        The function that takes a seed and returns a new model, for the name of each model.
+    run : Settings
+        The run settings.
+    store : ResultStore
+        The place of the results. The name of each result is the name of the model and ``name``.
+    name : str
+        The name of the data.
+    config : mapping of str to object
+        The options of the experiment that are not in ``run``.
+    **data : numpy.ndarray
+        The arrays to save with each result.
+    """
+    config = {**config, **vars(run)}
+    for label, build in builders.items():
+        result = f"{label}_{name}"
+        if not store.skip(result, config):
+            trained = train(build, run, label)
+            store.save(result, {**config, **trained.config()}, **data, **trained.arrays())
+        arrays = store.load(result)
+        weights = arrays["ard_weights"].reshape(-1, run.latent_dims)
+        save_figure(store.directory / f"{result}_ard.pdf", partial(plot_ard_weights, weights))
+        if "assignments" in arrays:
+            save_figure(store.directory / f"{result}_assignments.pdf", partial(plot_assignments, arrays["assignments"]))
+
+
+def predict_missing(
+    builders: Mapping[str, Callable[[int], Model]],
+    run: Settings,
+    store: ResultStore,
+    name: str,
+    config: Mapping[str, object],
+    y_train: np.ndarray,
     y_observed: np.ndarray,
     y_unobserved: np.ndarray,
     default_seed: int = LEGACY_SEED,
-) -> tuple[Trained[Model], dict[str, np.ndarray | float]]:
-    """Train a model with restarts, fit q(X*) to the observed test columns, and score the unobserved columns.
+) -> dict[str, float]:
+    """Train each model, fit q(X*) to the observed test columns, and score the unobserved test columns.
 
-    Only the best model of the restarts fits q(X*). For MRD, the observed columns are the first view and the
-    unobserved columns are the second view.
+    The first arguments are those of :func:`learn_structure`. Only the best model of the restarts fits q(X*). For MRD,
+    the observed columns are the first view and the unobserved columns are the second view.
 
     Returns
     -------
-    tuple
-        The best model with the record of each restart, and the prediction arrays: the predictive distribution and
-        the ground-truth log-likelihood.
+    dict of str to float
+        The log density of the unobserved values, for the name of each model. It uses the predictive means and
+        variances. For an SVI model, the result file also has the log predictive density with its likelihood.
     """
-    trained = train(build, run, label, default_seed)
-    model = trained.model
+    config = {**config, **vars(run)}
+    scores = {}
+    for label, build in builders.items():
+        result = f"{label}_{name}"
+        if not store.skip(result, config):
+            trained = train(build, run, label, default_seed)
+            prediction = _predict_missing(trained.model, label, run, y_observed, y_unobserved)
+            store.save(result, {**config, **trained.config()}, y_train=y_train, **trained.arrays(), **prediction)
+        scores[label] = float(store.load(result)["gt_log_likelihood"])
+    return scores
+
+
+def _predict_missing(
+    model: Model, label: str, run: Settings, y_observed: np.ndarray, y_unobserved: np.ndarray
+) -> dict[str, np.ndarray | float]:
+    """Return the predictive distribution of the unobserved test columns and its scores, for the npz file."""
     print(f"Fitting q(X*) for {label} for up to {run.predict_iterations} steps.")
     steps, rate, optimiser = run.predict_iterations, run.learning_rate, run.predict_optimiser
     if isinstance(model, MRD | SVIMRD):
-        views_result = model.predict_missing_data(
-            [y_observed], iterations=steps, learning_rate=rate, optimiser=optimiser
-        )
-        latent_mean, latent_variance = views_result.latent_mean, views_result.latent_variance
-        mean, covariance = views_result.bound.means[0], views_result.bound.covariances[0]
+        fit = model.predict_missing_data([y_observed], iterations=steps, learning_rate=rate, optimiser=optimiser)
+        mean, variance = fit.bound.means[0], fit.bound.variances[0]
     else:
-        result = model.predict_missing_data(y_observed, iterations=steps, learning_rate=rate, optimiser=optimiser)
-        latent_mean, latent_variance = result.latent_mean, result.latent_variance
-        mean, covariance = result.bound.mean, result.bound.covariance
-    log_likelihood = gaussian_log_likelihood(y_unobserved, mean, covariance)
-    print(f"  {label} ground-truth log-likelihood: {log_likelihood:.4f}")
-    prediction: dict[str, np.ndarray | float] = {
-        "x_test_mean": latent_mean.cpu().numpy(),
-        "x_test_covar": latent_variance.cpu().numpy(),
+        fit = model.predict_missing_data(y_observed, iterations=steps, learning_rate=rate, optimiser=optimiser)
+        mean, variance = fit.bound.mean, fit.bound.variance
+    truth = torch.as_tensor(y_unobserved, dtype=mean.dtype, device=mean.device)
+    prediction = {
+        "x_test_mean": fit.latent_mean.cpu().numpy(),
+        "x_test_covar": fit.latent_variance.cpu().numpy(),
         "predicted_mean": mean.cpu().numpy(),
-        "predicted_covar": covariance.cpu().numpy(),
+        "predicted_variance": variance.cpu().numpy(),
         "y_test_observed": y_observed,
         "y_test_unobserved": y_unobserved,
-        "gt_log_likelihood": log_likelihood,
+        "gt_log_likelihood": float(torch.distributions.Normal(mean, variance.sqrt()).log_prob(truth).sum()),
     }
+    print(f"  {label} ground-truth log-likelihood: {prediction['gt_log_likelihood']:.4f}")
     if isinstance(model, SVIModel):
         # The Gaussian value above uses only the predictive mean and variance. This value uses the likelihood.
         held_out = np.hstack([np.full_like(y_observed, np.nan), y_unobserved])
         with torch.no_grad():
-            density = float(model.predictive_log_density(held_out, latent_mean, latent_variance).sum())
+            density = float(model.predictive_log_density(held_out, fit.latent_mean, fit.latent_variance).sum())
         print(f"  {label} ground-truth log predictive density: {density:.4f}")
         prediction["gt_log_predictive_density"] = density
-    return trained, prediction
+    return prediction

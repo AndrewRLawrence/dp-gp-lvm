@@ -25,6 +25,11 @@ htmlcov/
 # Experiment outputs
 results/
 
+# LaTeX output, except for the PDF
+docs/errata/*
+!docs/errata/*.pdf
+!docs/errata/*.tex
+
 # Editors and OS
 .idea/
 .vscode/
