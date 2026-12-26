@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 from collections.abc import Callable, Sequence
@@ -12,6 +13,7 @@ from typing import Any, cast
 import numpy as np
 import pytest
 import torch
+from scipy.stats import multivariate_normal
 from sklearn.cluster import AgglomerativeClustering
 from sklearn.covariance import ledoit_wolf
 from sklearn.metrics import adjusted_rand_score, silhouette_score
@@ -24,6 +26,7 @@ from dp_gp_lvm import (
     ARDRBFKernel,
     BayesianGPLVM,
     ConstantMean,
+    Estimator,
     GPPrior,
     LinearMean,
     SVIBayesianGPLVM,
@@ -507,9 +510,8 @@ def test_hidden_groups(
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     assert [row["model"] for row in rows] == list(models)
     scores = np.array([[value for value in row.values() if isinstance(value, float)] for row in rows])
-    assert scores.shape == (len(models), 7 if dynamic else 5)
+    assert scores.shape == (len(models), 7 if dynamic else 4)
     assert np.isfinite(scores).all()
-    assert rows[models.index("mrd_true")]["rand_index"] == 1.0
     output = capsys.readouterr().out
     assert output.count("  gaussian ") == (4 if dynamic else 2)
     assert output.count("  interpolation ") == dynamic
@@ -542,6 +544,30 @@ def test_walks_of_different_people(monkeypatch: pytest.MonkeyPatch) -> None:
         assert (np.diff(row, axis=0)[problem.times[1:] > 0] == 1).all()  # Each sequence has consecutive rows.
         assert row[: hidden_groups.NUM_TRAIN].max() < 42 <= row[hidden_groups.NUM_TRAIN :].min()
     assert sorted(people) == list(range(24))
+
+
+def test_the_scores_use_the_columns_in_the_order_of_the_views(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The clusters come from the training rows only. In these data, the mean of a column gives its true group."""
+    problem = hidden_groups.make_problem("people", False, 0)
+    problem = replace(problem, y=problem.y - problem.y.mean(axis=0) + problem.truth)
+
+    def column_clusters(y: np.ndarray) -> np.ndarray:
+        np.testing.assert_array_equal(y, problem.y[: hidden_groups.NUM_TRAIN])
+        return problem.random
+
+    def combination_error(estimator: Estimator, y: np.ndarray, truth: np.ndarray) -> float:
+        np.testing.assert_array_equal(estimator.mean_.round(), truth)
+        np.testing.assert_array_equal(y.mean(axis=0).round(), truth)
+        return 0.5
+
+    monkeypatch.setattr(hidden_groups, "column_clusters", column_clusters)
+    monkeypatch.setattr(hidden_groups, "combination_error", combination_error)
+    monkeypatch.setattr(hidden_groups, "dimension_groups", lambda model: np.repeat(np.arange(3), model.view_dims))
+    options = {"iterations": 1, "restarts": 1, "refine_iterations": 1, "predict_iterations": 1}
+    args = argparse.Namespace(data="people", dynamic=False, **options)
+    scores = hidden_groups.evaluate("mrd_clusters", problem, args)
+    assert scores["rand_index"] == hidden_groups.adjusted_rand_index(problem.random, problem.truth) < 0.5
+    assert scores["combination_rmse"] == 0.5
 
 
 def test_column_clusters_have_the_best_silhouette(rng: np.random.Generator) -> None:
@@ -604,6 +630,21 @@ def test_gaussian_reference_finds_the_dependence(rng: np.random.Generator) -> No
     scores = hidden_groups.gaussian_scores(replace(problem, y=y, truth=truth, hidden=hidden))
     assert scores["half_rmse"] < 0.05
     assert scores["gap_rmse"] < 0.2
+
+
+def test_gaussian_reference_has_the_density_of_the_conditional_distribution(rng: np.random.Generator) -> None:
+    """The rows are independent. The mean of the test rows is different, and only the training rows give the model."""
+    problem = hidden_groups.make_problem("synthetic", False, 0)
+    y = rng.standard_normal((160, 4)) @ rng.standard_normal((4, 4))
+    y[120:] += 0.3
+    hidden = np.tile([False, True, False, False], (40, 1))
+    scores = hidden_groups.gaussian_scores(replace(problem, y=y, truth=np.zeros(4, int), hidden={"half": hidden}))
+    y = (y - y[:120].mean(axis=0)) / y[:120].std(axis=0)
+    covariance, _ = ledoit_wolf(y[:120], assume_centered=True)
+    others = [0, 2, 3]
+    joint = multivariate_normal(np.zeros(4), covariance).logpdf(y[120:])
+    marginal = multivariate_normal(np.zeros(3), covariance[np.ix_(others, others)]).logpdf(y[120:, others])
+    assert scores["half_log_density"] == pytest.approx(np.mean(joint - marginal))
 
 
 def test_adjusted_rand_index_is_that_of_scikit_learn(rng: np.random.Generator) -> None:

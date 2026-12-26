@@ -6,8 +6,8 @@ The observed dimensions come from some different sources, and their order is ran
   and of one latent dimension of its own.
 - ``walkers``: joint angles of CMU subject 7 for three walkers side by side, as if three people walk at the same time.
   Each walker has four of the 12 walks.
-- ``people``: joint positions of three of 24 people of the CMU database, side by side. Eight consecutive seeds use each
-  person once.
+- ``people``: joint positions of three of 24 subjects of the CMU database, side by side. The seeds 0 to 7 use each
+  subject once, and also the seeds 8 to 15.
 
 The rows are independent points. With ``--dynamic``, they are short sequences, and all models have a Gaussian process
 prior on the latent space. The Bayesian GP-LVM has one kernel for all observed dimensions. MRD has one kernel for each
@@ -15,15 +15,16 @@ view, so it needs the groups:
 
 - ``mrd_true`` has the true groups, and ``mrd_random`` has random groups of the same size.
 - ``mrd_clusters`` has clusters of the observed dimensions, from their correlations.
-- ``mrd_independent`` has one view for each observed dimension (the fi-MRD of the paper). Its groups come from its ARD
-  weights, as for the DP-GP-LVM.
+- ``mrd_independent`` has one view for each observed dimension: the fully independent MRD (fi-MRD) of the paper.
 
-The DP-GP-LVM must find the groups. Each model has two tests:
+The DP-GP-LVM must find the groups. The experiment reads the groups of each model from its ARD weights
+(:func:`~dp_gp_lvm.dimension_groups`) and compares them with the true groups. It also has two tests of the predictions:
 
-- It predicts missing values of new rows: one half of the observed dimensions and, with ``--dynamic``, one complete
-  group in the middle of each sequence.
-- It makes new combinations of the groups: one group as in one training row, and the other groups as in a different
-  training row. This is possible only if each group has its own latent dimensions.
+- The model predicts missing values of new rows: one half of the observed dimensions and, with ``--dynamic``, one
+  complete group in the middle of each sequence.
+- The model makes new combinations of the groups: one group as in one training row, and the other groups as in a
+  different training row. This is possible only if each group has its own latent dimensions. Thus, ``synthetic`` does
+  not have this test.
 
 Run ``uv run python -m experiments.hidden_groups --help`` for the options. Examples::
 
@@ -64,11 +65,14 @@ TRAIN_PART = 0.7
 #: root, have no part.
 MIN_STD, NUM_ROOT_COLUMNS = 2.0, 6
 
-#: The smallest standard deviation of a joint position, in metres.
+#: The smallest standard deviation of a column of the joint positions, in metres.
 MIN_POSITION_STD = 0.015
 
 #: The number of pairs of training rows for the new combinations of each group.
 NUM_COMBINATIONS = 200
+
+#: The version of the scores. Increase it if a score changes. The experiment does not use the saved lines of others.
+VERSION = 2
 
 
 def rbf(x: np.ndarray, weights: np.ndarray) -> np.ndarray:
@@ -125,11 +129,11 @@ def walkers(rng: np.random.Generator, sequences: np.ndarray, times: np.ndarray) 
 
 
 def people(rng: np.random.Generator, sequences: np.ndarray, times: np.ndarray, seed: int) -> list[np.ndarray]:
-    """Return twelve joint positions of each of three people. The seeds 0 to 7 use each of the 24 people once."""
+    """Return twelve columns of the joint positions of each of three subjects. See the start of this file."""
     walks = cmu_walks()
     shuffle, first = divmod(seed, len(walks) // NUM_WALKERS)
     order = np.random.default_rng(shuffle).permutation(sorted(walks))
-    chosen = [walks[person] for person in order[NUM_WALKERS * first :][:NUM_WALKERS]]
+    chosen = [walks[subject] for subject in order[NUM_WALKERS * first :][:NUM_WALKERS]]
     columns = []
     for own in chosen:
         moves = [walk[: int(TRAIN_PART * len(walk))].std(axis=0) > MIN_POSITION_STD for walk in own]
@@ -179,7 +183,11 @@ def adjusted_rand_index(groups: np.ndarray, truth: np.ndarray) -> float:
 
 
 def column_clusters(y: np.ndarray) -> np.ndarray:
-    """Return two to eight clusters of the columns: average linkage of ``1 - |r|``, with the best silhouette score."""
+    """Return two to eight clusters of the columns: average linkage of ``1 - |r|``, where r is the correlation.
+
+    The number of clusters has the best silhouette score (Rousseeuw, 1987): each column is near to the columns of its
+    own cluster and far from those of the other clusters.
+    """
     from scipy.cluster.hierarchy import fcluster, linkage  # scipy is only needed for this model.
 
     distances = 1.0 - np.abs(np.corrcoef(y.T))
@@ -206,11 +214,11 @@ def combination_error(estimator: Estimator, y: np.ndarray, truth: np.ndarray) ->
     """Return the root mean squared error of new combinations of the groups, for standardised data.
 
     The function takes two training rows. The new latent point has the values of the first row in the latent dimensions
-    of one group, and the values of the second row in all others. The prediction must then be equal to the first row in
-    the columns of the group, and equal to the second row in all other columns.
+    of one group. In all other latent dimensions, it has the values of the second row. The columns of the group must
+    then have the values of the first row, and all other columns must have the values of the second row.
 
     A latent dimension belongs to the group whose predictions change the most if the dimension has a constant value.
-    This choice uses the true groups for each model. Thus, the error measures the latent space, not ``groups_``.
+    This choice uses the true groups for each model. Thus, the error does not depend on the groups that the model found.
     """
 
     def predict(points: np.ndarray) -> np.ndarray:
@@ -222,7 +230,7 @@ def combination_error(estimator: Estimator, y: np.ndarray, truth: np.ndarray) ->
     for q in range(latent.shape[1]):
         constant = latent.copy()
         constant[:, q] = latent[:, q].mean()
-        change = np.mean((mean - predict(constant)) ** 2, axis=0) / mean.var(axis=0)
+        change = np.mean((mean - predict(constant)) ** 2, axis=0)
         effects.append(np.bincount(truth, change) / np.bincount(truth))
     owner = np.argmax(effects, axis=1)
     scaled = (y - estimator.mean_) / estimator.scale_
@@ -265,12 +273,10 @@ def evaluate(name: str, problem: Problem, args: argparse.Namespace) -> dict[str,
         return {"inputs": problem.times[rows], "sequence_ids": problem.sequences[rows]} if args.dynamic else {}
 
     estimator.fit(y[train], **prior_inputs(train))
-    groups = dimension_groups(estimator.model_) if name == "mrd_independent" else estimator.groups_
-    result = {
-        "objective": estimator.objective_,
-        "rand_index": adjusted_rand_index(groups, truth),
-        "combination_rmse": combination_error(estimator, y[train], truth),
-    }
+    groups = dimension_groups(estimator.model_)
+    result = {"objective": estimator.objective_, "rand_index": adjusted_rand_index(groups, truth)}
+    if args.data != "synthetic":  # Its groups share a latent dimension.
+        result["combination_rmse"] = combination_error(estimator, y[train], truth)
     for part, hidden in problem.hidden.items():
         mask = hidden[:, order]
         mean, std = estimator.impute(np.where(mask, np.nan, y[test]), return_std=True, **prior_inputs(test))
@@ -280,7 +286,7 @@ def evaluate(name: str, problem: Problem, args: argparse.Namespace) -> dict[str,
 
 
 def shrunk_covariance(rows: np.ndarray) -> np.ndarray:
-    """Return the covariance matrix of rows with mean zero, moved to a multiple of I (Ledoit and Wolf, 2004)."""
+    """Return the covariance matrix of rows with mean zero, moved towards a multiple of I (Ledoit and Wolf, 2004)."""
     num_rows, num_dims = rows.shape
     covariance = rows.T @ rows / num_rows
     target = np.trace(covariance) / num_dims * np.eye(num_dims)
@@ -292,9 +298,10 @@ def shrunk_covariance(rows: np.ndarray) -> np.ndarray:
 def gaussian_scores(problem: Problem) -> dict[str, float]:
     """Return the scores of a Gaussian process on the time with a covariance matrix between the columns.
 
-    This is a reference without a latent space. The covariance of two values of a sequence is the product of an RBF
-    kernel with noise on the time and of the covariance of the two columns. The function selects the kernel by maximum
-    likelihood. If the rows are independent, the model is a Gaussian distribution of the rows.
+    This is a reference without a latent space. The covariance of two values of a sequence is the product of two parts:
+    an RBF kernel with noise on the time, and the covariance of the two columns (:func:`shrunk_covariance`). Two
+    alternating steps select them: the kernel with the highest likelihood for the present covariance of the columns, and
+    then the covariance for this kernel. If the rows are independent, the model is a Gaussian distribution of the rows.
     """
     length = int(problem.times.max()) + 1
     train = problem.y[:NUM_TRAIN]
@@ -304,7 +311,7 @@ def gaussian_scores(problem: Problem) -> dict[str, float]:
     settings = itertools.product((0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 6.0, 8.0), (0.001, 0.01, 0.03, 0.1, 0.2, 0.4))
     kernels = [(1 - noise) * np.exp(-0.5 * distances / scale**2) + noise * np.eye(length) for scale, noise in settings]
     kernel, columns = kernels[0], shrunk_covariance(train.reshape(-1, train.shape[2]))
-    for _ in range(2):  # The best kernel depends on the covariance of the columns, and the opposite.
+    for _ in range(2):
         white = np.linalg.solve(np.linalg.cholesky(columns), train.transpose(0, 2, 1)).transpose(0, 2, 1)
 
         def misfit(kernel: np.ndarray, white: np.ndarray = white) -> float:
@@ -361,7 +368,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     for seed in args.seeds:
         problem = make_problem(args.data, args.dynamic, seed)
         for name in args.models:
-            config = {"model": name, "seed": seed, **options}
+            config = {"version": VERSION, "model": name, "seed": seed, **options}
             row = next((row for row in saved if config.items() <= row.items()), None)
             if row is None:
                 row = {**config, **evaluate(name, problem, args)}
