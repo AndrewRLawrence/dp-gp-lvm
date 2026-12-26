@@ -215,12 +215,13 @@ These tests used the time prior, if the text does not say something different. T
   principal components in place of the latent points, it was 0.61. But with only 3 rows, the principal components were
   better than each model.
 - **The walking cycle.** This test predicted the position of each subject in the walking cycle from the latent points.
-  The position came from the distance between the ankles and its change. The prediction used the 5 nearest rows of the
-  other sequences. The scale of each latent dimension was its mean ARD weight for the columns of the subject. An error
-  of 0 is a perfect prediction, and 1 is no information. The error was 0.15 for the DP-GP-LVM, and 0.13 to 0.14 for the
-  fi-MRD and for MRD with clusters or with the true groups. Thus, these models have a separate walking cycle for each
-  subject. For the Bayesian GP-LVM, it was 0.71, because its latent dimensions mix the subjects. Its latent points also
-  have the information: a linear prediction from all latent dimensions had an error of 0.39, and 0.33 for the DP-GP-LVM.
+  The position came from the forward distance between the ankles and its change. The prediction used the 5 nearest rows
+  of the other sequences. Each latent dimension was multiplied by the square root of its mean ARD weight for the columns
+  of the subject. An error of 0 is a perfect prediction, and 1 is no information. The error was 0.15 for the DP-GP-LVM,
+  and 0.13 to 0.14 for the fi-MRD and for MRD with clusters or with the true groups. Thus, these models have a separate
+  walking cycle for each subject. For the Bayesian GP-LVM, it was 0.71, because its latent dimensions mix the subjects.
+  Its latent points also have the information: a linear prediction from all latent dimensions had an error of 0.39, and
+  0.33 for the DP-GP-LVM.
 - **New rows.** This test compared 1000 generated rows with 1000 real new combinations of poses from the first 70% of
   the walks. The score is the percentage of the real rows that have a generated row nearer than their fifth nearest real
   row. A different set of real rows had 97%, and the training rows had 25%. For rows from the prior, it was 23% for the
@@ -274,9 +275,9 @@ prior. In the last column, each of the 3 restarts of the DP-GP-LVM started from 
   combinations was 0.10 from each of the two starts. With `cluster_start`, the objective was lower on 3 of the 8 data
   sets. With 60 rows, it was lower on 6.
 - **Restarts of the two types.** The objective can select one of the two models of the DP-GP-LVM. Then this error is
-  0.31 with 60 rows and 0.08 with 120 rows. With 120 rows, this is better than each start alone. With 60 rows, it is
-  better than the default start, but not as good as `cluster_start` alone. `Estimator` has only the default start
-  ([idea](../docs/future-work.md)).
+  0.31 with 60 rows and 0.08 with 120 rows. With 120 rows, this mean is lower than that of each start alone, by 0.02 ±
+  0.01. With 60 rows, it is lower than that of the default start, but higher than that of `cluster_start` alone.
+  `Estimator` has only the default start ([idea](../docs/future-work.md)).
 
 ### The groups from the ARD weights
 
