@@ -1,7 +1,7 @@
 """Random restarts: train one model for each seed and keep the model with the lowest final objective.
 
 The objective of each model is not convex. Different initial values can stop in different local optima. For example,
-some seeds of the paper Fig. 3 experiment put all observed dimensions in one DP group. Restarts with different seeds
+some seeds of the paper Fig. 3 experiment put all observed dimensions on one DP component. Restarts with different seeds
 make this problem less likely. The final objective selects the restart. A lower objective means a better fit to the
 training data.
 """

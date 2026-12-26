@@ -26,7 +26,7 @@ class SVIDPGPLVM(SingleViewSVIModel):
 
     As for :class:`~dp_gp_lvm.DPGPLVM` with ``expectation="plug_in"``, the expected hyperparameters are an
     approximation. The value of ``elbo()`` is an estimate of a lower bound only if each observed dimension has all its
-    probability in one group.
+    probability on one component.
 
     Parameters
     ----------

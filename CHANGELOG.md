@@ -36,6 +36,8 @@ This file records the notable changes of each version. The format follows
   fixed samples, `"after-adam"`, uses the optimum of q(U) for each evaluation in the L-BFGS steps.
 - The argument `warm_up` of `fit` and `fit_restarts`: the number of steps at the start that do not change the groups.
 - `used_latent_dims`: the latent dimensions that a trained model uses, the most relevant first.
+- `dimension_groups`: the groups of the observed dimensions of a trained model. A group has similar ARD weights.
+  `Estimator.groups_` uses this function.
 - Missing values (`NaN`) in the test data of the models with the collapsed bound. `predict_missing_data` takes each
   pattern of missing values, not only the first columns. Missing values at random need more time than missing columns.
 - `DPGPLVM` with `expectation="mixture"` also makes predictions.
@@ -51,6 +53,10 @@ This file records the notable changes of each version. The format follows
 - `experiments.hidden_groups`: the DP-GP-LVM against the Bayesian GP-LVM and MRD, on data with hidden groups of observed
   dimensions. `experiments.cmu_dynamics`: interpolation and forecast of a walk with the time prior. The other
   experiments have new options for the extensions ([experiments/README.md](experiments/README.md)).
+- `experiments.hidden_groups --data people`: walks of 24 different people, three side by side. `scripts/cmu_walks.py`
+  makes this data from the CMU database.
+- Two new models in `experiments.hidden_groups`: MRD with one view for each observed dimension, and MRD with views from
+  clusters of the observed dimensions. A new test makes new combinations of the groups from the latent space.
 - [docs/training-methods.md](docs/training-methods.md): the training methods, the tests that compare them, and their
   results. [docs/future-work.md](docs/future-work.md) gives the ideas that stay open.
 - [The errata](docs/errata/dp-gp-lvm-errata.pdf) of the paper and of its supplemental material, with the LaTeX source.

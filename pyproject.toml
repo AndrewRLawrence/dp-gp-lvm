@@ -154,7 +154,7 @@ python-version = "3.12"
 extra-paths = ["tests"]
 
 [tool.ty.src]
-include = ["src/dp_gp_lvm", "tests", "experiments", "scripts/ci"]
+include = ["src/dp_gp_lvm", "tests", "experiments", "scripts/ci", "scripts/cmu_walks.py"]
 
 [tool.pytest]
 minversion = "9.0"
