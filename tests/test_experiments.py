@@ -512,15 +512,20 @@ def test_hidden_groups(
     scores = np.array([[value for value in row.values() if isinstance(value, float)] for row in rows])
     assert scores.shape == (len(models), 8 if dynamic else 4)
     assert np.isfinite(scores).all()
+    if data != "synthetic":
+        assert all(row["best_combination_rmse"] < row["combination_rmse"] for row in rows)
     output = capsys.readouterr().out
     assert output.count("  gaussian ") == (4 if dynamic else 2)
     assert output.count("  interpolation ") == dynamic
-    # A second run uses the saved results. With other options, it does not.
+    # A second run uses the saved results. With other options, or after a change of the scores, it does not.
     monkeypatch.setattr(hidden_groups, "evaluate", lambda *_: rows[0])
     assert hidden_groups.main(command) == 0
     assert len(path.read_text().splitlines()) == len(models)
     assert hidden_groups.main([*command, "--restarts", "2"]) == 0
     assert len(path.read_text().splitlines()) == 2 * len(models)
+    monkeypatch.setattr(hidden_groups, "VERSION", hidden_groups.VERSION + 1)
+    assert hidden_groups.main(command) == 0
+    assert len(path.read_text().splitlines()) == 3 * len(models)
 
 
 def test_walks_of_different_people(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -557,12 +562,9 @@ def test_the_scores_use_the_columns_in_the_order_of_the_views(monkeypatch: pytes
         np.testing.assert_array_equal(y, problem.y[: hidden_groups.NUM_TRAIN])
         return problem.random
 
-    def combination_scores(
-        estimator: Estimator, y: np.ndarray, truth: np.ndarray, *, dynamic: bool
-    ) -> dict[str, float]:
+    def combination_scores(estimator: Estimator, y: np.ndarray, truth: np.ndarray) -> dict[str, float]:
         np.testing.assert_array_equal(estimator.mean_.round(), truth)
         np.testing.assert_array_equal(y.mean(axis=0).round(), truth)
-        assert not dynamic
         return {"combination_rmse": 0.5}
 
     monkeypatch.setattr(hidden_groups, "column_clusters", column_clusters)
@@ -587,20 +589,25 @@ def test_column_clusters_have_the_best_silhouette(rng: np.random.Generator) -> N
     assert silhouette_score(distances, groups, metric="precomputed") == pytest.approx(max(scores))
 
 
-class Decoder:
-    """A model without noise in the place of an estimator: the columns are linear functions of the latent dimensions."""
+class Decoder(torch.nn.Module):
+    """A model without noise and its estimator: the columns are linear functions of the latent dimensions."""
 
     def __init__(self, weights: np.ndarray, embedding: np.ndarray) -> None:
-        self.weights, self.embedding_ = weights, embedding
-        self.mean_, self.scale_ = np.arange(4.0), np.array([1.0, 10.0, 0.1, 2.0])
-        self.inputs: dict[str, np.ndarray] = {}
+        super().__init__()
+        self.weights, self.embedding_ = torch.nn.Parameter(torch.as_tensor(weights)), embedding
+        columns = np.arange(weights.shape[1])
+        self.mean_, self.scale_, self.test_iterations = columns + 1.0, 10.0 ** (columns % 3 - 1), 100
 
-    def transform(self, data: np.ndarray, **inputs: np.ndarray) -> np.ndarray:
-        self.inputs = inputs
-        return (data - self.mean_) / self.scale_ @ np.linalg.pinv(self.weights)
+    @property
+    def model_(self) -> Decoder:
+        return self
+
+    def predict_observations(self, points: torch.Tensor, variances: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        assert not variances.any()  # The latent points are exact.
+        return points @ self.weights, variances
 
     def inverse_transform(self, points: np.ndarray) -> np.ndarray:
-        return self.mean_ + self.scale_ * (points @ self.weights)
+        return self.mean_ + self.scale_ * (points @ self.weights.detach().numpy())
 
 
 def test_new_combinations_need_a_latent_dimension_for_each_group(rng: np.random.Generator) -> None:
@@ -608,26 +615,33 @@ def test_new_combinations_need_a_latent_dimension_for_each_group(rng: np.random.
     embedding = rng.standard_normal((30, 2))
     separate = Decoder(np.array([[0.0, 2.0, 0.0, 1.0], [1.0, 0.0, -1.0, 0.0]]), embedding)
     y = separate.inverse_transform(embedding)
-    scores = hidden_groups.combination_scores(cast("Any", separate), y, truth, dynamic=False)
-    assert scores == {"combination_rmse": pytest.approx(0.0), "fitted_combination_rmse": pytest.approx(0.0)}
-    assert not separate.inputs
+    scores = hidden_groups.combination_scores(cast("Any", separate), y, truth)
+    assert scores == {"combination_rmse": pytest.approx(0.0), "best_combination_rmse": pytest.approx(0.0)}
     # The same data from a turned latent space: the predictions of the training data are perfect, but no latent
-    # dimension belongs to one group only. A fit finds the latent points of the new combinations.
+    # dimension belongs to one group only. The model can make the new combinations from other latent points.
     turn = np.array([[1.0, 1.0], [-1.0, 1.0]]) / np.sqrt(2.0)
-    turned = Decoder(turn.T @ separate.weights, embedding @ turn)
+    turned = Decoder(turn.T @ separate.weights.detach().numpy(), embedding @ turn)
     np.testing.assert_allclose(turned.inverse_transform(turned.embedding_), y)
-    scores = hidden_groups.combination_scores(cast("Any", turned), y, truth, dynamic=True)
+    scores = hidden_groups.combination_scores(cast("Any", turned), y, truth)
     assert scores["combination_rmse"] > 0.5
-    assert scores["fitted_combination_rmse"] == pytest.approx(0.0)
-    assert len(turned.inputs["inputs"]) == len(np.unique(turned.inputs["sequence_ids"])) == 20
+    assert scores["best_combination_rmse"] == pytest.approx(0.0, abs=1e-6)
 
 
-def test_a_model_with_one_latent_dimension_cannot_make_new_combinations(rng: np.random.Generator) -> None:
-    """The two groups depend on the same latent dimension. The predictions of the training data are perfect."""
-    decoder = Decoder(np.array([[1.0, 2.0, -1.0, 1.0]]), rng.standard_normal((30, 1)))
+def test_groups_with_the_same_latent_dimension_have_errors_in_the_new_combinations(rng: np.random.Generator) -> None:
+    """The first latent dimension has an effect on the groups 0 and 1. The sums of the squared weights are 3 and 2.25.
+
+    The dimension belongs to group 1, because its mean effect on a column is larger there. Thus, the three columns of
+    group 0 are wrong in the new combinations of the groups 0 and 1. The best point is between the two latent points,
+    and the squared errors then have the sum ``3 * 2.25 / (3 + 2.25)`` for a distance of 1. Group 2 has no error.
+    """
+    truth = np.array([0, 1, 0, 2, 0])
+    decoder = Decoder(np.array([[1.0, 1.5, -1.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0, 0.0]]), rng.standard_normal((30, 2)))
     y = decoder.inverse_transform(decoder.embedding_)
-    scores = hidden_groups.combination_scores(cast("Any", decoder), y, np.array([0, 1, 0, 1]), dynamic=False)
-    assert min(scores.values()) > 0.5
+    scores = hidden_groups.combination_scores(cast("Any", decoder), y, truth)
+    first, second = np.random.default_rng(0).integers(30, size=(2, hidden_groups.NUM_COMBINATIONS))
+    distance = np.mean((decoder.embedding_[first, 0] - decoder.embedding_[second, 0]) ** 2)
+    assert scores["combination_rmse"] == pytest.approx(np.sqrt(distance * 2 * 3.0 / 15))
+    assert scores["best_combination_rmse"] == pytest.approx(np.sqrt(distance * 2 * 3.0 * 2.25 / 5.25 / 15))
 
 
 def test_shrunk_covariance_is_that_of_scikit_learn(rng: np.random.Generator) -> None:

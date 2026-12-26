@@ -38,14 +38,18 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
 import numpy as np
+import torch
 
 from dp_gp_lvm import DPGPLVM, MRD, BayesianGPLVM, Estimator, dimension_groups
+from dp_gp_lvm.optim import minimise
+from dp_gp_lvm.prediction import frozen
 from experiments._common import RESULTS_DIR, positive_int, summarise
 from experiments._data import cmu_subject7, cmu_walks
 
@@ -68,11 +72,11 @@ MIN_STD, NUM_ROOT_COLUMNS = 2.0, 6
 #: The smallest standard deviation of a column of the joint positions, in metres.
 MIN_POSITION_STD = 0.015
 
-#: The number of pairs of training rows for the new combinations of each group. The second score uses the first pairs.
-NUM_COMBINATIONS, NUM_FITTED_COMBINATIONS = 200, 20
+#: The number of new combinations for each group.
+NUM_COMBINATIONS = 200
 
 #: The version of the scores. Increase it if a score changes. The experiment does not use the saved lines of others.
-VERSION = 3
+VERSION = 4
 
 
 def rbf(x: np.ndarray, weights: np.ndarray) -> np.ndarray:
@@ -210,7 +214,7 @@ def error_scores(part: str, error: np.ndarray, std: np.ndarray) -> dict[str, flo
     return {f"{part}_rmse": float(np.sqrt(np.mean(error**2))), f"{part}_log_density": float(log_density)}
 
 
-def combination_scores(estimator: Estimator, y: np.ndarray, truth: np.ndarray, *, dynamic: bool) -> dict[str, float]:
+def combination_scores(estimator: Estimator, y: np.ndarray, truth: np.ndarray) -> dict[str, float]:
     """Return two errors of new combinations of the groups, for standardised data.
 
     A new combination takes two training rows. The columns of one group have the values of the first row, and all other
@@ -218,8 +222,8 @@ def combination_scores(estimator: Estimator, y: np.ndarray, truth: np.ndarray, *
 
     - ``combination_rmse``: the point has the values of the first row in the latent dimensions of the group, and the
       values of the second row in all others. This is correct only if each latent dimension has an effect on one group.
-    - ``fitted_combination_rmse``: the point comes from a fit to the new combination. Thus, the directions of the
-      latent dimensions have no effect, and the error shows if the model can make such data.
+    - ``best_combination_rmse``: the point with the smallest error. An optimisation finds it, from the first point.
+      Thus, the directions of the latent dimensions have no effect, and the error shows if the model can make such data.
 
     A latent dimension belongs to the group whose predictions change the most if the dimension has a constant value.
     This choice uses the true groups for each model. Thus, the errors do not depend on the groups that the model found.
@@ -238,18 +242,21 @@ def combination_scores(estimator: Estimator, y: np.ndarray, truth: np.ndarray, *
         effects.append(np.bincount(truth, change) / np.bincount(truth))
     owner = np.argmax(effects, axis=1)
     first, second = np.random.default_rng(0).integers(len(latent), size=(2, NUM_COMBINATIONS))
-    errors, fitted_errors = [], []
-    for group in np.unique(truth):
-        rows = np.where(truth == group, y[first], y[second])
-        scaled = (rows - estimator.mean_) / estimator.scale_
-        errors.append(predict(np.where(owner == group, latent[first], latent[second])) - scaled)
-        number = np.arange(NUM_FITTED_COMBINATIONS)  # Each new row is a sequence of its own.
-        inputs = {"inputs": np.zeros(len(number)), "sequence_ids": number} if dynamic else {}
-        fitted_errors.append(predict(estimator.transform(rows[number], **inputs)) - scaled[number])
-    return {
-        "combination_rmse": float(np.sqrt(np.mean(np.square(errors)))),
-        "fitted_combination_rmse": float(np.sqrt(np.mean(np.square(fitted_errors)))),
-    }
+    groups = np.unique(truth)[:, None, None]
+    rows = np.vstack(np.where(truth == groups, y[first], y[second]))
+    target = torch.as_tensor((rows - estimator.mean_) / estimator.scale_)
+    points = torch.nn.Parameter(torch.as_tensor(np.vstack(np.where(owner == groups, latent[first], latent[second]))))
+
+    def squared_error() -> torch.Tensor:
+        predicted, _ = estimator.model_.predict_observations(points, torch.zeros_like(points))
+        return ((predicted - target) ** 2).sum()
+
+    with frozen(estimator.model_.parameters()):
+        errors = [squared_error().item()]
+        minimise(squared_error, [points], estimator.test_iterations, learning_rate=0.01)
+        errors.append(squared_error().item())
+    names = ("combination_rmse", "best_combination_rmse")
+    return {name: math.sqrt(error / target.numel()) for name, error in zip(names, errors, strict=True)}
 
 
 def evaluate(name: str, problem: Problem, args: argparse.Namespace) -> dict[str, float]:
@@ -286,7 +293,7 @@ def evaluate(name: str, problem: Problem, args: argparse.Namespace) -> dict[str,
     groups = dimension_groups(estimator.model_)
     result = {"objective": estimator.objective_, "rand_index": adjusted_rand_index(groups, truth)}
     if args.data != "synthetic":
-        result |= combination_scores(estimator, y[train], truth, dynamic=args.dynamic)
+        result |= combination_scores(estimator, y[train], truth)
     for part, hidden in problem.hidden.items():
         mask = hidden[:, order]
         mean, std = estimator.impute(np.where(mask, np.nan, y[test]), return_std=True, **prior_inputs(test))
