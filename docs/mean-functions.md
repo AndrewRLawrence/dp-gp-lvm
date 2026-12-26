@@ -141,9 +141,9 @@ learns only the offset. `mean_weights()` does not include the bias.
 ## The DP groups
 
 The DP atoms of `DPGPLVM` and `SVIDPGPLVM` hold the **variances** of the weights, in addition to the other
-hyperparameters. An observed dimension uses the expected variances of its group, as for the kernel (paper eqs. 22 and
-23). Each observed dimension has its own weights. Thus, the dimensions of one group use the same latent dimensions, but
-their slopes can have different signs and sizes.
+hyperparameters. An observed dimension uses the mean of the variances over the DP components, as for the kernel (paper
+eqs. 22 and 23). Each observed dimension has its own weights. Thus, the dimensions of one group use the same latent
+dimensions, but their slopes can have different signs and sizes.
 
 ## Why the package integrates the weights out
 
@@ -290,9 +290,9 @@ The data are 20 synthetic data sets of each type. Each data set has 60 training 
 true groups of 8. The groups use the latent dimensions (0, 1) and (0, 2). The functions of the first type are samples of
 a GP with an RBF kernel. The second type adds linear functions to them. The third type has only linear functions. Each
 value is for the run with the lowest objective of 8 restarts. The objective does not include the hyperpriors, because a
-mean function adds terms to them. The adjusted Rand index is 1 for the true groups and near 0 for random groups. The
-error is for 8 missing dimensions of 20 test points. The errors in this section and in the next section come from an
-earlier start of the fit of q(X\*).
+mean function adds terms to them. The groups of a model are its most probable DP components. The adjusted Rand index is
+1 for the true groups and near 0 for random groups. The error is for 8 missing dimensions of 20 test points. The errors
+in this section and in the next section come from an earlier start of the fit of q(X\*).
 
 | Data | Adjusted Rand index, zero mean | Adjusted Rand index, linear mean | Error, zero mean | Error, linear mean |
 |---|---|---|---|---|
