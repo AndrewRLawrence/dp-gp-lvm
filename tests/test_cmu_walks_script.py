@@ -1,4 +1,4 @@
-"""Tests of the script that makes the walks of different people from the CMU database."""
+"""Tests of the script that makes the walks of different subjects from the CMU database."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from types import ModuleType
 
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 
 #: The offset of each joint of a small skeleton, and its children.
 SKELETON = {
@@ -45,7 +46,7 @@ def script() -> ModuleType:
 
 
 def bvh(hips: np.ndarray, turn: np.ndarray, knee: np.ndarray) -> str:
-    """Return a BVH file with the position of the hips, their turn about the vertical axis, and the turn of a knee."""
+    """Return a BVH file with the position of the hips, their turn about the vertical axis, and the turns of a knee."""
     lines, columns = ["HIERARCHY"], []
 
     def add(name: str) -> None:
@@ -64,16 +65,17 @@ def bvh(hips: np.ndarray, turn: np.ndarray, knee: np.ndarray) -> str:
         lines.append("}")
 
     add("Hips")
-    values = np.zeros((len(hips) + 1, len(columns)))  # The first frame is the T-pose.
+    values = np.zeros((len(hips) + 1, len(columns)))  # The first frame is not a part of the walk.
     values[1:, :3] = hips
     values[1:, columns.index("Hips.Yrotation")] = turn
-    values[1:, columns.index("LeftLeg.Xrotation")] = knee
+    first = columns.index("LeftLeg.Zrotation")
+    values[1:, first : first + 3] = knee  # The rotations about Z, Y, and X.
     motion = [" ".join(f"{value:.9f}" for value in row) for row in values]
     return "\n".join([*lines, "MOTION", f"Frames: {len(values)}", "Frame Time: .0083333", *motion, ""])
 
 
 def test_positions_do_not_depend_on_the_place_and_the_direction(script: ModuleType) -> None:
-    knee = np.array([0.0, 90.0, 0.0])
+    knee = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 90.0], [20.0, 30.0, 40.0]])
     still = script.body_positions(script.joint_positions(bvh(np.zeros((3, 3)), np.zeros(3), knee)))
     assert still.shape == (3, 12, 3)
     positions = dict(zip(script.JOINTS, still[0], strict=True))
@@ -81,10 +83,15 @@ def test_positions_do_not_depend_on_the_place_and_the_direction(script: ModuleTy
     # The offset of Spine1 is also that of the neck and of the shoulders.
     np.testing.assert_allclose(positions["Head"], [0, 8, 0], atol=1e-9)
     np.testing.assert_allclose(positions["RightHand"], [-7, 6, 0], atol=1e-9)
+    np.testing.assert_allclose(positions["LeftHand"], [7, 6, 0], atol=1e-9)
     # A bent knee moves the foot of this leg backwards: (0, -4, 1) becomes (0, -1, -4).
     foot = script.JOINTS.index("LeftFoot")
     np.testing.assert_allclose(still[1, foot], [1, -5, -4], atol=1e-9)
     np.testing.assert_allclose(np.delete(still[1], foot, axis=0), np.delete(still[0], foot, axis=0), atol=1e-9)
+
+    # The knee turns about Z, then about the new Y, then about the new X.
+    turned = Rotation.from_euler("ZYX", knee[2], degrees=True).apply([0, -4, 1])
+    np.testing.assert_allclose(still[2, foot], np.array([1, -4, 0]) + turned, atol=1e-9)
 
     walk = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]])
     moved = script.body_positions(script.joint_positions(bvh(walk, np.array([10.0, 130.0, -80.0]), knee)))
@@ -107,6 +114,10 @@ def walk_in_parts(script: ModuleType, parts: list[tuple[int, float, float]]) -> 
         ([(350, 1.4, 0.0), (300, 0.0, 0.0), (400, 1.4, 0.0)], 650, 1050),  # A stop.
         ([(400, 1.4, 0.0), (240, 1.4, 90.0), (350, 1.4, 0.0)], 0, 400),  # A turn.
         ([(500, 0.2, 0.0)], 0, 0),
+        ([(500, 0.45, 0.0)], 0, 0),  # Less than 0.5 m/s.
+        ([(500, 1.4, 0.0), (400, 0.7, 0.0)], 0, 500),  # Less than 0.6 times the usual speed.
+        ([(400, 1.4, 0.0), (500, 0.7, 0.0)], 400, 900),  # More than 1.5 times the usual speed.
+        ([(700, 0.0, 0.0), (400, 1.4, 0.0)], 700, 1100),  # The usual speed is without the stop.
     ],
 )
 def test_steady_part(script: ModuleType, parts: list[tuple[int, float, float]], start: int, stop: int) -> None:
@@ -125,13 +136,16 @@ def test_a_jump_of_a_joint_ends_the_steady_part(script: ModuleType) -> None:
 
 
 def test_the_file_has_the_long_plain_walks(script: ModuleType, tmp_path: Path) -> None:
-    index = "Subject #5 (walks)\n\n05_01\twalk\n05_02\tdance\n05_03\tslow walk \n37_01\tslow walk\n06_01\twalk\n"
+    index = "Subject #5 (walks)\n\n05_01\tNormal Walk\n05_02\tdance\n05_03\tslow walk \n05_04\twalk, veer left\n"
+    index += "37_01\tslow walk\n"
     (tmp_path / "cmu-mocap-index-text.txt").write_text(index)
     (tmp_path / "data" / "005").mkdir(parents=True)
     (tmp_path / "data" / "037").mkdir()
-    for name, frames in (("005/05_01", 420), ("005/05_02", 420), ("005/05_03", 200), ("037/37_01", 420)):
+    for name in ("005/05_01", "005/05_02", "005/05_03", "005/05_04", "037/37_01"):
+        frames = 200 if name == "005/05_03" else 420
+        knee = np.linspace(0.0, 90.0, frames)[:, None] * [0, 0, 1]
         hips = walk_in_parts(script, [(frames, 1.4, 0.0)])
-        (tmp_path / "data" / f"{name}.bvh").write_text(bvh(hips, np.zeros(frames), np.linspace(0.0, 90.0, frames)))
+        (tmp_path / "data" / f"{name}.bvh").write_text(bvh(hips, np.zeros(frames), knee))
     output = tmp_path / "walks.npz"
     assert script.main([str(tmp_path), str(output)]) == 0
     with np.load(output) as walks:

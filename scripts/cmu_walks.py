@@ -1,7 +1,8 @@
-"""Make ``data/cmu_mocap/walks.npz``: the walks of 24 people from the CMU Graphics Lab Motion Capture Database.
+"""Make ``data/cmu_mocap/walks.npz``: the walks of 24 subjects of the CMU Graphics Lab Motion Capture Database.
 
-The input is the BVH version of the database by B. Hahne: a directory with the index ``cmu-mocap-index-text.txt`` and
-the files ``data/<subject>/<subject>_<trial>.bvh``. The script needs only NumPy::
+The input is the version of the database by B. Hahne with BVH files, a text format for motion capture. It is a directory
+with the index ``cmu-mocap-index-text.txt`` and the files ``data/<subject>/<subject>_<trial>.bvh``. The script needs
+only NumPy::
 
     python scripts/cmu_walks.py <directory of the database> data/cmu_mocap/walks.npz
 
@@ -10,8 +11,9 @@ columns are the positions of the 12 joints in :data:`JOINTS` relative to the hip
 three columns: left, up, and forward. These directions turn with the hips, so the place and the direction of the walk
 have no effect.
 
-The script uses the trials whose description is only a walk. It keeps the steady part of each trial: the person walks
-at an almost constant speed and does not turn. See :func:`steady_part`.
+The script uses the trials with a description such as ``walk`` or ``slow walk``. It does not use other descriptions of a
+walk, for example ``NormalWalk`` or ``straight walk``. It keeps the steady part of each trial: the person walks at an
+almost constant speed and does not turn quickly. See :func:`steady_part`.
 """
 
 from __future__ import annotations
@@ -23,8 +25,8 @@ from pathlib import Path
 
 import numpy as np
 
-#: The joints of the result. The toes, the fingers, and the thumbs have no movement of their own in the database, and
-#: the other joints that are not in this list move only with the hips or with a joint of the list.
+#: The joints of the result: the knees, the ankles, the neck, the head, the shoulders, the elbows, and the wrists. The
+#: result does not have the toes, the fingers, the thumbs, and the joints that move little relative to the hips.
 JOINTS = (
     "LeftLeg",
     "LeftFoot",
@@ -41,9 +43,7 @@ JOINTS = (
 )
 
 #: The descriptions of the trials to use.
-WALK = re.compile(
-    r"(normal |slow |fast |brisk )?walk(ing)?( forward)?( normal)?\d*|navigate - walk forward", re.IGNORECASE
-)
+WALK = re.compile(r"(normal |slow )?walk(ing)?( forward)?", re.IGNORECASE)
 
 #: A subject of the database that is the same person as subject 12.
 REPEATED = "37"
@@ -72,9 +72,10 @@ def rotation(axis: str, degrees: np.ndarray) -> np.ndarray:
 def joint_positions(text: str) -> dict[str, np.ndarray]:
     """Return the position of each joint in a BVH file, with the shape ``(frames, 3)``, without the first frame.
 
-    The first frame of each file is a T-pose. The files have no offset for the thorax: the neck and the two shoulders
-    start at the same point as the joint below them. This function uses the offset of that joint for them, because the
-    two bones have almost the same length and direction.
+    The first frame of each file is not a part of the walk: the person stands with the arms to the sides. The files have
+    no offset for the upper part of the spine: the neck and the two shoulders start at the same point as the joint below
+    them. This function uses the offset of that joint for them, because the two bones have almost the same length and
+    direction.
     """
     header, motion = text.split("MOTION", 1)
     frames = np.array([line.split() for line in motion.strip().splitlines()[2:] if line.strip()], dtype=np.float64)[1:]
@@ -127,10 +128,13 @@ def moving_mean(values: np.ndarray, width: int) -> np.ndarray:
 
 
 def steady_part(hips: np.ndarray, body: np.ndarray) -> slice:
-    """Return the longest part of a walk without a stop, a turn, or a jump of a joint. A long part gives its middle.
+    """Return the longest part of a walk without a stop, a quick turn, or a jump of a joint.
 
-    In the steady part, the speed of the hips is more than 0.5 m/s, and 0.6 to 1.5 times its median. The direction
-    changes by less than 30 degrees in one second. No joint moves more than 11 cm between two frames.
+    If the part has more than :data:`LONGEST` frames, the result is its middle.
+
+    In the steady part, the speed of the hips is more than 0.5 m/s, and 0.6 to 1.5 times the usual speed. The usual
+    speed is the median of all speeds above 0.3 m/s. The direction changes by less than 30 degrees in one second. No
+    joint moves more than 11 cm between two frames.
     """
     velocity = np.gradient(hips[:, [0, 2]] * UNIT, axis=0) * FRAME_RATE
     speed = np.linalg.norm(moving_mean(velocity, FRAME_RATE // 4 + 1), axis=1)
@@ -154,7 +158,7 @@ def walks(directory: Path) -> dict[str, np.ndarray]:
     result = {}
     for subject, trial, description in re.findall(r"(?m)^\s*(\d+)_(\d+)[ \t]+(.*?)\s*$", index):
         path = directory / "data" / f"{int(subject):03d}" / f"{subject}_{trial}.bvh"
-        if subject == REPEATED or not WALK.fullmatch(description) or not path.exists():
+        if subject == REPEATED or not WALK.fullmatch(description):
             continue
         joints = joint_positions(path.read_text())
         body = body_positions(joints)
@@ -173,8 +177,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     result = walks(args.database)
     np.savez_compressed(args.output, **result)  # ty: ignore[invalid-argument-type] - numpy types **kwds loosely.
-    people = {name.split("_")[0] for name in result}
-    print(f"{len(result)} walks of {len(people)} people, {sum(map(len, result.values()))} rows.")
+    subjects = {name.split("_")[0] for name in result}
+    print(f"{len(result)} walks of {len(subjects)} subjects, {sum(map(len, result.values()))} rows.")
     return 0
 
 

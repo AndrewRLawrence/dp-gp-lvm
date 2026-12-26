@@ -58,7 +58,7 @@ def cmu_subject7(sequence: int) -> np.ndarray:
 
 
 def cmu_walks() -> dict[str, list[np.ndarray]]:
-    """Return walks of 24 people of the CMU database, without turns and stops, with 20 rows for each second.
+    """Return walks of 24 subjects of the CMU database, without quick turns and stops, with 20 rows for each second.
 
     Returns
     -------
