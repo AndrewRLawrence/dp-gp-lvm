@@ -23,8 +23,8 @@ The DP-GP-LVM must find the groups. The experiment reads the groups of each mode
 - The model predicts missing values of new rows: one half of the observed dimensions and, with ``--dynamic``, one
   complete group in the middle of each sequence.
 - The model makes new combinations of the groups: one group as in one training row, and the other groups as in a
-  different training row. This is possible only if each group has its own latent dimensions. Thus, ``synthetic`` does
-  not have this test.
+  different training row. See :func:`combination_scores`. ``synthetic`` does not have this test, because its groups
+  share a latent dimension.
 
 Run ``uv run python -m experiments.hidden_groups --help`` for the options. Examples::
 
@@ -68,11 +68,11 @@ MIN_STD, NUM_ROOT_COLUMNS = 2.0, 6
 #: The smallest standard deviation of a column of the joint positions, in metres.
 MIN_POSITION_STD = 0.015
 
-#: The number of pairs of training rows for the new combinations of each group.
-NUM_COMBINATIONS = 200
+#: The number of pairs of training rows for the new combinations of each group. The second score uses the first pairs.
+NUM_COMBINATIONS, NUM_FITTED_COMBINATIONS = 200, 20
 
 #: The version of the scores. Increase it if a score changes. The experiment does not use the saved lines of others.
-VERSION = 2
+VERSION = 3
 
 
 def rbf(x: np.ndarray, weights: np.ndarray) -> np.ndarray:
@@ -210,15 +210,19 @@ def error_scores(part: str, error: np.ndarray, std: np.ndarray) -> dict[str, flo
     return {f"{part}_rmse": float(np.sqrt(np.mean(error**2))), f"{part}_log_density": float(log_density)}
 
 
-def combination_error(estimator: Estimator, y: np.ndarray, truth: np.ndarray) -> float:
-    """Return the root mean squared error of new combinations of the groups, for standardised data.
+def combination_scores(estimator: Estimator, y: np.ndarray, truth: np.ndarray, *, dynamic: bool) -> dict[str, float]:
+    """Return two errors of new combinations of the groups, for standardised data.
 
-    The function takes two training rows. The new latent point has the values of the first row in the latent dimensions
-    of one group. In all other latent dimensions, it has the values of the second row. The columns of the group must
-    then have the values of the first row, and all other columns must have the values of the second row.
+    A new combination takes two training rows. The columns of one group have the values of the first row, and all other
+    columns have the values of the second row. The model must predict it from a latent point:
+
+    - ``combination_rmse``: the point has the values of the first row in the latent dimensions of the group, and the
+      values of the second row in all others. This is correct only if each latent dimension has an effect on one group.
+    - ``fitted_combination_rmse``: the point comes from a fit to the new combination. Thus, the directions of the
+      latent dimensions have no effect, and the error shows if the model can make such data.
 
     A latent dimension belongs to the group whose predictions change the most if the dimension has a constant value.
-    This choice uses the true groups for each model. Thus, the error does not depend on the groups that the model found.
+    This choice uses the true groups for each model. Thus, the errors do not depend on the groups that the model found.
     """
 
     def predict(points: np.ndarray) -> np.ndarray:
@@ -233,13 +237,19 @@ def combination_error(estimator: Estimator, y: np.ndarray, truth: np.ndarray) ->
         change = np.mean((mean - predict(constant)) ** 2, axis=0)
         effects.append(np.bincount(truth, change) / np.bincount(truth))
     owner = np.argmax(effects, axis=1)
-    scaled = (y - estimator.mean_) / estimator.scale_
     first, second = np.random.default_rng(0).integers(len(latent), size=(2, NUM_COMBINATIONS))
-    errors = []
+    errors, fitted_errors = [], []
     for group in np.unique(truth):
-        points = np.where(owner == group, latent[first], latent[second])
-        errors.append(predict(points) - np.where(truth == group, scaled[first], scaled[second]))
-    return float(np.sqrt(np.mean(np.square(errors))))
+        rows = np.where(truth == group, y[first], y[second])
+        scaled = (rows - estimator.mean_) / estimator.scale_
+        errors.append(predict(np.where(owner == group, latent[first], latent[second])) - scaled)
+        number = np.arange(NUM_FITTED_COMBINATIONS)  # Each new row is a sequence of its own.
+        inputs = {"inputs": np.zeros(len(number)), "sequence_ids": number} if dynamic else {}
+        fitted_errors.append(predict(estimator.transform(rows[number], **inputs)) - scaled[number])
+    return {
+        "combination_rmse": float(np.sqrt(np.mean(np.square(errors)))),
+        "fitted_combination_rmse": float(np.sqrt(np.mean(np.square(fitted_errors)))),
+    }
 
 
 def evaluate(name: str, problem: Problem, args: argparse.Namespace) -> dict[str, float]:
@@ -275,8 +285,8 @@ def evaluate(name: str, problem: Problem, args: argparse.Namespace) -> dict[str,
     estimator.fit(y[train], **prior_inputs(train))
     groups = dimension_groups(estimator.model_)
     result = {"objective": estimator.objective_, "rand_index": adjusted_rand_index(groups, truth)}
-    if args.data != "synthetic":  # Its groups share a latent dimension.
-        result["combination_rmse"] = combination_error(estimator, y[train], truth)
+    if args.data != "synthetic":
+        result |= combination_scores(estimator, y[train], truth, dynamic=args.dynamic)
     for part, hidden in problem.hidden.items():
         mask = hidden[:, order]
         mean, std = estimator.impute(np.where(mask, np.nan, y[test]), return_std=True, **prior_inputs(test))
