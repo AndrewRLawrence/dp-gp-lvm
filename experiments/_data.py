@@ -57,6 +57,22 @@ def cmu_subject7(sequence: int) -> np.ndarray:
     return np.load(DATA_DIR / "cmu_mocap" / f"07_{sequence:02d}_joint_angles.npy")
 
 
+def cmu_walks() -> dict[str, list[np.ndarray]]:
+    """Return walks of 24 people of the CMU database, without turns and stops, with 20 rows for each second.
+
+    Returns
+    -------
+    dict of str to list of numpy.ndarray
+        The walks of each subject. Each walk has the shape ``(rows, 36)``: the positions of 12 joints relative to the
+        hips, in metres. Each joint has three columns: left, up, and forward. ``scripts/cmu_walks.py`` makes the data.
+    """
+    walks: dict[str, list[np.ndarray]] = {}
+    with np.load(DATA_DIR / "cmu_mocap" / "walks.npz") as data:
+        for name, positions in data.items():
+            walks.setdefault(name.split("_")[0], []).append(positions / 1e4)
+    return walks
+
+
 def cmu_subject7_joint_dims() -> dict[str, int]:
     """Return the number of angle dimensions of each joint of CMU subject 7, in column order."""
     return json.loads((DATA_DIR / "cmu_mocap" / "07_joint_dims.json").read_text())

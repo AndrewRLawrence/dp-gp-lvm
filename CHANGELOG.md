@@ -51,6 +51,10 @@ This file records the notable changes of each version. The format follows
 - `experiments.hidden_groups`: the DP-GP-LVM against the Bayesian GP-LVM and MRD, on data with hidden groups of observed
   dimensions. `experiments.cmu_dynamics`: interpolation and forecast of a walk with the time prior. The other
   experiments have new options for the extensions ([experiments/README.md](experiments/README.md)).
+- `experiments.hidden_groups --data people`: walks of 24 different people, three side by side. `scripts/cmu_walks.py`
+  makes this data from the CMU database.
+- Two new models in `experiments.hidden_groups`: MRD with one view for each observed dimension, and MRD with views from
+  clusters of the observed dimensions. A new test makes new combinations of the groups from the latent space.
 - [docs/training-methods.md](docs/training-methods.md): the training methods, the tests that compare them, and their
   results. [docs/future-work.md](docs/future-work.md) gives the ideas that stay open.
 - [The errata](docs/errata/dp-gp-lvm-errata.pdf) of the paper and of its supplemental material, with the LaTeX source.
