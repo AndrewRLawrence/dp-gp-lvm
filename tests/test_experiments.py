@@ -531,6 +531,7 @@ def test_walks_of_different_people(monkeypatch: pytest.MonkeyPatch) -> None:
 
     # In these walks, each value gives the person, the column, and the row.
     code = 100.0 * np.arange(36) + np.arange(60.0)[:, None]
+    code[:42, 30:] = code[0, 30:]  # The last six columns move only in the part for the test rows.
     monkeypatch.setattr(hidden_groups, "cmu_walks", lambda: {str(k): [1e4 * k + code] * 2 for k in range(24)})
     people = []
     for seed in range(8):
@@ -541,6 +542,7 @@ def test_walks_of_different_people(monkeypatch: pytest.MonkeyPatch) -> None:
             assert len(np.unique(column[:, problem.truth == group])) == 12
             people.append(person[0, problem.truth == group][0])
         assert (column == column[0]).all()
+        assert column.max() < 30
         assert (np.diff(row, axis=0)[problem.times[1:] > 0] == 1).all()  # Each sequence has consecutive rows.
         assert row[: hidden_groups.NUM_TRAIN].max() < 42 <= row[hidden_groups.NUM_TRAIN :].min()
     assert sorted(people) == list(range(24))
@@ -565,11 +567,11 @@ def test_the_scores_use_the_columns_in_the_order_of_the_views(monkeypatch: pytes
 
     monkeypatch.setattr(hidden_groups, "column_clusters", column_clusters)
     monkeypatch.setattr(hidden_groups, "combination_scores", combination_scores)
-    monkeypatch.setattr(hidden_groups, "dimension_groups", lambda model: np.repeat(np.arange(3), model.view_dims))
+    monkeypatch.setattr(hidden_groups, "dimension_groups", lambda _: problem.truth[np.argsort(problem.random)])
     options = {"iterations": 1, "restarts": 1, "refine_iterations": 1, "predict_iterations": 1}
     args = argparse.Namespace(data="people", dynamic=False, **options)
     scores = hidden_groups.evaluate("mrd_clusters", problem, args)
-    assert scores["rand_index"] == hidden_groups.adjusted_rand_index(problem.random, problem.truth) < 0.5
+    assert scores["rand_index"] == 1.0
     assert scores["combination_rmse"] == 0.5
 
 

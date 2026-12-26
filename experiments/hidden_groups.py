@@ -309,9 +309,9 @@ def gaussian_scores(problem: Problem) -> dict[str, float]:
     """Return the scores of a Gaussian process on the time with a covariance matrix between the columns.
 
     This is a reference without a latent space. The covariance of two values of a sequence is the product of two parts:
-    an RBF kernel with noise on the time, and the covariance of the two columns (:func:`shrunk_covariance`). Two
-    alternating steps select them: the kernel with the highest likelihood for the present covariance of the columns, and
-    then the covariance for this kernel. If the rows are independent, the model is a Gaussian distribution of the rows.
+    an RBF kernel with noise on the time, and the covariance of the two columns (:func:`shrunk_covariance`). The
+    function estimates them in turn, and it selects the kernel from a grid. If the rows are independent, the model is a
+    Gaussian distribution of the rows.
     """
     length = int(problem.times.max()) + 1
     train = problem.y[:NUM_TRAIN]
