@@ -174,9 +174,11 @@ Without the time prior:
   groups are exactly the three subjects on 5 of the 8 data sets. The subjects are the correct groups only because they
   walked alone. The legs of two people who walk in step depend on each other
   ([results](../docs/future-work.md#real-data-with-known-groups)).
-- **New combinations.** The DP-GP-LVM makes them almost as well as MRD with the true groups. The Bayesian GP-LVM has
-  only one set of ARD weights, so each of its latent dimensions has an effect on all subjects. With the time prior, its
-  error is 7.0 times that of the DP-GP-LVM, and 3.6 times at the best points.
+- **New combinations.** The Bayesian GP-LVM has only one set of ARD weights, so one latent dimension can have an effect
+  on more than one subject. With the time prior, its error is 7.0 times that of the DP-GP-LVM, and 3.6 times at the best
+  points. On the 5 data sets on which the DP-GP-LVM found the subjects, it is as good as MRD with the true groups.
+  There, the separate errors are 0.086 and 0.084. On the 3 others, its error is higher: 0.125, compared with 0.067 for
+  MRD with the true groups.
 - **Missing values.** These results are for the time prior. With half of the columns missing, the DP-GP-LVM has a lower
   error than the Bayesian GP-LVM on 7 of the 8 data sets. Its error is also lower than that of the GP on the time on 7
   of the 8. The data set with the seed 7 is difficult for each model: the last part of one walk is very different from
@@ -189,19 +191,92 @@ Without the time prior:
   of the DP-GP-LVM on 7 of the 8 data sets. Without the time prior, the two are equally good. With the time prior, no
   cluster has columns of two subjects, so the correlations show the subjects. This is not so for the synthetic data of
   the previous section.
-- **MRD with incorrect groups.** MRD needs correct groups. In a test with the time prior, 2 of the 12 columns of each
-  subject were in the view of a different subject. The error of the separate new combinations was then 0.27 ± 0.05. In a
-  second test, the views were the parts of the body of all subjects: the legs, the arms, and the head with the neck.
-  There, the error was 0.55 ± 0.06. In the two tests, the objective was higher on each data set than with the subjects
-  as the views. The code of these tests is not in the repository.
 - **Log density.** All latent variable models are too confident. With the time prior, their log densities are below
   those of the GP on the time on each data set. Most of them are also below −1.5, approximately the value of the simple
   prediction. With half of the columns missing, the DP-GP-LVM seldom has a higher log density than the Bayesian GP-LVM.
-  With the time prior, this occurs on 2 of the 8 data sets, and without it on 0. One cause is that the test rows come
-  from a later part of the walks
+  With the time prior, this occurs on 2 of the 8 data sets, and without it on 0. The numbers are the same for the
+  comparison with the fi-MRD. One cause is that the test rows come from a later part of the walks
   ([more steps and the errors on new rows](../docs/training-methods.md#more-steps-and-the-errors-on-new-rows)).
+- **Training steps.** The best DP-GP-LVM has 2100 training steps, and each other model has 600. With 1500 more steps,
+  the mean separate error of the fi-MRD changed from 0.15 to 0.14 with the time prior. The error of the DP-GP-LVM was
+  lower on 7 of the 8 data sets. In an earlier test, all models had 2100 steps
+  ([other data sets](#more-tests-with-the-walks-of-different-people)).
 - **Time.** These are the mean times for one data set with the time prior, on one core. The training needed
   approximately 7 minutes for the DP-GP-LVM and 8 minutes for the fi-MRD. Each other model needed less than 3 minutes.
+
+### More tests with the walks of different people
+
+These tests used the time prior, if the text does not say something different. Their code is not in the repository.
+
+- **The latent space.** In this test, each model predicted coordinates of joint positions that were not in its data, for
+  its training rows. For most of them, the data had a different coordinate of the same joint. The model used its latent
+  points and the values of the coordinate in only 10 of the rows. The mean error was 0.44 for the DP-GP-LVM and 0.78 for
+  the Bayesian GP-LVM. It was 0.45 to 0.46 for the fi-MRD, MRD with clusters, and MRD with the true groups. With 9
+  principal components in place of the latent points, it was 0.61. But with only 3 rows, the principal components were
+  better than each model.
+- **The walking cycle.** This test predicted the position of each subject in the walking cycle from the latent points.
+  The position came from the distance between the ankles and its change. The prediction used the 5 nearest rows of the
+  other sequences. The scale of each latent dimension was its mean ARD weight for the columns of the subject. An error
+  of 0 is a perfect prediction, and 1 is no information. The error was 0.15 for the DP-GP-LVM, and 0.13 to 0.14 for the
+  fi-MRD and for MRD with clusters or with the true groups. Thus, these models have a separate walking cycle for each
+  subject. For the Bayesian GP-LVM, it was 0.71, because its latent dimensions mix the subjects. Its latent points also
+  have the information: a linear prediction from all latent dimensions had an error of 0.39, and 0.33 for the DP-GP-LVM.
+- **New rows.** This test compared 1000 generated rows with 1000 real new combinations of poses from the first 70% of
+  the walks. The score is the percentage of the real rows that have a generated row nearer than their fifth nearest real
+  row. A different set of real rows had 97%, and the training rows had 25%. For rows from the prior, it was 23% for the
+  DP-GP-LVM and 21% for the Bayesian GP-LVM. It was 8% for the fi-MRD and 42% for MRD with the true groups. Thus, rows
+  from the prior are not good new rows. In a second version, each group that the model found took its latent values from
+  its own training row. Then the scores were 88%, 29%, 84%, and 89%. The DP-GP-LVM was only a little better than the
+  fi-MRD (3.5 ± 1.0 percentage points). This version mainly shows if the groups are correct: training rows of the true
+  subjects, combined without a model, had 89%.
+- **MRD with incorrect groups.** MRD needs views that do not mix the subjects. More than one view for each subject is
+  not a problem, as MRD with clusters shows. But in one test, 2 of the 12 columns of each subject were in the view of a
+  different subject. The error of the separate new combinations was then 0.27 ± 0.05. In a second test, the views were
+  the parts of the body of all subjects: the legs, the arms, and the head with the neck. There, the error was 0.55 ±
+  0.06. In the two tests, the objective was higher on each data set than with the subjects as the views.
+- **Other data sets.** An earlier test used 16 other data sets of the same 24 subjects. One half of the columns was
+  missing in the first 5 rows of each test sequence, and the other half in the last 5 rows. All models had 1500 more
+  steps after the restarts. Thus, do not compare these errors with those of the table. The mean errors with the time
+  prior were 0.46 for the DP-GP-LVM and 0.66 for the Bayesian GP-LVM. They were 0.48 for MRD with clusters and 0.51 for
+  MRD with the true groups. Without the time prior, the four errors were 0.69, 0.88, 0.62, and 0.62. Thus, without the
+  time prior, the DP-GP-LVM was worse there than the two MRDs. It was better than MRD with clusters on only 5 of the 16
+  data sets.
+
+### Fewer training rows and a different start
+
+In these tests, each data set of the walks of different people had 60 training rows, not 120. All models used the time
+prior. In the last column, each of the 3 restarts of the DP-GP-LVM started from `cluster_start` with 500 steps and
+`max_groups=6`. These settings came from a test with different data. The code of these tests is not in the repository.
+
+| Test | Score | Bayesian GP-LVM | fi-MRD | MRD, clusters | MRD, true groups | DP-GP-LVM | DP-GP-LVM, `cluster_start` |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Groups | Adjusted Rand index | 0.00 ± 0.00 | 0.69 ± 0.10 | 0.78 ± 0.06 | 1.00 ± 0.00 | 0.44 ± 0.10 | 0.87 ± 0.06 |
+| New combinations, separate | Error | 0.82 ± 0.04 | 0.37 ± 0.07 | 0.36 ± 0.06 | 0.19 ± 0.04 | 0.57 ± 0.11 | 0.25 ± 0.06 |
+| New combinations, best point | Error | 0.46 ± 0.03 | 0.26 ± 0.04 | 0.22 ± 0.04 | 0.14 ± 0.02 | 0.32 ± 0.06 | 0.19 ± 0.05 |
+| Half of the columns | Error | 1.14 ± 0.14 | 0.81 ± 0.11 | 0.78 ± 0.10 | 0.80 ± 0.13 | 0.94 ± 0.19 | 0.75 ± 0.10 |
+| A gap in one subject | Error | 1.09 ± 0.10 | 0.58 ± 0.07 | 0.68 ± 0.10 | 0.72 ± 0.10 | 0.77 ± 0.13 | 0.68 ± 0.11 |
+
+- **The default start.** With 60 rows and its default start, the DP-GP-LVM did not find exactly the three subjects on
+  any data set. For the separate new combinations, it was worse than the fi-MRD on 7 of the 8 data sets.
+- **The start from `cluster_start`.** This start was a second try, after the result of the default start. With it, the
+  DP-GP-LVM was better than the fi-MRD on all 8 data sets for the new combinations. The mean differences were −0.12 ±
+  0.03 for the separate errors and −0.08 ± 0.01 for the best points. For the missing values, the results were not clear.
+  With half of the columns missing, it was better than the fi-MRD on 6 data sets, but in the gap, it was worse on 6. A
+  test with new data sets is necessary.
+- **MRD with clusters.** With 60 rows, the correlations show the subjects less well. On 7 of the 8 data sets, some of
+  the clusters had columns of more than one subject. Thus, the error of MRD with clusters was higher than that of MRD
+  with the true groups. The DP-GP-LVM with `cluster_start` was better than MRD with clusters on only 5 of the 8.
+- **The number of steps.** The start is the cause of the gain, not the larger number of steps. With 3 more restarts from
+  the default start, the best of the 6 restarts had an error of 0.54 for the separate new combinations. With 1500 more
+  steps, this error of the fi-MRD changed from 0.37 to 0.33. The DP-GP-LVM with `cluster_start` was still better on all
+  8 data sets.
+- **120 training rows.** With more rows, `cluster_start` was not better in general. The mean error of the separate new
+  combinations was 0.10 from each of the two starts. With `cluster_start`, the objective was lower on 3 of the 8 data
+  sets. With 60 rows, it was lower on 6.
+- **Restarts of the two types.** The objective can select one of the two models of the DP-GP-LVM. Then this error is
+  0.31 with 60 rows and 0.08 with 120 rows. With 120 rows, this is better than each start alone. With 60 rows, it is
+  better than the default start, but not as good as `cluster_start` alone. `Estimator` has only the default start
+  ([idea](../docs/future-work.md)).
 
 ### The groups from the ARD weights
 

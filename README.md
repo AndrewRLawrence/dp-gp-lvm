@@ -288,8 +288,9 @@ The `experiments` directory contains the experiments of the paper and of the the
 defaults. It also has two new experiments that show the benefit of the groups, `hidden_groups` and `cmu_dynamics`. On
 synthetic data with hidden groups of observed dimensions, the DP-GP-LVM predicts missing values with about one half of
 the error of the Bayesian GP-LVM. Its error is near to that of MRD with the true groups. On walks of different people
-side by side, the DP-GP-LVM makes new combinations of their poses with a much lower error than the Bayesian GP-LVM. With
-the time prior, the DP-GP-LVM also fills a gap in a walk better than the Bayesian GP-LVM on almost all of 12 walks.
+side by side, the DP-GP-LVM makes new combinations of their poses with a much lower error than the Bayesian GP-LVM. MRD
+with views from the correlations of the observed dimensions is equally good there. With the time prior, the DP-GP-LVM
+also fills a gap in a walk better than the Bayesian GP-LVM on almost all of 12 walks.
 [experiments/README.md][experiments] gives these results and their limits, the options, and the result files.
 
 | Command | Result | Data |
