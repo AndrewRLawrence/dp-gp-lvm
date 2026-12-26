@@ -107,7 +107,7 @@ Select the sizes as follows:
 - `num_latent_dims` (Q) is a maximum. Training removes the latent dimensions that the model does not need. Q must be
   less than N and less than D.
 - `num_inducing_points` (M) must not be more than N. More points are more accurate and need more time and memory.
-- `truncation_level` (T) is the maximum number of groups. It must not be more than N or D.
+- `truncation_level` (T) is the maximum number of DP components. It must not be more than N or D.
 
 ### The same steps with the models and the functions
 
@@ -141,8 +141,8 @@ uses the training method that we recommend:
 
 1. `fit_restarts` trains one model for each seed and keeps the model with the lowest final objective.
 2. `refine` tries large changes that the optimiser cannot make in small steps. For example, it moves observed
-   dimensions to a different group, joins two groups, or divides a group. It keeps a change only if the objective is
-   lower.
+   dimensions to a different DP component, joins two components, or divides a component. It keeps a change only if the
+   objective is lower.
 
 At equal CPU time, this method reached a lower objective than restarts alone on 12 of 14 data sets, and it found better
 groups. [docs/training-methods.md][training-methods] gives the tests, the causes of the local optima, and the other
@@ -259,7 +259,7 @@ variables.
 | Name | Description | Reference |
 |---|---|---|
 | `DPGPLVM` | The DP-GP-LVM. It learns the groups of the observed dimensions. | Lawrence et al. (2019) |
-| `BayesianGPLVM` | All observed dimensions share one kernel. DP-GP-LVM with one group gives this model. | Damianou et al. (2016) |
+| `BayesianGPLVM` | All observed dimensions share one kernel. A DP-GP-LVM with one DP component gives this model. | Damianou et al. (2016) |
 | `MRD` | Manifold Relevance Determination. Each known view has its own kernel. | Damianou et al. (2012) |
 | `SVIDPGPLVM`, `SVIBayesianGPLVM`, `SVIMRD` | The three models with SVI. They take each kernel and each likelihood. | Lalchand et al. (2022) |
 | `GPPrior` | A GP prior on the latent space for sequence data. | Damianou et al. (2016), section 3.3.2 |
@@ -287,8 +287,9 @@ Each model has these methods:
 The `experiments` directory contains the experiments of the paper and of the thesis, with the legacy hyperparameters as
 defaults. It also has two new experiments that show the benefit of the groups, `hidden_groups` and `cmu_dynamics`. On
 synthetic data with hidden groups of observed dimensions, the DP-GP-LVM predicts missing values with about one half of
-the error of the Bayesian GP-LVM. Its error is near to that of MRD with the true groups. With the time prior, the
-DP-GP-LVM also fills a gap in a walk better than the Bayesian GP-LVM on almost all of 12 walks.
+the error of the Bayesian GP-LVM. Its error is near to that of MRD with the true groups. On walks of different people
+side by side, the DP-GP-LVM makes new combinations of their poses with a much lower error than the Bayesian GP-LVM. With
+the time prior, the DP-GP-LVM also fills a gap in a walk better than the Bayesian GP-LVM on almost all of 12 walks.
 [experiments/README.md][experiments] gives these results and their limits, the options, and the result files.
 
 | Command | Result | Data |
@@ -305,6 +306,7 @@ DP-GP-LVM also fills a gap in a walk better than the Bayesian GP-LVM on almost a
 | `uv run python -m experiments.skin_cancer --labels 0 1` | Multi-view skin cancer images | `data/skin_cancer_mnist` |
 | `uv run python -m experiments.hidden_groups` | The three models on data with hidden groups of observed dimensions | Generated |
 | `uv run python -m experiments.hidden_groups --data walkers --dynamic` | The same with three walkers side by side and the time prior | `data/cmu_mocap` |
+| `uv run python -m experiments.hidden_groups --data people --dynamic` | The same with walks of three different people | `data/cmu_mocap` |
 | `uv run python -m experiments.cmu_dynamics` | Interpolation and forecast of a walk with the time prior | `data/cmu_mocap` |
 
 The PoseTrack (paper Fig. 4 and Table 1) and horse (paper Fig. 5) experiments are not available. Their data is not
@@ -392,7 +394,7 @@ The code has the [MIT license][license]. The data sets have their own licences. 
 [expected-bound]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/legacy-quirks.md#the-expected-gp-bound
 [experiments]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/experiments/README.md
 [future-work]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/future-work.md
-[group-results]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/future-work.md#ideas-that-stay-open
+[group-results]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/experiments/README.md#the-groups-from-the-ard-weights
 [legacy-quirks]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/legacy-quirks.md
 [mean-functions]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/mean-functions.md
 [license]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/LICENSE

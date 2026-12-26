@@ -71,47 +71,171 @@ uv run python -m experiments.frey_faces --variant split --inference svi --likeli
 
 ### Hidden groups of observed dimensions
 
-These are the results of `experiments.hidden_groups` with its default options. The columns come from different sources,
-and their order is random. The synthetic data have 4 groups of 10 columns. The walkers data have 12 joint angles of each
-of 3 walkers, side by side, as if 3 people walk at the same time. All walks are from one person (CMU subject 7), and
-each walker has 4 of the 12 walks. Each data set has 120 training rows and 40 test rows. The rows are independent
-points, or sequences of 10 rows with the time prior (`--dynamic`).
+These are the results of `experiments.hidden_groups` for two types of data. The columns come from different sources, and
+their order is random. The synthetic data have 4 groups of 10 columns. Each group is a function of one latent dimension
+of its own and of one latent dimension that all groups share. The walkers data have 12 joint angles of each of 3
+walkers, side by side, as if 3 people walk at the same time. All walks are from one person (CMU subject 7), and each
+walker has 4 of the 12 walks. [The next section](#walks-of-different-people) has the results for the third type of data.
+Each data set has 120 training rows and 40 test rows. The rows are independent points, or sequences of 10 rows with the
+time prior (`--dynamic`). Thus, the data with the time prior and the data without it are different. Do not compare their
+errors.
 
 The models predict missing values of the test rows: one half of the columns, or 4 rows of one group in each sequence.
 The error is the root mean squared error of the standardised data, and the log density is the mean for each value. Each
-value is the mean ± standard error of 5 data sets. The simple prediction is the mean of the training data with the
-variance 1. For the error in a gap, it is the linear interpolation of the column.
+value is the mean ± standard error of 5 data sets.
 
-| Data | Missing values | Score | Bayesian GP-LVM | MRD, random groups | MRD, true groups | DP-GP-LVM | Simple prediction |
-|---|---|---|---:|---:|---:|---:|---:|
-| Synthetic | Half of the columns | Error | 0.70 ± 0.03 | 0.63 ± 0.03 | 0.37 ± 0.03 | 0.40 ± 0.06 | 1.04 ± 0.01 |
-| Synthetic | Half of the columns | Log density | −1.08 ± 0.05 | −0.97 ± 0.06 | −0.51 ± 0.10 | −0.55 ± 0.19 | −1.46 ± 0.01 |
-| Synthetic | Half of the columns, time prior | Error | 0.87 ± 0.07 | 0.78 ± 0.04 | 0.41 ± 0.09 | 0.41 ± 0.10 | 1.11 ± 0.03 |
-| Synthetic | Half of the columns, time prior | Log density | −2.71 ± 0.42 | −2.34 ± 0.28 | −0.85 ± 0.65 | −0.85 ± 0.65 | −1.54 ± 0.04 |
-| Synthetic | A gap in one group, time prior | Error | 0.68 ± 0.03 | 0.67 ± 0.07 | 0.26 ± 0.02 | 0.27 ± 0.03 | 0.54 ± 0.03 |
-| Synthetic | A gap in one group, time prior | Log density | −1.77 ± 0.24 | −1.93 ± 0.47 | 0.01 ± 0.08 | 0.02 ± 0.08 | −1.54 ± 0.06 |
-| Walkers | Half of the columns | Error | 0.96 ± 0.04 | 0.94 ± 0.04 | 0.90 ± 0.03 | 0.83 ± 0.06 | 1.10 ± 0.01 |
-| Walkers | Half of the columns | Log density | −1.44 ± 0.05 | −1.42 ± 0.07 | −1.80 ± 0.15 | −1.66 ± 0.20 | −1.52 ± 0.01 |
-| Walkers | Half of the columns, time prior | Error | 1.07 ± 0.03 | 1.06 ± 0.05 | 0.86 ± 0.08 | 0.86 ± 0.08 | 1.08 ± 0.05 |
-| Walkers | Half of the columns, time prior | Log density | −2.23 ± 0.11 | −2.42 ± 0.25 | −2.36 ± 0.53 | −3.53 ± 0.70 | −1.51 ± 0.06 |
-| Walkers | A gap in one group, time prior | Error | 0.96 ± 0.06 | 0.86 ± 0.07 | 0.72 ± 0.04 | 0.79 ± 0.07 | 0.68 ± 0.03 |
-| Walkers | A gap in one group, time prior | Log density | −1.93 ± 0.17 | −1.76 ± 0.25 | −1.47 ± 0.24 | −1.91 ± 0.37 | −1.53 ± 0.08 |
+"MRD, clusters" has clusters of the columns as its views, from their correlations in the training data. The last two
+methods have no latent space. The GP on the time has a covariance matrix between the columns. Without the time prior, it
+is a Gaussian distribution of the rows. The simple prediction is the mean of the training data with the variance 1. For
+the error in a gap, it is the linear interpolation of the column.
 
-- The DP-GP-LVM does not know the groups. On the synthetic data, its error is about one half of the error of the
-  Bayesian GP-LVM, and near to the error of MRD with the true groups. MRD with random groups is much worse. The adjusted
-  Rand index of the groups that the DP-GP-LVM found is 0.81 ± 0.14, and 0.98 ± 0.01 with the time prior. On one data set
-  without the time prior, it is only 0.26.
-- On the walkers, the DP-GP-LVM has a lower error than the Bayesian GP-LVM in 14 of the 15 comparisons, but a higher log
-  density in only 6. Its groups agree only in part with the walkers: the index is 0.48 ± 0.06, and 0.43 ± 0.09 with the
-  time prior.
+| Data | Missing values | Score | Bayesian GP-LVM | MRD, random groups | MRD, clusters | MRD, true groups | DP-GP-LVM | GP on the time | Simple prediction |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Synthetic | Half of the columns | Error | 0.70 ± 0.03 | 0.63 ± 0.03 | 0.48 ± 0.03 | 0.37 ± 0.03 | 0.40 ± 0.06 | 0.71 ± 0.03 | 1.04 ± 0.01 |
+| Synthetic | Half of the columns | Log density | −1.08 ± 0.05 | −0.97 ± 0.06 | −0.74 ± 0.14 | −0.51 ± 0.10 | −0.55 ± 0.19 | −1.05 ± 0.03 | −1.46 ± 0.01 |
+| Synthetic | Half of the columns, time prior | Error | 0.87 ± 0.07 | 0.78 ± 0.04 | 0.65 ± 0.10 | 0.41 ± 0.09 | 0.41 ± 0.10 | 0.86 ± 0.05 | 1.11 ± 0.03 |
+| Synthetic | Half of the columns, time prior | Log density | −2.71 ± 0.42 | −2.34 ± 0.28 | −1.61 ± 0.52 | −0.85 ± 0.65 | −0.85 ± 0.65 | −1.30 ± 0.08 | −1.54 ± 0.04 |
+| Synthetic | A gap in one group, time prior | Error | 0.68 ± 0.03 | 0.67 ± 0.07 | 0.47 ± 0.07 | 0.26 ± 0.02 | 0.27 ± 0.03 | 0.49 ± 0.02 | 0.54 ± 0.03 |
+| Synthetic | A gap in one group, time prior | Log density | −1.77 ± 0.24 | −1.93 ± 0.47 | −0.80 ± 0.24 | 0.01 ± 0.08 | 0.02 ± 0.08 | −0.68 ± 0.05 | −1.54 ± 0.06 |
+| Walkers | Half of the columns | Error | 0.96 ± 0.04 | 0.94 ± 0.04 | 0.86 ± 0.04 | 0.90 ± 0.03 | 0.83 ± 0.06 | 0.86 ± 0.04 | 1.10 ± 0.01 |
+| Walkers | Half of the columns | Log density | −1.44 ± 0.05 | −1.42 ± 0.07 | −1.79 ± 0.18 | −1.80 ± 0.15 | −1.66 ± 0.20 | −1.22 ± 0.05 | −1.52 ± 0.01 |
+| Walkers | Half of the columns, time prior | Error | 1.07 ± 0.03 | 1.06 ± 0.05 | 0.88 ± 0.08 | 0.86 ± 0.08 | 0.86 ± 0.08 | 0.92 ± 0.07 | 1.08 ± 0.05 |
+| Walkers | Half of the columns, time prior | Log density | −2.23 ± 0.11 | −2.42 ± 0.25 | −2.76 ± 0.28 | −2.36 ± 0.53 | −3.53 ± 0.70 | −1.31 ± 0.05 | −1.51 ± 0.06 |
+| Walkers | A gap in one group, time prior | Error | 0.96 ± 0.06 | 0.86 ± 0.07 | 0.79 ± 0.07 | 0.72 ± 0.04 | 0.79 ± 0.07 | 0.66 ± 0.05 | 0.68 ± 0.03 |
+| Walkers | A gap in one group, time prior | Log density | −1.93 ± 0.17 | −1.76 ± 0.25 | −1.64 ± 0.36 | −1.47 ± 0.24 | −1.91 ± 0.37 | −0.91 ± 0.08 | −1.53 ± 0.08 |
+
+- The DP-GP-LVM does not know the groups. On the synthetic data, its error is near to the error of MRD with the true
+  groups. It is about one half of the error of the Bayesian GP-LVM. MRD with random groups is much worse. The DP-GP-LVM
+  found the true groups on 8 of the 10 data sets ([table](#the-groups-from-the-ard-weights)).
+- MRD with clusters also does not know the groups. On the synthetic data with the time prior, its error is higher than
+  that of the DP-GP-LVM on each data set. The groups share a latent dimension, so the correlations do not show them. On
+  each of the 10 data sets, some of the clusters have columns of two or more groups. On the walkers, the errors of the
+  two models are about the same.
+- The fully independent MRD (fi-MRD) of the paper has one view for each column. It also does not know the groups. It is
+  not in the table, because it ran only on the synthetic data with the time prior. There, its errors are a little higher
+  than those of the DP-GP-LVM on 4 of the 5 data sets. They are 0.44 ± 0.09 for one half of the columns, and 0.30 ± 0.02
+  for the gap.
+- On the synthetic data, the error of the GP on the time is about two times that of the DP-GP-LVM. This GP can only
+  describe linear relations between the columns.
+- On the walkers, the DP-GP-LVM has a lower error than the Bayesian GP-LVM in 14 of the 15 comparisons. But it has a
+  higher log density in only 6. Its groups agree only in part with the walkers.
 - On the walkers, the models are too confident. The log density of the DP-GP-LVM is lower than that of the simple
   prediction in the three tests. With the time prior, this is also the case for almost all results of the other models.
-  Linear interpolation has the lowest error in the gaps.
-- The DP-GP-LVM also uses `refine`, so its best model has more training steps. On the data without the time prior, this
-  is not the cause of the differences. With the same number of steps in each restart (2100), the mean errors of the
-  other models changed by less than 0.011.
+  The GP on the time has the highest log density in the three tests, and the lowest error in the gaps.
+- The DP-GP-LVM also uses `refine`, so its best model has 2100 training steps, not 600. On the data without the time
+  prior, this is not the cause of the differences. A test gave 2100 steps to each restart of the Bayesian GP-LVM and of
+  MRD with the random and the true groups. Their mean errors changed by less than 0.011.
 - The objectives of the DP-GP-LVM and of the other models are not comparable
   ([numerical notes](../README.md#numerical-notes)).
+
+### Walks of different people
+
+These are the results of `experiments.hidden_groups --data people` for the seeds 0 to 7. Each data set has the walks of
+3 subjects of the CMU database, side by side. There are 12 columns of joint positions for each subject, and the order of
+the columns is random. The 8 data sets use each of the 24 subjects once. The subjects walked alone, and each sequence
+starts at a random row of a walk. Thus, the subjects are independent sources, and they are the true groups. The test
+rows come from the last 30% of each walk.
+
+The missing values and the methods are those of the previous section. The test also measures new combinations. In a new
+combination, one subject has the pose of one training row, and the other two have the pose of a different training row.
+The model must make this row from a latent point:
+
+- **Separate** (`combination_rmse`): the values of the first row in the latent dimensions of the one subject, and of the
+  second row in all others. A latent dimension belongs to the subject on whose columns it has the largest effect. The
+  error is low only if the subjects have different latent dimensions.
+- **Best point** (`best_combination_rmse`): the latent point with the smallest error, which an optimisation finds. The
+  error is low if there is a latent point from which the model can make this row.
+
+Each value is the mean ± standard error of the 8 data sets. With the time prior:
+
+| Test | Score | Bayesian GP-LVM | MRD, random groups | fi-MRD | MRD, clusters | MRD, true groups | DP-GP-LVM | GP on the time |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Groups | Adjusted Rand index | 0.00 ± 0.00 | 0.00 ± 0.01 | 0.87 ± 0.03 | 1.00 ± 0.00 | 1.00 ± 0.00 | 0.94 ± 0.03 | - |
+| New combinations, separate | Error | 0.70 ± 0.03 | 0.53 ± 0.05 | 0.15 ± 0.01 | 0.08 ± 0.01 | 0.08 ± 0.01 | 0.10 ± 0.02 | - |
+| New combinations, best point | Error | 0.27 ± 0.02 | 0.24 ± 0.02 | 0.11 ± 0.01 | 0.06 ± 0.01 | 0.05 ± 0.01 | 0.07 ± 0.02 | - |
+| Half of the columns | Error | 0.87 ± 0.08 | 0.93 ± 0.12 | 0.68 ± 0.13 | 0.64 ± 0.12 | 0.70 ± 0.15 | 0.67 ± 0.11 | 0.71 ± 0.06 |
+| Half of the columns | Log density | −8.74 ± 1.41 | −11.19 ± 1.83 | −9.48 ± 2.27 | −10.96 ± 2.21 | −15.02 ± 3.56 | −14.09 ± 2.93 | −1.09 ± 0.12 |
+| A gap in one subject | Error | 0.51 ± 0.05 | 0.50 ± 0.05 | 0.39 ± 0.05 | 0.46 ± 0.08 | 0.43 ± 0.05 | 0.44 ± 0.05 | 0.21 ± 0.02 |
+| A gap in one subject | Log density | −2.47 ± 0.26 | −2.60 ± 0.24 | −1.77 ± 0.39 | −5.76 ± 3.13 | −5.67 ± 1.84 | −3.90 ± 1.18 | 0.32 ± 0.09 |
+
+Without the time prior:
+
+| Test | Score | Bayesian GP-LVM | MRD, random groups | fi-MRD | MRD, clusters | MRD, true groups | DP-GP-LVM | GP on the time |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Groups | Adjusted Rand index | 0.00 ± 0.00 | 0.02 ± 0.01 | 0.89 ± 0.02 | 0.96 ± 0.02 | 1.00 ± 0.00 | 0.92 ± 0.04 | - |
+| New combinations, separate | Error | 0.40 ± 0.03 | 0.25 ± 0.02 | 0.12 ± 0.02 | 0.12 ± 0.03 | 0.08 ± 0.02 | 0.11 ± 0.03 | - |
+| New combinations, best point | Error | 0.27 ± 0.02 | 0.19 ± 0.02 | 0.10 ± 0.02 | 0.11 ± 0.03 | 0.08 ± 0.01 | 0.10 ± 0.02 | - |
+| Half of the columns | Error | 0.63 ± 0.06 | 0.59 ± 0.05 | 0.51 ± 0.05 | 0.55 ± 0.06 | 0.55 ± 0.06 | 0.54 ± 0.06 | 0.61 ± 0.05 |
+| Half of the columns | Log density | −1.13 ± 0.15 | −1.36 ± 0.26 | −2.40 ± 0.57 | −6.25 ± 1.25 | −8.89 ± 1.53 | −5.50 ± 0.97 | −0.82 ± 0.08 |
+
+- **Groups.** The index compares the subjects with the groups from the ARD weights of each trained model
+  ([next section](#the-groups-from-the-ard-weights)). Thus, MRD with clusters can have an index of 1, although it has 6
+  to 8 clusters as its views with the time prior. The DP-GP-LVM does not know the subjects. With the time prior, its
+  groups are exactly the three subjects on 5 of the 8 data sets. The subjects are the correct groups only because they
+  walked alone. The legs of two people who walk in step depend on each other
+  ([results](../docs/future-work.md#real-data-with-known-groups)).
+- **New combinations.** The DP-GP-LVM makes them almost as well as MRD with the true groups. The Bayesian GP-LVM has
+  only one set of ARD weights, so each of its latent dimensions has an effect on all subjects. With the time prior, its
+  error is 7.0 times that of the DP-GP-LVM, and 3.6 times at the best points.
+- **Missing values.** These results are for the time prior. With half of the columns missing, the DP-GP-LVM has a lower
+  error than the Bayesian GP-LVM on 7 of the 8 data sets. Its error is also lower than that of the GP on the time on 7
+  of the 8. The data set with the seed 7 is difficult for each model: the last part of one walk is very different from
+  the first part. In a gap of one subject, the other subjects give no information about the missing values. There, the
+  GP on the time has a lower error than each latent variable model on 7 of the 8 data sets. On the other one, the fi-MRD
+  is equally good. Linear interpolation (0.34 ± 0.02) also has a lower mean error than each latent variable model.
+- **MRD without the true groups.** The fi-MRD and MRD with clusters also do not know the subjects. Their errors of the
+  missing values are about the same as those of the DP-GP-LVM, or lower. MRD with clusters also makes the new
+  combinations equally well. The fi-MRD makes them less well with the time prior. Its separate error is higher than that
+  of the DP-GP-LVM on 7 of the 8 data sets. Without the time prior, the two are equally good. With the time prior, no
+  cluster has columns of two subjects, so the correlations show the subjects. This is not so for the synthetic data of
+  the previous section.
+- **MRD with incorrect groups.** MRD needs correct groups. In a test with the time prior, 2 of the 12 columns of each
+  subject were in the view of a different subject. The error of the separate new combinations was then 0.27 ± 0.05. In a
+  second test, the views were the parts of the body of all subjects: the legs, the arms, and the head with the neck.
+  There, the error was 0.55 ± 0.06. In the two tests, the objective was higher on each data set than with the subjects
+  as the views. The code of these tests is not in the repository.
+- **Log density.** All latent variable models are too confident. With the time prior, their log densities are below
+  those of the GP on the time on each data set. Most of them are also below −1.5, approximately the value of the simple
+  prediction. With half of the columns missing, the DP-GP-LVM seldom has a higher log density than the Bayesian GP-LVM.
+  With the time prior, this occurs on 2 of the 8 data sets, and without it on 0. One cause is that the test rows come
+  from a later part of the walks
+  ([more steps and the errors on new rows](../docs/training-methods.md#more-steps-and-the-errors-on-new-rows)).
+- **Time.** These are the mean times for one data set with the time prior, on one core. The training needed
+  approximately 7 minutes for the DP-GP-LVM and 8 minutes for the fi-MRD. Each other model needed less than 3 minutes.
+
+### The groups from the ARD weights
+
+`dimension_groups` puts observed dimensions with similar ARD weights into one group, and `Estimator.groups_` uses it.
+The other way to read the groups of a DP-GP-LVM is the most probable DP component of each observed dimension. The table
+compares the two ways with the true groups. The models are the DP-GP-LVMs of the two previous sections. The last two
+rows are from an earlier test with 16 different data sets of the same 24 subjects. Each value is the mean ± standard
+error of the adjusted Rand index. It is 1 for the true groups, and near 0 for random groups:
+
+| Data | Data sets | Most probable component | `dimension_groups` | True groups found |
+|---|---:|---:|---:|---:|
+| Synthetic | 5 | 0.81 ± 0.14 | 0.81 ± 0.14 | 3 |
+| Synthetic, time prior | 5 | 0.98 ± 0.01 | 1.00 ± 0.00 | 5 |
+| Walkers | 5 | 0.48 ± 0.06 | 0.59 ± 0.12 | 1 |
+| Walkers, time prior | 5 | 0.43 ± 0.09 | 0.63 ± 0.09 | 0 |
+| Walks of different people | 8 | 0.80 ± 0.11 | 0.92 ± 0.04 | 5 |
+| Walks of different people, time prior | 8 | 0.27 ± 0.16 | 0.94 ± 0.03 | 5 |
+| Walks of different people, earlier test | 16 | 0.74 ± 0.09 | 0.87 ± 0.07 | 10 |
+| Walks of different people, earlier test, time prior | 16 | 0.29 ± 0.11 | 0.93 ± 0.03 | 8 |
+
+- With the default `expectation="plug_in"`, a DP-GP-LVM uses the mean of the ARD weights over the DP components. With
+  the time prior, many observed dimensions have their probability on more than one component. Then dimensions with the
+  same most probable component can have different ARD weights.
+- With `expectation="mixture"`, the two ways gave almost the same index on the 16 data sets of the earlier test. The
+  most probable components had 0.80 with the time prior and 0.53 without it. `dimension_groups` had 0.84 and 0.52. With
+  the default expectation, `dimension_groups` was better: 0.93 and 0.87.
+- `dimension_groups` cannot find groups that the training did not find. On 27 other synthetic data sets with 2 to 4
+  groups, the mean index was 0.33 for the most probable components, and 0.32 for `dimension_groups`. On 10 data sets
+  with only one true group, `dimension_groups` gave one group for 9, and the most probable components for 5.
+- The limit `max_distance` has a small effect. Each value from 0.1 to 0.3 changed the mean index of each row by not more
+  than 0.05. But the fi-MRD trains separate ARD weights for each observed dimension, so the weights in one group are
+  less similar. There, a higher limit is better. On the walks of different people with the time prior, its index was
+  0.87 ± 0.03 for the limit 0.2. For 0.3, it was 0.98 ± 0.02, and the index of the DP-GP-LVM was 0.94 ± 0.03. Thus, with
+  a higher limit, the ARD weights of the fi-MRD also show the subjects.
 
 ### Two groups of synthetic data
 
@@ -119,16 +243,16 @@ These are the results of `experiments.synthetic --variant two-func --restarts 3 
 `N = 100`, `D = 30`, 1500 steps). The objective of an SVI model is the result of `evaluate()`. Compare the objectives of
 one model only ([numerical notes](../README.md#numerical-notes)).
 
-| Model | Options | Best objective | DP groups of the best restart |
+| Model | Options | Best objective | Most probable DP components of the best restart |
 |---|---|---:|---|
-| DP-GP-LVM | Collapsed | 3585.0 | One group with 29 of the 30 dimensions |
-| DP-GP-LVM | `--inference svi` | 1617.4 | One group |
+| DP-GP-LVM | Collapsed | 3585.0 | One component with 29 of the 30 dimensions |
+| DP-GP-LVM | `--inference svi` | 1617.4 | One component |
 | DP-GP-LVM | `--inference svi --kernel rational-quadratic` | 1909.9 | The two true groups |
 | DP-GP-LVM | `--inference svi --kernel matern52` | 2113.0 | The two true groups |
-| DP-GP-LVM | `--inference svi --samples 16` | 1572.6 | One group |
-| DP-GP-LVM | `--inference svi --sampling fresh` | 3631.6 | One group with 29 of the 30 dimensions |
+| DP-GP-LVM | `--inference svi --samples 16` | 1572.6 | One component |
+| DP-GP-LVM | `--inference svi --sampling fresh` | 3631.6 | One component with 29 of the 30 dimensions |
 | DP-GP-LVM | `--inference svi --sampling fresh --iterations 6000` | 3588.2 | 29 of the 30 dimensions are correct |
-| DP-GP-LVM | `--inference svi --sampling fresh --kernel matern52` | 4352.5 | One group |
+| DP-GP-LVM | `--inference svi --sampling fresh --kernel matern52` | 4352.5 | One component |
 | Bayesian GP-LVM | Collapsed | 3423.9 | - |
 | Bayesian GP-LVM | `--inference svi` | 3123.9 | - |
 | Bayesian GP-LVM | `--inference svi --sampling fresh` | 3519.5 | - |
