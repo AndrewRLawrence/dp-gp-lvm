@@ -81,10 +81,11 @@ def dimension_groups(model: Model, max_distance: float = 0.2) -> np.ndarray:
     describe the kernel, and the functions of a group can be different. For example, all observed dimensions of a
     Bayesian GP-LVM have the same ARD weights, so they are always one group.
 
-    The distance between two observed dimensions is one minus the cosine of the angle between their ARD weights. Thus,
-    only the relative size of the weights is important. The function starts with one group for each observed dimension.
-    Each step joins the two groups with the smallest mean distance between their members (average linkage). It stops if
-    this distance is more than ``max_distance``.
+    The distance between two observed dimensions is one minus the cosine of the angle between the square roots of their
+    ARD weights. For an RBF kernel, the square root of an ARD weight is the inverse of a length scale. Only the relative
+    size of the weights is important. The function starts with one group for each observed dimension. Each step joins
+    the two groups with the smallest mean distance between their members (average linkage). It stops if this distance is
+    more than ``max_distance``.
 
     For a DP-GP-LVM, these groups can be different from the DP components with the highest probability. The function
     uses the mean of the ARD weights over the DP components, weighted by their probabilities. Thus, observed dimensions
@@ -92,10 +93,12 @@ def dimension_groups(model: Model, max_distance: float = 0.2) -> np.ndarray:
     components can have the same weights.
 
     The function can join two groups that share a latent dimension but also have latent dimensions of their own. With
-    the default limit, this occurs if the shared weight is two times the other weights or more. Then a lower
-    ``max_distance`` separates the groups. The function does not use the signal variance, so a small weight with a
+    the default limit, this occurs if the shared weight is more than four times the sum of the other weights of each
+    group. The factor is lower if a group also has a small weight for the own latent dimension of the other group: about
+    three if this weight is 1% of the weight of its own latent dimension, and about two if it is 5%. Then a lower
+    ``max_distance`` can separate the groups. The function does not use the signal variance, so a small weight with a
     linear effect does not separate groups (see :func:`used_latent_dims`). With a combination of kernels or with a mean
-    function, the groups also depend on the scale of the observed dimensions.
+    function, the groups can also depend on the scale of the observed dimensions.
 
     Parameters
     ----------
@@ -114,18 +117,18 @@ def dimension_groups(model: Model, max_distance: float = 0.2) -> np.ndarray:
     if not 0.0 < max_distance < 1.0:
         msg = f"The maximum distance must be more than zero and less than one. The value is {max_distance}."
         raise ValueError(msg)
-    return _clusters(as_numpy(model._dimension_weights()), max_distance)
+    weights = as_numpy(model._dimension_weights())
+    return _clusters(np.sqrt(weights / weights.sum(axis=1, keepdims=True)), max_distance)
 
 
 def _clusters(rows: np.ndarray, max_distance: float) -> np.ndarray:
-    """Return the cluster ``(D,)`` of each row of ``rows`` ``(D, Q)`` with positive values.
+    """Return the cluster ``(D,)`` of each row of ``rows`` ``(D, Q)``. Each row has the length 1.
 
-    The mean distance between two clusters is one minus the product of the means of their unit rows. A chain goes from
+    The mean distance between two clusters is one minus the product of the means of their rows. A chain goes from
     each cluster to its nearest neighbour. If two clusters are the nearest neighbours of each other, they join. This
     gives the same clusters as a search for the smallest distance in each step, but it needs less time.
     """
-    means = rows / rows.max(axis=1, keepdims=True)  # Without this, the squares of very small weights are zero.
-    means /= np.linalg.norm(means, axis=1, keepdims=True)
+    means = rows.copy()
     sizes = np.ones(len(rows))
     labels = np.arange(len(rows))
     unfinished = np.ones(len(rows), dtype=bool)

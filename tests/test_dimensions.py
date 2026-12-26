@@ -139,16 +139,17 @@ def groups_of(weights: np.ndarray, **options: float) -> np.ndarray:
 def test_groups_have_similar_directions_of_the_ard_weights() -> None:
     weights = np.array([[1.0, 0.1, 0.1], [0.1, 1.0, 2.0], [3e-200, 0.0, 0.0], [0.0, 5.0, 8.0], [1.0, 1.0, 0.0]])
     np.testing.assert_array_equal(groups_of(weights), [0, 1, 0, 1, 2])
-    # The mean of the distances from the last row to the two rows with a large first weight is 0.261.
-    np.testing.assert_array_equal(groups_of(weights, max_distance=0.25), [0, 1, 0, 1, 2])
-    np.testing.assert_array_equal(groups_of(weights, max_distance=0.27), [0, 1, 0, 1, 0])
+    # The mean of the distances from the last row to the two rows with a large first weight is 0.222.
+    np.testing.assert_array_equal(groups_of(weights, max_distance=0.21), [0, 1, 0, 1, 2])
+    np.testing.assert_array_equal(groups_of(weights, max_distance=0.23), [0, 1, 0, 1, 0])
     np.testing.assert_array_equal(groups_of(weights[:1]), [0])
 
 
 def test_a_large_shared_weight_joins_groups() -> None:
-    """The distance is ``a² / (a² + s²)`` for the shared weight ``s`` and the own weight ``a``: 0.217 and 0.185."""
-    np.testing.assert_array_equal(groups_of(np.array([[1.9, 1.0, 0.0], [1.9, 0.0, 1.0]])), [0, 1])
-    np.testing.assert_array_equal(groups_of(np.array([[2.1, 1.0, 0.0], [2.1, 0.0, 1.0]])), [0, 0])
+    """The distance is ``a / (a + s)`` for the shared weight ``s`` and the sum ``a = 2`` of the weights of one group."""
+    own = np.array([[1.5, 0.5, 0.0, 0.0], [0.0, 0.0, 1.0, 1.0]])
+    for shared, expected in ((7.9, [0, 1]), (8.1, [0, 0])):  # The distances are 0.202 and 0.198.
+        np.testing.assert_array_equal(groups_of(np.column_stack([[shared, shared], own])), expected)
 
 
 @pytest.mark.parametrize("seed", range(20))
@@ -161,7 +162,7 @@ def test_groups_are_the_clusters_of_scipy(seed: int) -> None:
     rounded = equal * (1.0 + 1e-14 * rng.standard_normal(equal.shape))
     mixed = rng.dirichlet(np.full(num_rows, 0.2), num_dims) @ rows
     for weights in (rng.lognormal(-1.0, 1.5, (num_dims, 4)), equal, rounded, mixed):
-        unit = weights / np.linalg.norm(weights, axis=1, keepdims=True)
+        unit = np.sqrt(weights / weights.sum(axis=1, keepdims=True))
         distances = np.maximum(1.0 - (unit @ unit.T).round(12), 0.0)[np.triu_indices(num_dims, 1)]
         for limit in (0.05, 0.2, 0.5):
             groups = groups_of(weights, max_distance=limit)
@@ -173,8 +174,8 @@ def test_groups_are_the_clusters_of_scipy(seed: int) -> None:
 def test_groups_can_be_different_from_the_most_probable_components(name: str, rng: np.random.Generator) -> None:
     """The first two DP components have the same ARD weights. The last five observed dimensions also have the third."""
     model: Any = MODELS[name](plane(rng))
-    weights = np.array([[0.1, 0.1, 0.01, 0.01], [0.1, 0.1, 0.01, 0.01], [0.01, 0.01, 1.0, 1.0]])
-    probabilities = np.array([[0.9, 0.1, 0.0]] * 3 + [[0.1, 0.9, 0.0]] * 2 + [[0.6, 0.0, 0.4]] * 5)
+    weights = np.array([[0.1, 0.1, 0.01, 0.01], [0.1, 0.1, 0.01, 0.01], [0.01, 0.01, 4.0, 4.0]])
+    probabilities = np.array([[0.9, 0.1, 0.0]] * 3 + [[0.1, 0.9, 0.0]] * 2 + [[0.9, 0.0, 0.1]] * 5)
     copy_(_ard_atoms(model)[0], torch.as_tensor(inverse_softplus(weights)))
     copy_(model.dp.phi_logits, torch.as_tensor(np.log(probabilities + 1e-9)))
     assert model.assignments.argmax(dim=-1).tolist() == [0, 0, 0, 1, 1, 0, 0, 0, 0, 0]

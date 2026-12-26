@@ -76,7 +76,7 @@ MIN_POSITION_STD = 0.015
 NUM_COMBINATIONS = 200
 
 #: The version of the scores. Increase it if a score changes. The experiment does not use the saved lines of others.
-VERSION = 4
+VERSION = 5
 
 
 def rbf(x: np.ndarray, weights: np.ndarray) -> np.ndarray:
