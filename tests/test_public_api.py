@@ -11,7 +11,7 @@ from dp_gp_lvm import kernels, latent_priors, likelihoods, means, svi
 TOP_LEVEL = {
     "models": ["BayesianGPLVM", "MRD", "DPGPLVM", "SVIBayesianGPLVM", "SVIMRD", "SVIDPGPLVM"],
     "training": ["fit", "fit_restarts", "Restarts", "refine", "Refinement", "Move", "cluster_start"],
-    "analysis": ["used_latent_dims"],
+    "analysis": ["used_latent_dims", "dimension_groups"],
     "kernels": [
         "ARDRBFKernel",
         "ARDMatern12Kernel",

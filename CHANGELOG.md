@@ -30,12 +30,15 @@ This file records the notable changes of each version. The format follows
   (`mean_function`). The default is a zero mean. [docs/mean-functions.md](docs/mean-functions.md) gives the cases in
   which a mean function helps.
 - `refine`: large changes of a trained `DPGPLVM` or `SVIDPGPLVM` that the optimiser cannot make, for example to join or
-  to divide groups. The function keeps a change only if the objective is lower. `cluster_start` gives a new `DPGPLVM`
-  first groups from clusters of the observed dimensions.
+  to divide DP components. The function keeps a change only if the objective is lower. `cluster_start` gives a new
+  `DPGPLVM` its first DP components from clusters of the observed dimensions.
 - The argument `inducing` of `fit` and `fit_restarts`: how the training of an SVI model changes q(U). The default for
   fixed samples, `"after-adam"`, uses the optimum of q(U) for each evaluation in the L-BFGS steps.
-- The argument `warm_up` of `fit` and `fit_restarts`: the number of steps at the start that do not change the groups.
+- The argument `warm_up` of `fit` and `fit_restarts`: the number of steps at the start that do not change the DP
+  components of the observed dimensions.
 - `used_latent_dims`: the latent dimensions that a trained model uses, the most relevant first.
+- `dimension_groups`: the groups of observed dimensions with similar ARD weights in a trained model. `Estimator.groups_`
+  uses it for each model without `view_sizes`.
 - Missing values (`NaN`) in the test data of the models with the collapsed bound. `predict_missing_data` takes each
   pattern of missing values, not only the first columns. Missing values at random need more time than missing columns.
 - `DPGPLVM` with `expectation="mixture"` also makes predictions.
@@ -51,6 +54,11 @@ This file records the notable changes of each version. The format follows
 - `experiments.hidden_groups`: the DP-GP-LVM against the Bayesian GP-LVM and MRD, on data with hidden groups of observed
   dimensions. `experiments.cmu_dynamics`: interpolation and forecast of a walk with the time prior. The other
   experiments have new options for the extensions ([experiments/README.md](experiments/README.md)).
+- `experiments.hidden_groups --data people`: walks of 24 different subjects, three side by side. `scripts/cmu_walks.py`
+  makes this data from the CMU database.
+- Two new models in `experiments.hidden_groups`: MRD with one view for each observed dimension, and MRD with views from
+  clusters of the observed dimensions. A new test makes new combinations of the groups from the latent space. A new
+  reference, `gaussian`, has no latent space.
 - [docs/training-methods.md](docs/training-methods.md): the training methods, the tests that compare them, and their
   results. [docs/future-work.md](docs/future-work.md) gives the ideas that stay open.
 - [The errata](docs/errata/dp-gp-lvm-errata.pdf) of the paper and of its supplemental material, with the LaTeX source.

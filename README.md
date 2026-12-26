@@ -107,14 +107,14 @@ Select the sizes as follows:
 - `num_latent_dims` (Q) is a maximum. Training removes the latent dimensions that the model does not need. Q must be
   less than N and less than D.
 - `num_inducing_points` (M) must not be more than N. More points are more accurate and need more time and memory.
-- `truncation_level` (T) is the maximum number of groups. It must not be more than N or D.
+- `truncation_level` (T) is the maximum number of DP components. It must not be more than N or D.
 
 ### The same steps with the models and the functions
 
 The estimator only calls the models and the functions of the package. Use them directly to control each step:
 
 ```python
-from dp_gp_lvm import DPGPLVM, fit_restarts, refine, used_latent_dims
+from dp_gp_lvm import DPGPLVM, dimension_groups, fit_restarts, refine, used_latent_dims
 
 y_mean, y_std = y_train.mean(axis=0), y_train.std(axis=0)
 data = (y_train - y_mean) / y_std  # Standardise each column.
@@ -128,7 +128,7 @@ model = restarts.model  # The model with the lowest final objective.
 result = refine(model, iterations=1500, seed=0)  # Changes the model.
 print(restarts.objectives, result.objective)
 
-groups = model.assignments.argmax(dim=-1)  # The most probable group of each observed dimension.
+groups = dimension_groups(model)  # The group of each observed dimension, from its ARD weights.
 used = used_latent_dims(model)  # The latent dimensions that the model uses, the most relevant first.
 latent = model.latent_mean[:, used]  # Shape (N, len(used)).
 
@@ -141,18 +141,17 @@ uses the training method that we recommend:
 
 1. `fit_restarts` trains one model for each seed and keeps the model with the lowest final objective.
 2. `refine` tries large changes that the optimiser cannot make in small steps. For example, it moves observed
-   dimensions to a different group, joins two groups, or divides a group. It keeps a change only if the objective is
-   lower.
+   dimensions to a different DP component, joins two components, or divides a component. It keeps a change only if the
+   objective is lower.
 
 At equal CPU time, this method reached a lower objective than restarts alone on 12 of 14 data sets, and it found better
 groups. [docs/training-methods.md][training-methods] gives the tests, the causes of the local optima, and the other
 methods, for example `cluster_start`.
 
-Observed dimensions with the same most probable group can have different kernels, most frequently with a GP prior on the
-latent space ([results][group-results]). Thus, also compare the rows of `model.ard_weights`: observed dimensions with
-similar rows are one group. If all rows are almost the same, the model has only one group, which is frequently a local
-optimum. Then use more seeds, for example `Estimator(restarts=10)`. If the result stays the same, the data possibly have
-only one group.
+`dimension_groups` puts observed dimensions with similar ARD weights into one group. The most probable DP component of
+each observed dimension, `model.assignments.argmax(dim=-1)`, can give different groups, most frequently with a GP prior
+on the latent space ([results][group-results]). A result with only one group is frequently a local optimum. Then use
+more seeds, for example `Estimator(restarts=10)`. If the result stays the same, the data possibly have only one group.
 
 The attribute `model_` of an estimator is its trained model. To save a complete estimator, use `pickle`. Plot, save, and
 load a model as follows:
@@ -162,7 +161,7 @@ import torch
 from dp_gp_lvm.plotting import plot_ard_weights, plot_assignments, plot_latent_space
 
 plot_ard_weights(model.ard_weights)  # Shape (D, Q). With a small weight, the effect is linear, or there is no effect.
-plot_assignments(model.assignments)  # Shape (D, T). The probability of each group.
+plot_assignments(model.assignments)  # Shape (D, T). The probability of each DP component.
 plot_latent_space(latent)  # The two most relevant latent dimensions.
 
 torch.save(model.state_dict(), "model.pt")
@@ -260,7 +259,7 @@ variables.
 | Name | Description | Reference |
 |---|---|---|
 | `DPGPLVM` | The DP-GP-LVM. It learns the groups of the observed dimensions. | Lawrence et al. (2019) |
-| `BayesianGPLVM` | All observed dimensions share one kernel. DP-GP-LVM with one group gives this model. | Damianou et al. (2016) |
+| `BayesianGPLVM` | All observed dimensions share one kernel. A DP-GP-LVM with one DP component gives this model. | Damianou et al. (2016) |
 | `MRD` | Manifold Relevance Determination. Each known view has its own kernel. | Damianou et al. (2012) |
 | `SVIDPGPLVM`, `SVIBayesianGPLVM`, `SVIMRD` | The three models with SVI. They take each kernel and each likelihood. | Lalchand et al. (2022) |
 | `GPPrior` | A GP prior on the latent space for sequence data. | Damianou et al. (2016), section 3.3.2 |
@@ -288,8 +287,10 @@ Each model has these methods:
 The `experiments` directory contains the experiments of the paper and of the thesis, with the legacy hyperparameters as
 defaults. It also has two new experiments that show the benefit of the groups, `hidden_groups` and `cmu_dynamics`. On
 synthetic data with hidden groups of observed dimensions, the DP-GP-LVM predicts missing values with about one half of
-the error of the Bayesian GP-LVM. Its error is near to that of MRD with the true groups. With the time prior, the
-DP-GP-LVM also fills a gap in a walk better than the Bayesian GP-LVM on almost all of 12 walks.
+the error of the Bayesian GP-LVM. Its error is near to that of MRD with the true groups. On walks of different people
+side by side, the DP-GP-LVM makes new combinations of their poses with a much lower error than the Bayesian GP-LVM. MRD
+with views from the correlations of the observed dimensions is equally good there. With the time prior, the DP-GP-LVM
+also fills a gap in a walk better than the Bayesian GP-LVM on almost all of 12 walks.
 [experiments/README.md][experiments] gives these results and their limits, the options, and the result files.
 
 | Command | Result | Data |
@@ -306,6 +307,7 @@ DP-GP-LVM also fills a gap in a walk better than the Bayesian GP-LVM on almost a
 | `uv run python -m experiments.skin_cancer --labels 0 1` | Multi-view skin cancer images | `data/skin_cancer_mnist` |
 | `uv run python -m experiments.hidden_groups` | The three models on data with hidden groups of observed dimensions | Generated |
 | `uv run python -m experiments.hidden_groups --data walkers --dynamic` | The same with three walkers side by side and the time prior | `data/cmu_mocap` |
+| `uv run python -m experiments.hidden_groups --data people --dynamic` | The same with walks of three different people | `data/cmu_mocap` |
 | `uv run python -m experiments.cmu_dynamics` | Interpolation and forecast of a walk with the time prior | `data/cmu_mocap` |
 
 The PoseTrack (paper Fig. 4 and Table 1) and horse (paper Fig. 5) experiments are not available. Their data is not
@@ -393,7 +395,7 @@ The code has the [MIT license][license]. The data sets have their own licences. 
 [expected-bound]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/legacy-quirks.md#the-expected-gp-bound
 [experiments]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/experiments/README.md
 [future-work]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/future-work.md
-[group-results]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/future-work.md#ideas-that-stay-open
+[group-results]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/experiments/README.md#the-groups-from-the-ard-weights
 [legacy-quirks]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/legacy-quirks.md
 [mean-functions]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/docs/mean-functions.md
 [license]: https://github.com/AndrewRLawrence/dp-gp-lvm/blob/main/LICENSE

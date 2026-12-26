@@ -352,12 +352,12 @@ erratum about a formula that the experiments of [P] used. The next section descr
 ### The expected GP bound
 
 Eq. (17) gives the expected value of the GP bound over `q(Z)`. It uses the free energy at the expected hyperparameters
-of eqs. (22) and (23). This is exact if each observed dimension has all its probability in one group. In other cases, it
-is an approximation, and the complete bound (14) can be above `log p(Y, Θ, β)`. The experiments of the legacy code and
-`DPGPLVM` with `expectation="plug_in"` compute eq. (17). With `expectation="mixture"`, `DPGPLVM` computes the correct
-expected value, which is always a lower bound. It needs one distribution `q(u_d | z_d)` for each component. Supplemental
-eqs. (7), (8), and (12) have one `q(u_d)` for all components. The bound of that distribution is a third formula, and it
-is never higher than the mixture bound.
+of eqs. (22) and (23). This is exact if each observed dimension has all its probability on one component. In other
+cases, it is an approximation, and the complete bound (14) can be above `log p(Y, Θ, β)`. The experiments of the legacy
+code and `DPGPLVM` with `expectation="plug_in"` compute eq. (17). With `expectation="mixture"`, `DPGPLVM` computes the
+correct expected value, which is always a lower bound. It needs one distribution `q(u_d | z_d)` for each component.
+Supplemental eqs. (7), (8), and (12) have one `q(u_d)` for all components. The bound of that distribution is a third
+formula, and it is never higher than the mixture bound.
 
 The difference is not small after usual training, and it grows with the number of observed dimensions:
 
@@ -366,13 +366,14 @@ The difference is not small after usual training, and it grows with the number o
   was always below it.
 - On eight synthetic data sets (N = 60, D = 12, T = 5), eq. (17) was 33 to 902 nats above the correct value.
 - Supplemental Fig. 6(b) shows 56 different columns of ARD weights for the 60 observed dimensions. The script of the
-  legacy code uses `T = 20`. Thus, the published result also has observed dimensions with more than one group. The
+  legacy code uses `T = 20`. Thus, the published result also has observed dimensions with more than one component. The
   figures for the PoseTrack, horse, and CMU data show the same.
 
-`plug_in` is the default because it is the method of [P]. On the same eight data sets, it also found the groups better:
-the mean adjusted Rand index was 0.30, against 0.08 with `mixture`. With a GP prior on the latent space, the most
-probable groups can be better with `mixture`. But the best groups were the clusters of the ARD weights with `plug_in`
-([results](future-work.md#ideas-that-stay-open)). Use `elbo()` as a bound only with `expectation="mixture"`.
+`plug_in` is the default because it is the method of [P]. On the same eight data sets, its most probable components were
+also nearer to the true groups. The mean adjusted Rand index was 0.30, against 0.08 with `mixture`. With a GP prior on
+the latent space, the most probable components can be better with `mixture`. But the best groups were those of
+`dimension_groups` with `plug_in` ([results](../experiments/README.md#the-groups-from-the-ard-weights)). Use `elbo()` as
+a bound only with `expectation="mixture"`.
 
 ### Errata of [J]
 

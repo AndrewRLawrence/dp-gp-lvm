@@ -51,7 +51,7 @@ class DPGPLVM(SingleViewModel):
 
         - ``"plug_in"`` uses the expected hyperparameters of each dimension (paper eqs. 22 and 23).
           The paper experiments use this option. The value of :meth:`elbo` is always a lower bound only if each
-          dimension has all its probability in one group.
+          dimension has all its probability on one component.
         - ``"mixture"`` uses the expected bound ``Σ_t φ_dt F_d(θ_t)``. It is always a lower bound. It is faster when
           ``T < D``.
     latent_prior : LatentPrior, optional
@@ -195,8 +195,8 @@ class DPGPLVM(SingleViewModel):
         -----
         The variational bound contains the expected bound ``Σ_t φ_dt F_d(θ_t)`` of each observed dimension. The option
         ``"plug_in"`` replaces it with ``F_d(Σ_t φ_dt θ_t)``, as paper eq. 17 does. The two values are equal if each
-        dimension has all its probability in one group. In other cases, either value can be larger, because ``F_d`` is
-        not a convex or a concave function of the hyperparameters. Thus, do not compare the ``"plug_in"`` value with
+        dimension has all its probability on one component. In other cases, either value can be larger, because ``F_d``
+        is not a convex or a concave function of the hyperparameters. Thus, do not compare the ``"plug_in"`` value with
         the lower bound of a different model. To get a lower bound for a trained model, load its ``state_dict`` into a
         model with ``expectation="mixture"``.
         """

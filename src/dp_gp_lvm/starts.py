@@ -3,7 +3,7 @@ r"""First values of a DP-GP-LVM that come from the data.
 A new model has random group assignments, and all DP components have the same hyperparameters. The optimiser then
 finds the latent space and the groups together. :func:`cluster_start` finds the first groups in a different way. It
 first trains the latent space with separate hyperparameters for each observed dimension, so no group has an effect on
-the latent space. It then puts the observed dimensions with similar ARD weights into one group.
+the latent space. It then puts the observed dimensions with similar ARD weights on one DP component.
 """
 
 from __future__ import annotations
@@ -50,9 +50,9 @@ def cluster_start(
        observed dimension is a group. The steps change q(X), the inducing inputs, and the :math:`\theta_d`. They do not
        change the Dirichlet process or the DP atoms.
     2. It divides the observed dimensions into clusters by the logarithm of their ARD weights (Ward's method). Each
-       cluster becomes one group: its DP atom gets the mean of the hyperparameters of the cluster, and the assignment
-       probabilities of its observed dimensions get most of their mass there. The largest cluster is the first DP
-       component, as the stick-breaking prior expects.
+       cluster gets one DP component: its DP atom gets the mean of the hyperparameters of the cluster, and the
+       assignment probabilities of its observed dimensions get most of their mass there. The largest cluster is the
+       first DP component, as the stick-breaking prior expects.
 
     Train the model after this function, for example with :func:`~dp_gp_lvm.fit`. The training can join groups, so
     ``max_groups`` can be more than the number of groups in the data.

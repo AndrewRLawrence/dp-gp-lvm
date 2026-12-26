@@ -1,17 +1,17 @@
 r"""Moves that change a trained DP-GP-LVM, kept only if the objective becomes lower.
 
 The optimiser changes the model in small steps. From a local optimum, it cannot move one observed dimension to a
-different group, join two groups, or turn the latent space, because the objective becomes worse on the way.
+different DP component, join two components, or turn the latent space, because the objective becomes worse on the way.
 :func:`refine` makes such changes in one step. After each change, it trains the model for some steps. If the objective
 is then lower than before the change, the function keeps the new model. If not, it restores all parameters.
 Thus, the objective after :func:`refine` is never higher than before.
 
 The moves are:
 
-- ``"reassign"``: move each observed dimension to the group whose hyperparameters give it the best lower bound.
-- ``"merge"``: join two groups.
-- ``"split"``: divide one group into two groups. The move fits separate hyperparameters to each observed dimension of
-  the group and puts the dimensions with similar ARD weights together.
+- ``"reassign"``: move each observed dimension to the component whose hyperparameters give it the best lower bound.
+- ``"merge"``: join two components.
+- ``"split"``: divide one component into two components. The move fits separate hyperparameters to each observed
+  dimension of the component and puts the dimensions with similar ARD weights together.
 - ``"rotate"``: turn two latent dimensions by a random angle.
 - ``"reset"``: replace the latent dimension with the least relevance by a principal component of the residuals.
 - ``"train"``: no change. The trial only trains the model for more steps. It is possible only if the function kept
@@ -25,13 +25,13 @@ its optimum and with the fixed samples of the model
 (:func:`~dp_gp_lvm.svi._inducing.gaussian_optimum_bound`).
 
 After training, an :class:`~dp_gp_lvm.SVIDPGPLVM` can have mixed assignments: an observed dimension then has its
-probability on two DP components, and its hyperparameters are a mix of the two. To put all assignments on one group
+probability on two DP components, and its hyperparameters are a mix of the two. To put all assignments on one component
 each makes the objective of such a model much higher. Thus, a move on an :class:`~dp_gp_lvm.SVIDPGPLVM` changes only
-the assignments that it moves, and ``"reassign"`` moves an assignment only if one group is better than its mix.
+the assignments that it moves, and ``"reassign"`` moves an assignment only if one component is better than its mix.
 
 A :class:`~dp_gp_lvm.DPGPLVM` can also have mixed assignments, most frequently with a GP prior on the latent space. But
-there, ``"reassign"``, ``"merge"``, and ``"split"`` put all assignments on one group each. Thus, the function frequently
-keeps no move for such a model.
+there, ``"reassign"``, ``"merge"``, and ``"split"`` put all assignments on one component each. Thus, the function
+frequently keeps no move for such a model.
 """
 
 from __future__ import annotations
@@ -92,10 +92,10 @@ MIN_IMPROVEMENT = 1e-3
 #: :func:`refine` stops when this number of consecutive rounds of all moves had no possible move.
 IDLE_ROUNDS = 3
 
-#: The logit of the group of an observed dimension after a move. All other logits are zero.
+#: The logit of the component of an observed dimension after a move. All other logits are zero.
 GROUP_LOGIT = 6.0
 
-#: The number of Adam steps that fit separate hyperparameters to the observed dimensions of a group for a split.
+#: The number of Adam steps that fit separate hyperparameters to the observed dimensions of a component for a split.
 SPLIT_FIT_STEPS = 20
 
 #: The Adam learning rate of the fit for a split.
@@ -104,7 +104,7 @@ SPLIT_FIT_LEARNING_RATE = 0.15
 #: The value that the split adds to the ARD weights before the logarithm. It keeps the weights near zero together.
 SPLIT_ARD_OFFSET = 0.02
 
-#: The scale of the choice of two groups to merge. The probability of a pair is proportional to
+#: The scale of the choice of two components to merge. The probability of a pair is proportional to
 #: ``exp(-loss / MERGE_SCALE)``, where ``loss`` is the decrease of the lower bound from the merge, before training.
 MERGE_SCALE = 50.0
 
@@ -386,12 +386,12 @@ def _bounds(model: RefinableModel) -> _Bounds:
 
 
 def _groups(model: RefinableModel) -> np.ndarray:
-    """Return the most probable group of each assignment, with the shape ``(B,)``."""
+    """Return the most probable component of each assignment, with the shape ``(B,)``."""
     return model.dp.phi_logits.detach().argmax(dim=-1).cpu().numpy()
 
 
 def _set_groups(model: RefinableModel, groups: np.ndarray, changed: np.ndarray | None = None) -> None:
-    """Give nearly all probability of each assignment to one group.
+    """Give nearly all probability of each assignment to one component.
 
     With ``changed``, a boolean array ``(B,)``, only these assignments of an SVI model change. After training, an SVI
     model can have mixed assignments: an observed dimension then uses a mix of the hyperparameters of two DP atoms. A
@@ -453,7 +453,7 @@ def _reassign(model: RefinableModel, groups: np.ndarray) -> bool:
     new = terms.argmax(dim=0).cpu().numpy()
     changed = new != groups
     if isinstance(model, SVIDPGPLVM):
-        # A mixed assignment moves only if one group is better than the mix.
+        # A mixed assignment moves only if one component is better than the mix.
         changed &= (terms.max(dim=0).values > _present_terms(model, bounds)).cpu().numpy()
     if not changed.any():
         return False

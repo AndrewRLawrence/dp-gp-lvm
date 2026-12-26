@@ -77,7 +77,7 @@ def fit(
     objective. Thus, the default optimiser for a stochastic model is ``"adam"``.
 
     The warm-up is for the models with a Dirichlet process. In the warm-up, Adam steps change all parameters but not
-    the parameters of the DP. Use it if many seeds put all observed dimensions in one group early in the training. A
+    the parameters of the DP. Use it if many seeds put all observed dimensions on one component early in the training. A
     warm-up of approximately one quarter of the iterations prevented this in the tests of the package, and a short
     warm-up made it more frequent. The warm-up does not replace restarts (:func:`~dp_gp_lvm.fit_restarts`), because
     the groups continue to depend on the seed.

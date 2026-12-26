@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pytest
 import torch
-from sklearn.metrics import adjusted_rand_score
+from scipy.stats import multivariate_normal
+from sklearn.cluster import AgglomerativeClustering
+from sklearn.covariance import ledoit_wolf
+from sklearn.metrics import adjusted_rand_score, silhouette_score
 
 from dp_gp_lvm import (
     DPGPLVM,
@@ -22,6 +26,7 @@ from dp_gp_lvm import (
     ARDRBFKernel,
     BayesianGPLVM,
     ConstantMean,
+    Estimator,
     GPPrior,
     LinearMean,
     SVIBayesianGPLVM,
@@ -49,7 +54,7 @@ from experiments._common import (
     standardise,
     summarise,
 )
-from experiments._data import skin_cancer_conditions
+from experiments._data import cmu_walks, skin_cancer_conditions
 
 pytestmark = pytest.mark.experiments
 
@@ -481,24 +486,201 @@ def test_a_saved_result_with_other_options_stops_the_run(tmp_path: Path, capsys:
     assert "Skip" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("options", [["--data", "synthetic"], ["--data", "walkers", "--dynamic"]])
-def test_hidden_groups(options: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("data", "dynamic", "models"),
+    [
+        ("synthetic", False, hidden_groups.MODELS),
+        ("walkers", True, ("mrd_true", "dp_gp_lvm")),
+        ("people", True, hidden_groups.MODELS),
+    ],
+)
+def test_hidden_groups(
+    data: str,
+    dynamic: bool,
+    models: tuple[str, ...],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     path = tmp_path / "results.jsonl"
     steps = ["--iterations", "2", "--refine-iterations", "2", "--predict-iterations", "2", "--restarts", "1"]
-    command = [*options, *steps, "--seeds", "0", "--output", str(path)]
+    command = ["--data", data, *["--dynamic"] * dynamic, *steps, "--seeds", "0", "--output", str(path)]
+    command += ["--models", *models]
     assert hidden_groups.main(command) == 0
     rows = [json.loads(line) for line in path.read_text().splitlines()]
-    assert [row["model"] for row in rows] == list(hidden_groups.MODELS)
+    assert [row["model"] for row in rows] == list(models)
     scores = np.array([[value for value in row.values() if isinstance(value, float)] for row in rows])
-    assert scores.shape == (4, 6 if "--dynamic" in options else 4)
+    assert scores.shape == (len(models), 8 if dynamic else 4)
     assert np.isfinite(scores).all()
-    assert rows[hidden_groups.MODELS.index("mrd_true")]["rand_index"] == 1.0
-    # A second run uses the saved results. With other options, it does not.
+    if data != "synthetic":
+        assert all(row["best_combination_rmse"] < row["combination_rmse"] for row in rows)
+    output = capsys.readouterr().out
+    assert output.count("  gaussian ") == (4 if dynamic else 2)
+    assert output.count("  interpolation ") == dynamic
+    # A second run uses the saved results. With other options, or after a change of the scores, it does not.
     monkeypatch.setattr(hidden_groups, "evaluate", lambda *_: rows[0])
     assert hidden_groups.main(command) == 0
-    assert len(path.read_text().splitlines()) == 4
+    assert len(path.read_text().splitlines()) == len(models)
     assert hidden_groups.main([*command, "--restarts", "2"]) == 0
-    assert len(path.read_text().splitlines()) == 8
+    assert len(path.read_text().splitlines()) == 2 * len(models)
+    monkeypatch.setattr(hidden_groups, "VERSION", hidden_groups.VERSION + 1)
+    assert hidden_groups.main(command) == 0
+    assert len(path.read_text().splitlines()) == 3 * len(models)
+
+
+def test_walks_of_different_people(monkeypatch: pytest.MonkeyPatch) -> None:
+    walks = cmu_walks()
+    assert len(walks) == 24
+    assert {walk.shape[1] for own in walks.values() for walk in own} == {36}
+    assert all(50 < len(walk) <= 100 and np.abs(walk).max() < 1.0 for own in walks.values() for walk in own)
+
+    # In these walks, each value gives the person, the column, and the row.
+    code = 100.0 * np.arange(36) + np.arange(60.0)[:, None]
+    code[:42, 30:] = code[0, 30:]  # The last six columns move only in the part for the test rows.
+    monkeypatch.setattr(hidden_groups, "cmu_walks", lambda: {str(k): [1e4 * k + code] * 2 for k in range(24)})
+    people = []
+    for seed in range(8):
+        problem = hidden_groups.make_problem("people", True, seed)
+        person, column, row = problem.y // 1e4, problem.y // 100 % 100, problem.y % 100
+        for group in range(3):
+            assert len(np.unique(person[:, problem.truth == group])) == 1
+            assert len(np.unique(column[:, problem.truth == group])) == 12
+            people.append(person[0, problem.truth == group][0])
+        assert (column == column[0]).all()
+        assert column.max() < 30
+        assert (np.diff(row, axis=0)[problem.times[1:] > 0] == 1).all()  # Each sequence has consecutive rows.
+        assert row[: hidden_groups.NUM_TRAIN].max() < 42 <= row[hidden_groups.NUM_TRAIN :].min()
+    assert sorted(people) == list(range(24))
+
+
+def test_the_scores_use_the_columns_in_the_order_of_the_views(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The clusters come from the training rows only. In these data, the mean of a column gives its true group."""
+    problem = hidden_groups.make_problem("people", False, 0)
+    problem = replace(problem, y=problem.y - problem.y.mean(axis=0) + problem.truth)
+
+    def column_clusters(y: np.ndarray) -> np.ndarray:
+        np.testing.assert_array_equal(y, problem.y[: hidden_groups.NUM_TRAIN])
+        return problem.random
+
+    def combination_scores(estimator: Estimator, y: np.ndarray, truth: np.ndarray) -> dict[str, float]:
+        np.testing.assert_array_equal(estimator.mean_.round(), truth)
+        np.testing.assert_array_equal(y.mean(axis=0).round(), truth)
+        return {"combination_rmse": 0.5}
+
+    monkeypatch.setattr(hidden_groups, "column_clusters", column_clusters)
+    monkeypatch.setattr(hidden_groups, "combination_scores", combination_scores)
+    monkeypatch.setattr(hidden_groups, "dimension_groups", lambda _: problem.truth[np.argsort(problem.random)])
+    options = {"iterations": 1, "restarts": 1, "refine_iterations": 1, "predict_iterations": 1}
+    args = argparse.Namespace(data="people", dynamic=False, **options)
+    scores = hidden_groups.evaluate("mrd_clusters", problem, args)
+    assert scores["rand_index"] == 1.0
+    assert scores["combination_rmse"] == 0.5
+
+
+def test_column_clusters_have_the_best_silhouette(rng: np.random.Generator) -> None:
+    sources = rng.standard_normal((50, 3))
+    truth = rng.permutation(np.repeat(np.arange(3), [2, 4, 6]))
+    y = sources[:, truth] * rng.choice([-1.0, 1.0], 12) + 0.5 * rng.standard_normal((50, 12))
+    groups = hidden_groups.column_clusters(y)
+    assert adjusted_rand_score(truth, groups) == 1.0
+    distances = 1.0 - np.abs(np.corrcoef(y.T))
+    trees = [AgglomerativeClustering(k, metric="precomputed", linkage="average") for k in range(2, 9)]
+    scores = [silhouette_score(distances, tree.fit_predict(distances), metric="precomputed") for tree in trees]
+    assert silhouette_score(distances, groups, metric="precomputed") == pytest.approx(max(scores))
+
+
+class Decoder(torch.nn.Module):
+    """A model without noise and its estimator: the columns are linear functions of the latent dimensions."""
+
+    def __init__(self, weights: np.ndarray, embedding: np.ndarray) -> None:
+        super().__init__()
+        self.weights, self.embedding_ = torch.nn.Parameter(torch.as_tensor(weights)), embedding
+        columns = np.arange(weights.shape[1])
+        self.mean_, self.scale_, self.test_iterations = columns + 1.0, 10.0 ** (columns % 3 - 1), 100
+
+    @property
+    def model_(self) -> Decoder:
+        return self
+
+    def predict_observations(self, points: torch.Tensor, variances: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        assert not variances.any()  # The latent points are exact.
+        return points @ self.weights, variances
+
+    def inverse_transform(self, points: np.ndarray) -> np.ndarray:
+        return self.mean_ + self.scale_ * (points @ self.weights.detach().numpy())
+
+
+def test_new_combinations_need_a_latent_dimension_for_each_group(rng: np.random.Generator) -> None:
+    truth = np.array([0, 1, 0, 1])
+    embedding = rng.standard_normal((30, 2))
+    separate = Decoder(np.array([[0.0, 2.0, 0.0, 1.0], [1.0, 0.0, -1.0, 0.0]]), embedding)
+    y = separate.inverse_transform(embedding)
+    scores = hidden_groups.combination_scores(cast("Any", separate), y, truth)
+    assert scores == {"combination_rmse": pytest.approx(0.0), "best_combination_rmse": pytest.approx(0.0)}
+    # The same data from a turned latent space: the predictions of the training data are perfect, but no latent
+    # dimension belongs to one group only. The model can make the new combinations from other latent points.
+    turn = np.array([[1.0, 1.0], [-1.0, 1.0]]) / np.sqrt(2.0)
+    turned = Decoder(turn.T @ separate.weights.detach().numpy(), embedding @ turn)
+    np.testing.assert_allclose(turned.inverse_transform(turned.embedding_), y)
+    scores = hidden_groups.combination_scores(cast("Any", turned), y, truth)
+    assert scores["combination_rmse"] > 0.5
+    assert scores["best_combination_rmse"] == pytest.approx(0.0, abs=1e-6)
+
+
+def test_groups_with_the_same_latent_dimension_have_errors_in_the_new_combinations(rng: np.random.Generator) -> None:
+    """The first latent dimension has an effect on the groups 0 and 1. The sums of the squared weights are 3 and 2.25.
+
+    The dimension belongs to group 1, because its mean effect on a column is larger there. Thus, the three columns of
+    group 0 are wrong in the new combinations of the groups 0 and 1. The best point is between the two latent points,
+    and the squared errors then have the sum ``3 * 2.25 / (3 + 2.25)`` for a distance of 1. Group 2 has no error.
+    """
+    truth = np.array([0, 1, 0, 2, 0])
+    decoder = Decoder(np.array([[1.0, 1.5, -1.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0, 0.0]]), rng.standard_normal((30, 2)))
+    y = decoder.inverse_transform(decoder.embedding_)
+    scores = hidden_groups.combination_scores(cast("Any", decoder), y, truth)
+    first, second = np.random.default_rng(0).integers(30, size=(2, hidden_groups.NUM_COMBINATIONS))
+    distance = np.mean((decoder.embedding_[first, 0] - decoder.embedding_[second, 0]) ** 2)
+    assert scores["combination_rmse"] == pytest.approx(np.sqrt(distance * 2 * 3.0 / 15))
+    assert scores["best_combination_rmse"] == pytest.approx(np.sqrt(distance * 2 * 3.0 * 2.25 / 5.25 / 15))
+
+
+def test_shrunk_covariance_is_that_of_scikit_learn(rng: np.random.Generator) -> None:
+    for shape in ((30, 5), (10, 20)):
+        rows = rng.standard_normal(shape) @ rng.standard_normal((shape[1], shape[1]))
+        expected, _ = ledoit_wolf(rows, assume_centered=True)
+        np.testing.assert_allclose(hidden_groups.shrunk_covariance(rows), expected, atol=1e-10)
+
+
+def test_gaussian_reference_finds_the_dependence(rng: np.random.Generator) -> None:
+    """If two columns are equal, the reference predicts one from the other. If a column is smooth, it fills its gap."""
+    problem = hidden_groups.make_problem("synthetic", True, 0)
+    truth = np.array([0, 0, 1])
+    y = np.zeros((160, 3))
+    sequence = np.arange(160) // 10
+    phase = 0.5 * np.arange(160) + rng.uniform(0.0, 2.0 * np.pi, 16)[sequence]
+    y[:, 0] = y[:, 1] = rng.standard_normal(160)
+    y[:, 2] = np.sin(phase)
+    hidden = {name: np.zeros((40, 3), dtype=bool) for name in ("half", "gap")}
+    hidden["half"][:, 1] = True
+    hidden["gap"][problem.times[120:] == 5, 2] = True
+    scores = hidden_groups.gaussian_scores(replace(problem, y=y, truth=truth, hidden=hidden))
+    assert scores["half_rmse"] < 0.05
+    assert scores["gap_rmse"] < 0.2
+
+
+def test_gaussian_reference_has_the_density_of_the_conditional_distribution(rng: np.random.Generator) -> None:
+    """The rows are independent. The mean of the test rows is different, and only the training rows give the model."""
+    problem = hidden_groups.make_problem("synthetic", False, 0)
+    y = rng.standard_normal((160, 4)) @ rng.standard_normal((4, 4))
+    y[120:] += 0.3
+    hidden = np.tile([False, True, False, False], (40, 1))
+    scores = hidden_groups.gaussian_scores(replace(problem, y=y, truth=np.zeros(4, int), hidden={"half": hidden}))
+    y = (y - y[:120].mean(axis=0)) / y[:120].std(axis=0)
+    covariance, _ = ledoit_wolf(y[:120], assume_centered=True)
+    others = [0, 2, 3]
+    joint = multivariate_normal(np.zeros(4), covariance).logpdf(y[120:])
+    marginal = multivariate_normal(np.zeros(3), covariance[np.ix_(others, others)]).logpdf(y[120:, others])
+    assert scores["half_log_density"] == pytest.approx(np.mean(joint - marginal))
 
 
 def test_adjusted_rand_index_is_that_of_scikit_learn(rng: np.random.Generator) -> None:

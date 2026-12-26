@@ -10,7 +10,7 @@ import pytest
 import torch
 from synthetic import smooth_data, two_group_data
 
-from dp_gp_lvm import DPGPLVM, BayesianGPLVM, DirichletProcess, fit, fit_restarts
+from dp_gp_lvm import DPGPLVM, BayesianGPLVM, DirichletProcess, dimension_groups, fit, fit_restarts
 from dp_gp_lvm.optim import ADAM_FRACTION, STOP_STEPS, LegacyAdam, OptimiserName, minimise
 
 
@@ -293,3 +293,4 @@ def test_dp_gp_lvm_recovers_two_groups() -> None:
     assert len(set(first)) == 1, (groups, restarts.objectives)
     assert len(set(second)) == 1, (groups, restarts.objectives)
     assert first[0] != second[0], (groups, restarts.objectives)
+    assert dimension_groups(restarts.model).tolist() == [0] * dims_per_group + [1] * dims_per_group

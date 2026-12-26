@@ -92,13 +92,14 @@ def test_the_results_are_those_of_the_model_with_the_scale_of_the_data(model: An
     np.testing.assert_array_equal(estimator.impute(test), filled)
 
 
-def test_groups(data: np.ndarray) -> None:
-    for model in (DPGPLVM, SVIDPGPLVM):
-        dp = make(model, iterations=1).fit(data)
-        assert len(set(dp.groups_)) > 1
-        np.testing.assert_array_equal(dp.groups_, dp.model_.assignments.detach().numpy().argmax(axis=1))
-    np.testing.assert_array_equal(make(MRD).fit(data).groups_, [0, 0, 1, 1, 1, 1])
+def test_groups(data: np.ndarray, monkeypatch: pytest.MonkeyPatch) -> None:
+    for model in (MRD, SVIMRD):
+        np.testing.assert_array_equal(make(model).fit(data).groups_, [0, 0, 1, 1, 1, 1])
     np.testing.assert_array_equal(make().fit(data).groups_, np.zeros(D))
+    monkeypatch.setattr("dp_gp_lvm.estimator.dimension_groups", lambda model: ("the groups of", model))
+    for model in (DPGPLVM, SVIDPGPLVM):
+        estimator = make(model, iterations=1).fit(data)
+        assert estimator.groups_ == ("the groups of", estimator.model_)
 
 
 @pytest.mark.parametrize("model", [BayesianGPLVM, MRD])

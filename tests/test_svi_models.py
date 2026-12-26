@@ -138,12 +138,12 @@ class TestMRD:
 
 
 def groups_of(model: SVIDPGPLVM) -> np.ndarray:
-    """The DP group with the largest probability, for each observed dimension."""
+    """The most probable DP component of each observed dimension."""
     return model.assignments.argmax(dim=-1).detach().numpy()
 
 
 def separates_the_two_groups(groups: np.ndarray, dims_per_group: int, wrong: int = 0) -> bool:
-    """True if the two true groups have different DP groups, with not more than ``wrong`` other dimensions in each."""
+    """True if the two groups have different DP components, with not more than ``wrong`` other dimensions in each."""
     counts = [np.bincount(part) for part in (groups[:dims_per_group], groups[dims_per_group:])]
     majority = [int(count.argmax()) for count in counts]
     return majority[0] != majority[1] and all(dims_per_group - int(count.max()) <= wrong for count in counts)
