@@ -228,7 +228,10 @@ class Estimator:
     ) -> np.ndarray:
         """Return the latent means of new data ``(N*, D)``, with the shape ``(N*, Q)``.
 
-        ``inputs`` and ``sequence_ids`` are those of the new rows. Give them if you gave them to :meth:`fit`.
+        ``inputs`` and ``sequence_ids`` are those of the new rows. Give them if you gave them to :meth:`fit`. The fit to
+        the new data then also moves the latent points of the training data, but the model keeps its own points. Thus,
+        the result can disagree with ``embedding_``, and the predictions of :meth:`inverse_transform` can have a larger
+        error than those of the fit. In a test with walks of different people, the error was 1.1 to 2.1 times as large.
         """
         return _array(self._latents(self._checked(data), inputs, sequence_ids).latent_mean)
 
