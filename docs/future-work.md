@@ -154,10 +154,13 @@ tests. The tests and the development data sets in the list below are those of th
   the mean, and better on 2 of 4 data sets. The moves `"rotate"` and `"reset"` of `refine` change the latent space
   after the training.
 - **A better first division.** `cluster_start` gave a lower objective in the mean on small data sets with two groups. In
-  the first test, with larger data sets, its gain was not clear. On the light curves of stars
-  ([below](#real-data-with-known-groups)), its gain was large. A different measure than the ARD weights can give better
-  clusters, for example the lower bound of each observed dimension with the hyperparameters of each other dimension. A
-  first try of this measure in the move `"split"`, on 3 data sets with a linear mean in the mapping, was not better.
+  the first test, with larger data sets, its gain was not clear. Its gain was large on two other types of data. These
+  are walks of different people with only 60 training rows
+  ([results](../experiments/README.md#fewer-training-rows-and-a-different-start)), and light curves of stars
+  ([below](#real-data-with-known-groups)). Thus, some of the restarts of `Estimator` can use it. This needs a test at
+  equal cost. A different measure than the ARD weights can give better clusters, for example the lower bound of each
+  observed dimension with the hyperparameters of each other dimension. A first try of this measure in the move
+  `"split"`, on 3 data sets with a linear mean in the mapping, was not better.
 - **A measure that includes linear effects.** `refine`, `cluster_start`, `dimension_groups`, and the start of q(X\*)
   compare the ARD weights of the latent dimensions. But a latent dimension with a small ARD weight can have a large
   linear effect if the signal variance is large. The prior variance of the slope `σ² γ_q`, or the measure of
@@ -305,15 +308,15 @@ Small tests with some data gave these results. The code of the tests is not in t
   | 4 of 7 stars (3 data sets) | 0.85 | 0.43 | 0.15 | 0.14 | 0.67 | 0.16 |
   | Treadmill (2 people) | 0.74 | - | 0.54 | 0.52 | 0.59 | 0.55 |
 
-  From the default start, the DP-GP-LVM did not find the 4 stars. From `cluster_start`, it found them on each data set.
-  Its objective was then −140 in the mean, not 2828. A test with more data sets can show if some of the restarts of
-  `Estimator` must use `cluster_start`. On the treadmill, MRD with the devices as its views had an error of 0.80. Thus,
-  these incorrect groups were worse than only one group. A Gaussian distribution of the rows, without a latent space,
-  had errors of 0.72 and 0.65. Thus, the Bayesian GP-LVM was worse than this simple reference. These data have the same
+  With only 7 stars, the 3 data sets are not independent: each two of them share one or two stars. From the default
+  start, the DP-GP-LVM did not find the 4 stars. From `cluster_start`, it found them on each data set. Its objective was
+  then −140 in the mean, not 2828. On the treadmill, MRD with the devices as its views had an error of 0.80. Thus, these
+  incorrect groups were worse than only one group. A Gaussian distribution of the rows, without a latent space, had
+  errors of 0.72 and 0.65. Thus, the Bayesian GP-LVM was worse than this simple reference. These data have the same
   limit as the walks of different people: MRD with the clusters was as good as the DP-GP-LVM.
 - **Two people who walk in step.** This test used 7 recordings of the subjects 20 and 21. They are two walks with linked
   arms, two synchronised walks, and three marches. In a new recording, the legs of one person predicted the legs of the
-  other person (kernel ridge, R² = 0.59). The arms of the same person did not predict them (0.02). But with linked arms
+  other person (kernel ridge, R² = 0.58). The arms of the same person did not predict them (0.02). But with linked arms
   or in a march, the arms do not move as in a usual walk. If the second person came from a different recording, the legs
   of that person did not predict the legs of the first person (−0.10). Thus, the legs of the two people can be one
   group. But the parts of the body were not clearly better groups than the people. In a kernel regression with given

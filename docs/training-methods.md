@@ -295,6 +295,10 @@ standard error. The error is the root mean squared error of the standardised dat
 
 For the other sequences, the fit of q(X\*) did not change q(X) of the training rows, so it was faster.
 
+The 16 data sets have each of the 24 people two times. We first saw the effect on the test rows of the first 8 data
+sets, and it was not the same on the 8 others. With `fit`, the changes were +0.056 ± 0.025 and −0.008 ± 0.009. On the
+other sequences of the last part, they were +0.053 ± 0.015 and +0.021 ± 0.011.
+
 - The L-BFGS steps do not increase the objective: this did not occur in 35,640 steps. Thus, the objective does not
   oscillate in these steps.
 - The Adam steps can increase it. `fit` starts with Adam steps, also for a trained model. The first Adam step changes
@@ -303,8 +307,8 @@ For the other sequences, the fit of q(X\*) did not change q(X) of the training r
   the mean with `fit`, and by 433 with L-BFGS steps only.
 - In the mean, the error increases only on the rows from the last part, which are different from the training rows. The
   objective measures the fit to the training rows, so it does not show this.
-- The other models show the same increase earlier in the training. From 240 to 1200 steps, it was 0.045 ± 0.011 for the
-  `BayesianGPLVM` (9 data sets). For `MRD` with the true groups, it was 0.037 ± 0.017 (4 data sets). With 1500 more
+- The `BayesianGPLVM` shows the same increase earlier in the training: from 240 to 1200 steps, it was 0.045 ± 0.011
+  (9 data sets). For `MRD` with the true groups, the result was not clear (0.037 ± 0.017, 4 data sets). With 1500 more
   steps for trained models, their errors on the test rows changed by 0.003 ± 0.003 and 0.051 ± 0.041 (8 data sets).
 - The predictions also become more confident. With `fit`, the predicted standard deviations of the `DPGPLVM` on the
   other sequences of the last part decreased by 10%. The mean log density decreased by 1.39 ± 0.47.
