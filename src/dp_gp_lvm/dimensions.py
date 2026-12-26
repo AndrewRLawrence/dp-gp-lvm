@@ -1,4 +1,4 @@
-"""The latent dimensions that a trained model uses."""
+"""The latent dimensions that a trained model uses, and the groups of observed dimensions that use the same ones."""
 
 from __future__ import annotations
 
@@ -11,10 +11,10 @@ from dp_gp_lvm.gplvm import MRD, BayesianGPLVM
 from dp_gp_lvm.svi import SVIDPGPLVM, SVIMRD, SVIBayesianGPLVM
 from dp_gp_lvm.svi._base import SVIModel
 
+type Model = BayesianGPLVM | MRD | DPGPLVM | SVIBayesianGPLVM | SVIMRD | SVIDPGPLVM
 
-def used_latent_dims(
-    model: BayesianGPLVM | MRD | DPGPLVM | SVIBayesianGPLVM | SVIMRD | SVIDPGPLVM, threshold: float = 0.01
-) -> np.ndarray:
+
+def used_latent_dims(model: Model, threshold: float = 0.01) -> np.ndarray:
     r"""Return the latent dimensions that a trained model uses. The length of the result is their number.
 
     The relevance of the latent dimension ``q`` is its largest effect on the predictions of one observed dimension, as a
@@ -72,3 +72,71 @@ def used_latent_dims(
     relevance = as_numpy(torch.stack(effects))
     order = np.argsort(-relevance, kind="stable")
     return order[relevance[order] > threshold]
+
+
+def dimension_groups(model: Model, max_distance: float = 0.2) -> np.ndarray:
+    """Return the groups of the observed dimensions of a trained model.
+
+    Observed dimensions with similar ARD weights depend on the same latent dimensions, so they are one group. The
+    distance between two observed dimensions is one minus the cosine of the angle between their ARD weights. Thus, only
+    the relative size of the weights is important. The function starts with one group for each observed dimension. Each
+    step joins the two groups with the smallest mean distance between their members (average linkage). It stops if this
+    distance is more than ``max_distance``.
+
+    For a DP-GP-LVM, these groups can be different from the DP components with the highest probability. By default, the
+    ARD weights of an observed dimension are the mean over the DP components, weighted by their probabilities. Thus,
+    observed dimensions with the same most probable component can have different ARD weights, and observed dimensions
+    with different components can have the same weights.
+
+    Parameters
+    ----------
+    model : BayesianGPLVM, MRD, DPGPLVM, SVIBayesianGPLVM, SVIMRD, or SVIDPGPLVM
+        A trained model.
+    max_distance : float, default 0.2
+        The largest mean distance between two groups that the function joins. The value must be more than zero and less
+        than one. A lower value gives more groups.
+
+    Returns
+    -------
+    numpy.ndarray
+        The group of each observed dimension, with the shape ``(D,)``. The groups have the numbers 0, 1, and so on, in
+        the order of their first observed dimensions.
+    """
+    if not 0.0 < max_distance < 1.0:
+        msg = f"The maximum distance must be more than zero and less than one. The value is {max_distance}."
+        raise ValueError(msg)
+    return _clusters(as_numpy(model._dimension_weights()), max_distance)
+
+
+def _clusters(rows: np.ndarray, max_distance: float) -> np.ndarray:
+    """Return the clusters of rows with positive values, for :func:`dimension_groups`.
+
+    The mean distance between two clusters is one minus the product of the means of their unit rows. A chain goes from
+    each cluster to its nearest neighbour. If two clusters are the nearest neighbours of each other, they join. This
+    gives the same clusters as a search for the smallest distance in each step, but it needs less time.
+    """
+    means = rows / rows.max(axis=1, keepdims=True)  # The squares of very small weights are zero.
+    means /= np.linalg.norm(means, axis=1, keepdims=True)
+    sizes = np.ones(len(rows))
+    labels = np.arange(len(rows))
+    unfinished = np.ones(len(rows), dtype=bool)
+    chain: list[int] = []
+    while unfinished.any():
+        chain = chain or [int(unfinished.argmax())]
+        last = chain[-1]
+        distances = np.where(unfinished, 1.0 - means @ means[last], np.inf)
+        distances[[last, *chain[:-2]]] = np.inf  # Only a rounding error can make one of these the nearest.
+        nearest = int(distances.argmin())
+        if not distances[nearest] <= max_distance:  # A union of other clusters is not nearer than its parts.
+            unfinished[chain.pop()] = False
+        elif nearest not in chain:
+            chain.append(nearest)
+        else:
+            del chain[-2:]
+            total = sizes[nearest] + sizes[last]
+            means[nearest] = (sizes[nearest] * means[nearest] + sizes[last] * means[last]) / total
+            sizes[nearest] = total
+            unfinished[last] = False
+            labels[labels == last] = nearest
+    _, first, clusters = np.unique(labels, return_index=True, return_inverse=True)
+    return np.argsort(np.argsort(first))[clusters]

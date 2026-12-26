@@ -500,7 +500,6 @@ def test_hidden_groups(
     assert scores.shape == (len(models), 7 if dynamic else 5)
     assert np.isfinite(scores).all()
     assert rows[models.index("mrd_true")]["rand_index"] == 1.0
-    assert rows[models.index("mrd_independent")]["rand_index"] == 0.0
     output = capsys.readouterr().out
     assert output.count("  gaussian ") == (4 if dynamic else 2)
     assert output.count("  interpolation ") == dynamic

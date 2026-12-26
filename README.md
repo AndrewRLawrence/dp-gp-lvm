@@ -114,7 +114,7 @@ Select the sizes as follows:
 The estimator only calls the models and the functions of the package. Use them directly to control each step:
 
 ```python
-from dp_gp_lvm import DPGPLVM, fit_restarts, refine, used_latent_dims
+from dp_gp_lvm import DPGPLVM, dimension_groups, fit_restarts, refine, used_latent_dims
 
 y_mean, y_std = y_train.mean(axis=0), y_train.std(axis=0)
 data = (y_train - y_mean) / y_std  # Standardise each column.
@@ -128,7 +128,7 @@ model = restarts.model  # The model with the lowest final objective.
 result = refine(model, iterations=1500, seed=0)  # Changes the model.
 print(restarts.objectives, result.objective)
 
-groups = model.assignments.argmax(dim=-1)  # The most probable group of each observed dimension.
+groups = dimension_groups(model)  # The group of each observed dimension, from its ARD weights.
 used = used_latent_dims(model)  # The latent dimensions that the model uses, the most relevant first.
 latent = model.latent_mean[:, used]  # Shape (N, len(used)).
 
@@ -148,11 +148,10 @@ At equal CPU time, this method reached a lower objective than restarts alone on 
 groups. [docs/training-methods.md][training-methods] gives the tests, the causes of the local optima, and the other
 methods, for example `cluster_start`.
 
-Observed dimensions with the same most probable group can have different kernels, most frequently with a GP prior on the
-latent space ([results][group-results]). Thus, also compare the rows of `model.ard_weights`: observed dimensions with
-similar rows are one group. If all rows are almost the same, the model has only one group, which is frequently a local
-optimum. Then use more seeds, for example `Estimator(restarts=10)`. If the result stays the same, the data possibly have
-only one group.
+`dimension_groups` puts observed dimensions with similar ARD weights into one group. The most probable DP component of
+each observed dimension, `model.assignments.argmax(dim=-1)`, can give different groups, most frequently with a GP prior
+on the latent space ([results][group-results]). A result with only one group is frequently a local optimum. Then use
+more seeds, for example `Estimator(restarts=10)`. If the result stays the same, the data possibly have only one group.
 
 The attribute `model_` of an estimator is its trained model. To save a complete estimator, use `pickle`. Plot, save, and
 load a model as follows:
@@ -162,7 +161,7 @@ import torch
 from dp_gp_lvm.plotting import plot_ard_weights, plot_assignments, plot_latent_space
 
 plot_ard_weights(model.ard_weights)  # Shape (D, Q). With a small weight, the effect is linear, or there is no effect.
-plot_assignments(model.assignments)  # Shape (D, T). The probability of each group.
+plot_assignments(model.assignments)  # Shape (D, T). The probability of each DP component.
 plot_latent_space(latent)  # The two most relevant latent dimensions.
 
 torch.save(model.state_dict(), "model.pt")

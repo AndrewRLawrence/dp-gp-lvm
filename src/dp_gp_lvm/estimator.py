@@ -18,6 +18,7 @@ import torch
 
 from dp_gp_lvm._base import LatentVariableModel
 from dp_gp_lvm._numerics import ArrayInput, as_numpy, column_scale
+from dp_gp_lvm.dimensions import dimension_groups
 from dp_gp_lvm.dp_gp_lvm import DPGPLVM
 from dp_gp_lvm.gplvm import MRD
 from dp_gp_lvm.latent_priors import GPPrior, LatentPrior
@@ -25,7 +26,7 @@ from dp_gp_lvm.likelihoods import Likelihood, MixedLikelihood
 from dp_gp_lvm.prediction import LatentPrediction
 from dp_gp_lvm.refinement import check_refinable, refine
 from dp_gp_lvm.restarts import fit_restarts
-from dp_gp_lvm.svi import SVIDPGPLVM, SVIMRD
+from dp_gp_lvm.svi import SVIMRD
 from dp_gp_lvm.training import final_objective
 
 #: The default number of steps of ``refine`` for a :class:`~dp_gp_lvm.DPGPLVM`.
@@ -74,11 +75,8 @@ class Estimator:
     model_ : LatentVariableModel
         The trained model. Its data has the scale of the model.
     groups_ : numpy.ndarray
-        The group of each column, with the shape ``(D,)``: the DP group with the highest probability, or the view for a
-        model with ``view_sizes``. The probabilities of the DP groups are ``model_.assignments``. By default, the
-        hyperparameters of a column are the mean over the DP groups, weighted by these probabilities. Thus, columns with
-        the same group can have different kernels. To compare them, use ``model_.ard_weights``, which by default has one
-        row for each column.
+        The group of each column, with the shape ``(D,)``. Columns with similar ARD weights are one group
+        (:func:`~dp_gp_lvm.dimension_groups`). For a model with ``view_sizes``, the groups are the views.
     embedding_ : numpy.ndarray
         The latent means of the training data, with the shape ``(N, Q)``.
     objective_ : float
@@ -218,10 +216,7 @@ class Estimator:
         self.model_ = model
         self.objective_ = final_objective(model)
         self.embedding_ = _array(model.latent_mean)
-        if isinstance(model, DPGPLVM | SVIDPGPLVM):
-            self.groups_ = _array(model.assignments).argmax(axis=-1)
-        else:
-            self.groups_ = np.repeat(np.arange(len(sizes)), sizes)
+        self.groups_ = dimension_groups(model) if self.view_sizes is None else np.repeat(np.arange(len(sizes)), sizes)
         return self
 
     def fit_transform(self, data: ArrayInput, y: object = None, **options: ArrayInput | None) -> np.ndarray:

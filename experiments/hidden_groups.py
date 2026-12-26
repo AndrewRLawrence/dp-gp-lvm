@@ -15,7 +15,8 @@ view, so it needs the groups:
 
 - ``mrd_true`` has the true groups, and ``mrd_random`` has random groups of the same size.
 - ``mrd_clusters`` has clusters of the observed dimensions, from their correlations.
-- ``mrd_independent`` has one view for each observed dimension (the fi-MRD of the paper).
+- ``mrd_independent`` has one view for each observed dimension (the fi-MRD of the paper). Its groups come from its ARD
+  weights, as for the DP-GP-LVM.
 
 The DP-GP-LVM must find the groups. Each model has two tests:
 
@@ -43,7 +44,7 @@ from pathlib import Path
 
 import numpy as np
 
-from dp_gp_lvm import DPGPLVM, MRD, BayesianGPLVM, Estimator
+from dp_gp_lvm import DPGPLVM, MRD, BayesianGPLVM, Estimator, dimension_groups
 from experiments._common import RESULTS_DIR, positive_int, summarise
 from experiments._data import cmu_subject7, cmu_walks
 
@@ -264,9 +265,10 @@ def evaluate(name: str, problem: Problem, args: argparse.Namespace) -> dict[str,
         return {"inputs": problem.times[rows], "sequence_ids": problem.sequences[rows]} if args.dynamic else {}
 
     estimator.fit(y[train], **prior_inputs(train))
+    groups = dimension_groups(estimator.model_) if name == "mrd_independent" else estimator.groups_
     result = {
         "objective": estimator.objective_,
-        "rand_index": adjusted_rand_index(estimator.groups_, truth),
+        "rand_index": adjusted_rand_index(groups, truth),
         "combination_rmse": combination_error(estimator, y[train], truth),
     }
     for part, hidden in problem.hidden.items():

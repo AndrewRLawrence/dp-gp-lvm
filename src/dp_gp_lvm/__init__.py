@@ -6,7 +6,7 @@ models that DP-GP-LVM generalises: the Bayesian GP-LVM and Manifold Relevance De
 
 from importlib.metadata import version
 
-from dp_gp_lvm.dimensions import used_latent_dims
+from dp_gp_lvm.dimensions import dimension_groups, used_latent_dims
 from dp_gp_lvm.dirichlet_process import DirichletProcess
 from dp_gp_lvm.dp_gp_lvm import DPGPLVM
 from dp_gp_lvm.estimator import Estimator
@@ -91,6 +91,7 @@ __all__ = [
     "ViewsMissingDataBound",
     "__version__",
     "cluster_start",
+    "dimension_groups",
     "fit",
     "fit_restarts",
     "refine",

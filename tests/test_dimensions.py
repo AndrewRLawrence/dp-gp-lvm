@@ -1,4 +1,4 @@
-"""Tests of :func:`dp_gp_lvm.used_latent_dims`."""
+"""Tests of :func:`dp_gp_lvm.used_latent_dims` and :func:`dp_gp_lvm.dimension_groups`."""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ import numpy as np
 import pytest
 import torch
 from helpers import copy_
+from scipy.cluster.hierarchy import fcluster, linkage
+from sklearn.metrics import adjusted_rand_score
 
 from dp_gp_lvm import (
     DPGPLVM,
@@ -21,10 +23,12 @@ from dp_gp_lvm import (
     BayesianGPLVM,
     GPPrior,
     SVIBayesianGPLVM,
+    dimension_groups,
     fit,
     used_latent_dims,
 )
 from dp_gp_lvm._numerics import inverse_softplus
+from dp_gp_lvm.refinement import _ard_atoms
 from dp_gp_lvm.svi import SVIModel
 
 type Model = BayesianGPLVM | MRD | DPGPLVM | SVIBayesianGPLVM | SVIMRD | SVIDPGPLVM
@@ -124,3 +128,54 @@ def test_no_dimension_is_used_for_noise(rng: np.random.Generator) -> None:
 def test_the_threshold_must_be_valid(threshold: float, rng: np.random.Generator) -> None:
     with pytest.raises(ValueError, match="threshold must be"):
         used_latent_dims(MODELS["BayesianGPLVM"](plane(rng)), threshold)
+
+
+def groups_of(weights: np.ndarray, **options: float) -> np.ndarray:
+    """Return the groups of a model with the given ARD weights ``(D, Q)``."""
+    model: Any = SimpleNamespace(_dimension_weights=lambda: torch.as_tensor(weights))
+    return dimension_groups(model, **options)
+
+
+def test_groups_have_similar_directions_of_the_ard_weights() -> None:
+    weights = np.array([[1.0, 0.1, 0.1], [0.1, 1.0, 2.0], [3e-200, 0.0, 0.0], [0.0, 5.0, 8.0], [1.0, 1.0, 0.0]])
+    np.testing.assert_array_equal(groups_of(weights), [0, 1, 0, 1, 2])
+    # The mean of the distances from the last row to the two rows with a large first weight is 0.27.
+    np.testing.assert_array_equal(groups_of(weights, max_distance=0.26), [0, 1, 0, 1, 2])
+    np.testing.assert_array_equal(groups_of(weights, max_distance=0.28), [0, 1, 0, 1, 0])
+    np.testing.assert_array_equal(groups_of(weights[:1]), [0])
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_groups_are_the_clusters_of_scipy(seed: int) -> None:
+    """Four types of rows: random, some equal rows, equal rows with a rounding error, and mixtures of some rows."""
+    rng = np.random.default_rng(seed)
+    num_dims, num_rows = int(rng.integers(2, 40)), int(rng.integers(1, 8))
+    rows = rng.lognormal(-1.0, 1.5, (num_rows, 4))
+    equal = rows[rng.integers(num_rows, size=num_dims)]
+    rounded = equal * (1.0 + 1e-14 * rng.standard_normal(equal.shape))
+    mixed = rng.dirichlet(np.full(num_rows, 0.2), num_dims) @ rows
+    for weights in (rng.lognormal(-1.0, 1.5, (num_dims, 4)), equal, rounded, mixed):
+        unit = weights / np.linalg.norm(weights, axis=1, keepdims=True)
+        distances = np.maximum(1.0 - (unit @ unit.T).round(12), 0.0)[np.triu_indices(num_dims, 1)]
+        for limit in (0.05, 0.2, 0.5):
+            groups = groups_of(weights, max_distance=limit)
+            assert adjusted_rand_score(groups, fcluster(linkage(distances, "average"), limit, "distance")) == 1.0
+            np.testing.assert_array_equal(np.unique(groups, return_index=True)[1].argsort(), range(groups.max() + 1))
+
+
+@pytest.mark.parametrize("name", ["DPGPLVM", "mixture", "SVIDPGPLVM"])
+def test_groups_can_be_different_from_the_most_probable_components(name: str, rng: np.random.Generator) -> None:
+    """The first two DP components have the same ARD weights. The last five observed dimensions also have the third."""
+    model: Any = MODELS[name](plane(rng))
+    weights = np.array([[0.1, 0.1, 0.01, 0.01], [0.1, 0.1, 0.01, 0.01], [0.01, 0.01, 1.0, 1.0]])
+    probabilities = np.array([[0.9, 0.1, 0.0]] * 3 + [[0.1, 0.9, 0.0]] * 2 + [[0.6, 0.0, 0.4]] * 5)
+    copy_(_ard_atoms(model)[0], torch.as_tensor(inverse_softplus(weights)))
+    copy_(model.dp.phi_logits, torch.as_tensor(np.log(probabilities + 1e-9)))
+    assert model.assignments.argmax(dim=-1).tolist() == [0, 0, 0, 1, 1, 0, 0, 0, 0, 0]
+    assert dimension_groups(model).tolist() == [0, 0, 0, 0, 0, 1, 1, 1, 1, 1]
+
+
+@pytest.mark.parametrize("max_distance", [0.0, 1.0, float("nan")])
+def test_the_maximum_distance_must_be_valid(max_distance: float) -> None:
+    with pytest.raises(ValueError, match="maximum distance must be"):
+        groups_of(np.ones((3, 2)), max_distance=max_distance)
